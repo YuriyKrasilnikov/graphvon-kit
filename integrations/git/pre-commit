@@ -1,0 +1,2 @@
+#!/bin/sh
+exec @GRAPHVON_PYTHON@ -I -B -m graphvon.git_docs pre-commit

@@ -1,0 +1,172 @@
+# Starter procedure, revision 1. Each mapping is an offer to the project.
+# Use the accompanying guide for the saved-report example and adoption steps.
+version = 1
+
+[sources.starter]
+revision = "1"
+owner = "Graphvon maintainers"
+
+[requirements.task]
+source = "starter"
+condition = "Identify the consumer, problem, outcome, scope, constraints, example and unresolved choices."
+scopes = ["*"]
+operations = ["plan"]
+applies = "required"
+reason = "A contributor needs a task that the recipient can check."
+acceptor = "Project maintainer"
+revisit = "The request, consumer or scope changes."
+
+[practices.brief]
+requirement = "task"
+source = "starter"
+decision = "proposed"
+view = "Local task record"
+consumer = "Contributor"
+owner = "Task author"
+mechanism = "record-review"
+version = "1"
+mode = "manual"
+check = "Compare each requested outcome with an example. Assign each unknown and name the work it holds."
+
+[requirements.continuity]
+source = "starter"
+condition = "Trace preserved behavior and shared conditions across the parts of the task."
+scopes = ["*"]
+operations = ["split"]
+applies = "required"
+reason = "Passing component checks can miss a change in their combined behavior."
+acceptor = "Project maintainer"
+revisit = "The task is split again or a supported consumer or state changes."
+requires = ["task"]
+
+[practices.boundaries]
+requirement = "continuity"
+source = "starter"
+decision = "proposed"
+view = "Task conditions and dependent actions"
+consumer = "Designer and tester"
+owner = "Task author"
+mechanism = "record-review"
+version = "1"
+mode = "manual"
+check = "Follow one case across the parts and back to the original promise. Account for each previously supported case."
+
+[requirements.architecture]
+source = "starter"
+condition = "Explain the state owner, consumers, public contract, allowed dependencies, alternative and cost of changing course."
+scopes = ["*"]
+operations = ["design"]
+applies = "required"
+reason = "The next maintainer needs to know where a decision can change safely."
+acceptor = "Project maintainer"
+revisit = "State ownership, dependencies or an assumption behind the choice changes."
+shared = ["continuity"]
+
+[practices.decision]
+requirement = "architecture"
+source = "starter"
+decision = "proposed"
+view = "Design decision in the task record"
+consumer = "Maintainer"
+owner = "Designer"
+mechanism = "record-review"
+version = "1"
+mode = "manual"
+check = "Trace a change through the owner. Try a different implementation and a path that bypasses the owner."
+preserves = ["continuity"]
+
+[requirements.readers]
+source = "starter"
+condition = "Locate each fact once and identify the affected promises and explanations for each audience."
+scopes = ["*"]
+operations = ["document"]
+applies = "required"
+reason = "Users need reliable behavior and maintainers need to understand how it is provided."
+acceptor = "Project maintainer"
+revisit = "A fact, audience, permission or observable promise changes."
+requires = ["architecture"]
+shared = ["continuity"]
+
+[practices.walkthrough]
+requirement = "readers"
+source = "starter"
+decision = "proposed"
+view = "User instructions and maintenance notes"
+consumer = "User and maintainer"
+owner = "Documentation maintainer"
+mechanism = "record-review"
+version = "1"
+mode = "manual"
+check = "Have each reader follow a real task. Compare the result with the governing fact and check what may be shared."
+preserves = ["continuity"]
+
+[requirements.evidence]
+source = "starter"
+condition = "Test the claim on the identified revision under relevant conditions and record observations and limits."
+scopes = ["*"]
+operations = ["verify"]
+applies = "required"
+reason = "A successful check may also pass when the outcome is wrong."
+acceptor = "Project maintainer"
+revisit = "The subject, expected result, check or counterexample changes."
+requires = ["architecture"]
+shared = ["continuity"]
+
+[practices.comparison]
+requirement = "evidence"
+source = "starter"
+decision = "proposed"
+view = "Check record with expected and observed results"
+consumer = "Reviewer"
+owner = "Tester"
+mechanism = "case-comparison"
+version = "1"
+mode = "manual"
+check = "Exercise a permitted alternative and a plausible failure. Confirm that the check distinguishes them."
+preserves = ["continuity"]
+
+[requirements.delivery]
+source = "starter"
+condition = "Compare the original request, early plan, actual outcome and remaining work before deciding acceptance."
+scopes = ["*"]
+operations = ["accept"]
+applies = "required"
+reason = "A finished step can leave part of the request open."
+acceptor = "Project maintainer"
+revisit = "The plan, delivery, observation or decision changes."
+requires = ["readers", "evidence"]
+
+[practices.handoff]
+requirement = "delivery"
+source = "starter"
+decision = "proposed"
+view = "Decision and next action in the task record"
+consumer = "Recipient and next contributor"
+owner = "Project maintainer"
+mechanism = "record-review"
+version = "1"
+mode = "manual"
+check = "Account for every outcome, explain deviations and name who can resolve each remaining item and when."
+
+[requirements.maintenance]
+source = "starter"
+condition = "Use an observation to decide whether to retain, improve, replace or retire a practice."
+scopes = ["*"]
+operations = ["review-method"]
+applies = "required"
+reason = "A missed case should improve the next task as well as the current one."
+acceptor = "Project maintainer"
+revisit = "A failure escapes a check or a governing source or mechanism changes."
+requires = ["task"]
+
+[practices.followup]
+requirement = "maintenance"
+source = "starter"
+decision = "proposed"
+view = "Method decision and next comparison"
+consumer = "Next task author"
+owner = "Project maintainer"
+mechanism = "record-review"
+version = "1"
+mode = "manual"
+check = "Replay the missed case and a valid case after the decision. Recheck the affected guidance and retain unrelated results."

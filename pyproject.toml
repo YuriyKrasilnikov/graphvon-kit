@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "graphvon"
+version = "0.2.0"
+description = "Adopt a project workflow and check documentation, change requests, patches and Git pushes"
+readme = "README.md"
+requires-python = ">=3.11"
+license = {file = "src/graphvon/LICENSE"}
+dependencies = ["PyYAML>=6.0.3,<7"]
+
+[project.scripts]
+graphvon-preflight = "graphvon.hook:main"
+graphvon-issue = "graphvon.issue_check:main"
+graphvon-draft = "graphvon.draft_check:main"
+graphvon-push = "graphvon.push_check:main"
+graphvon-evidence = "graphvon.evidence_check:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+graphvon = ["LICENSE"]
