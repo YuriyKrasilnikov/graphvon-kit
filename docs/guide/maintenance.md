@@ -1,54 +1,117 @@
-# Maintain Graphvon 0.2.0
+# Maintain Graphvon 0.3.0
 
-Use this guide with the [proposed release](../releases/first-release.md). Keep local records, paths and diagnostics within the project’s authorized audience. For changes, use the same local Linux setup with `O_TMPFILE`, `linkat` and accessible `/proc/self/fd` on the host. Check support on the filesystems holding the checkout and Git directory.
+Use the [preview notes](../releases/installation-preview.md) and the verified release record supplied separately by the maintainer for `v0.3.0`. Match `graphvon-0.3.0.tar`, `graphvon-0.3.0.tar.sha256`, the full revision and `graphvon-0.3.0-py3-none-any.whl` using [installation](installation.md). Stop if any input is missing or differs. Keep paths, records and diagnostics private.
+
+## Return to a known installation
+
+For [0.2.0](../releases/first-release.md) keep the original archive, checkout, environment, selection, settings and version 1 journal together. Use its own guide. It requires `O_TMPFILE` and `linkat` via `/proc/self/fd` on both filesystems. The new installer uses journal version 2 and reads valid earlier records for comparison only. Watch for `legacy_record`, `same_release` and a change blocked under `journal`. There is no automatic migration or transfer of removal rights. Never edit or discard a record to retry, copy it into another checkout or use the old writer on version 2.
+
+Try a new selection in a separate clean checkout and environment. To return, wait for outstanding operations to settle and reselect the original checkout and interpreter in the shell and each client. If needed, reinstall the retained wheel and recorded dependencies in another fresh environment. Compare all five launchers, imports, settings, absolute handler paths, trust and real events with the working installation. Rebuilding the environment cannot restore bindings. Resolve any differences with their owners before resuming.
 
 ## Reopen the same setup
 
-In a fresh Bash shell, recover the absolute paths `project`, `venv`, `bundle`, `profile` and `codex_settings` from [installation](installation.md). Use the original unpacked candidate and selected environment. The `--profile` input is the project's selection JSON. The private `--codex-settings` input inventories the active scopes and reviewed definitions. Check these against the current client and its Codex home. For a selection without Codex, omit that option if no inventory was used.
+Recover the absolute paths `project`, `venv`, `bundle`, `profile` and `codex_settings` in a fresh Bash shell. Use the original selection JSON and check its private settings inventory and reviews against the current client and Codex home. If you omitted the inventory, omit that option and argument throughout. Keep each command's status and report.
 
 ```bash
-cd "$project" || exit 1
+set -euo pipefail
+cd "$project"
+python="$venv/bin/python"
+inputs=(--bundle "$bundle" --profile "$profile" --codex-settings "$codex_settings")
 git rev-parse --git-path graphvon/adoption/profile.json
 git rev-parse --git-path graphvon/adoption/state.json
-"$venv/bin/python" -I -B -m graphvon.adopt verify --bundle "$bundle" --profile "$profile" --codex-settings "$codex_settings"
+verify_rc=0
+verify_report=$("$python" -I -B -m graphvon.adopt verify "${inputs[@]}" 2>&1) || verify_rc=$?
+printf '%s exit %s\n%s\n' verify "$verify_rc" "$verify_report"
+case "$verify_rc" in
+    0|1) ;;
+    *) exit "$verify_rc" ;;
+esac
 ```
 
-The first path locates the technical profile generated for Git checks. With `"handlers":{}` and `"codex":false` it may be absent. The second locates the private recovery record. Keep both separate from the input selection. Inspect `gaps`, `setup`, `unmapped` and `execution`. An `incomplete` result exits with 1. An `unavailable` result exits with 2 and gives a reason on standard error. Resolve that cause before relying on the setup.
+The first path locates the generated Git profile. It can be absent with `"handlers":{}` and `"codex":false`. The second locates the private installation journal. Keep both separate from the input selection. Compare the status to the report. Expect 0 for `prepared` or a completed change (`done`), 1 for `incomplete` with outstanding work. Inspect `gaps`, `setup`, `unmapped` and `execution`. Exit 2 can mean `unavailable` with a JSON `reason` on standard error or an argument usage error. These examples capture both streams. Stop on unexpected output or errors and resolve the cause before continuing.
 
-Resume from the project’s task, decisions and open checks without reinstalling. Recheck the governing sources, selected skills and effective controls. Keep results whose conditions still apply. A `prepared` result leaves it unknown whether a hook ran.
+Resume from the project’s task, decisions and open checks without reinstalling. Recheck the governing sources, selected skills and effective controls. A read-only `plan` or a `prepared` result from `verify` leaves hook execution unconfirmed.
+
+Use local Linux storage for the project and its Git directory (`git rev-parse --git-dir`). Both need ordinary single-link files, reliable identity and change times, permissions, directory locking, file and directory sync, same-directory replacement and exclusive hard links. Setup first tries `O_TMPFILE` and `linkat` via `/proc/self/fd`. When unnamed creation is unavailable it can flush a named staging file beside the target and link it exclusively. The two locations can use different routes. A publication failure stops the attempt. Preview performs no test writes. Qualify both locations in a disposable checkout before relying on them.
+
+Use one operator for the journal and staging names. Pause editors, Git, sync tools and settings writers from final preview through inspection, or have all writers participate in the same exclusive `flock` on the checkout's Git directory throughout their operations. The lock only coordinates participants. An independent writer can intervene after the final comparison. Matching bytes alone cannot establish ownership.
+
+Only after arranging this window use `--coordinated` for settings replacement and withdrawal, including restoration, deletion and directory cleanup. Creation and reuse need no flag.
 
 ## Recover a missing check
 
 If a commit succeeds despite a missing template, first find out **which handler ran**. Preserve the index, working files and result of the attempt. Pause work that needs the check and keep read access available.
 
-1. Compare the active Git hook path, executable modes, interpreter and staged files with the generated profile and approved decisions. A warning or an `inactive during an incomplete transition` message can accompany a successful commit. Resolve the transition before relying on the pair.
+1. Compare the active Git hook path, executable modes, interpreter and staged files with the generated profile and approved decisions. If `shared_hooks` or `configured_hooks` is true, leave the slots intact and review both events with the hook owner. A warning or an `inactive during an incomplete transition` message can accompany a successful commit. Resolve the transition before relying on the pair.
 2. For a Codex patch, compare the actual registration with the loaded, trusted definition and selected environment. Find the `graphvon.ai_docs` response for that event separately from any assignment check. An absent or failed hook may let a write through. Check the actual effect even if the tool reported an error.
 3. With the owner’s approval, restore just the missing item or return to the last working setup. Preserve other checks. If a required control cannot admit the repair, ask its owner for a recovery route. Keep unrelated edits out of the repair.
 4. Run `verify` again and repeat the [allowed and refused operations](installation.md). Check the intended handler, decision and effect on disk or in Git. Confirm that earlier handlers still run once when expected. Record any gap that remains.
 
+Check both the working tree and index directly with the verified environment, even if Git never dispatched a handler.
+
+```bash
+"$python" -I -B - <<'PY'
+from pathlib import Path
+from graphvon.git_docs import check_setup
+for staged in (False, True):
+    print("index" if staged else "working tree", check_setup(Path.cwd(), staged=staged))
+PY
+```
+
+For a selected Git pair with the required files staged, expect two empty lists. A missing hook can leave no handler to report its own absence. An unbound linked checkout can inherit an inactive hook. Verify local ownership and the actual interpreter separately.
+
 For an optional operator report, set `observations` to a private JSON file with `version` 1, the current `binding` from `verify` and an `events` array. For each event give the exact `item` from `execution`, the actual `outcome` (`invoked`, `allowed`, `refused` or `skipped`) and a concrete `example`. Reobserve changed bindings.
 
 ```bash
-"$venv/bin/python" -I -B -m graphvon.adopt verify --bundle "$bundle" --profile "$profile" --codex-settings "$codex_settings" --observations "$observations"
+verify_rc=0
+verify_report=$("$python" -I -B -m graphvon.adopt verify "${inputs[@]}" --observations "$observations" 2>&1) || verify_rc=$?
+printf '%s exit %s\n%s\n' verify "$verify_rc" "$verify_report"
+case "$verify_rc" in
+    0|1) ;;
+    *) exit "$verify_rc" ;;
+esac
 ```
 
 `observed examples` describes the supplied reports. Check trust and each real invocation separately.
 
 ## Retry an interrupted change
 
-Wait for the earlier operation to settle. Preserve its output and compare the prior, intended and current files, modes, hook slots and index. Preview again from the Git root.
+Wait for the earlier operation to settle. Preserve its output and compare the prior, intended and current files, modes, hook slots and index.
+
+- **First journal write.** Graphvon records intent in `graphvon/adoption/state.json` before writing the project notice. A Git directory failure can leave only parent directories. A project failure can leave pending intent. Inspect both locations even without a journal.
+- **Unknown notice result.** For `Outcome unknown` under `blocked.license`, preserve the journal, `.graphvon/GRAPHVON-LICENSE` and the template. The notice can exist before confirmation.
+- **Earlier 9p (v9fs) setup.** The public 0.2.0 installer can report this after a successful plan if unnamed creation is unavailable. Keep the old checkout, environment, bundle and inputs together. Check the installed package version and module path, then compare the full source revision and archive and wheel digests with the original release record. Test 0.3.0's named staging separately on matching project and Git directory mounts. Leave the original journal intact.
+- **Staging names and extra links.** Inspect hidden names, including `.adopt-…`. A stop can leave a staging file alone, a candidate beside the original or two names for the same file. Preview performs no cleanup. Never remove by pattern. Follow the checked tar's `release/README.md` with the owner. Confirm the exact instance, destination, link count and backup before releasing any known staging name. Keep foreign or uncertain names intact.
+- **File identity.** Check device, inode, timestamps, bytes, permissions and `instance_sha256`. The journal can use kernel creation time to identify an interrupted publication or bind the completed readback to the observed instance. A recycled inode or copied timestamp alone proves nothing. Preserve changed files, unreadable state and directories without sufficient identity. Process interruption checks give no guarantee after power loss.
+
+Preview again from the Git root with the original inputs.
 
 ```bash
-"$venv/bin/python" -I -B -m graphvon.adopt plan --bundle "$bundle" --profile "$profile" --codex-settings "$codex_settings"
+"$python" -I -B -m graphvon.adopt plan "${inputs[@]}"
 ```
 
-Inspect each item's `action`, `recovery`, `transition` and `reason`. Keep completed work. A matching write may need only reconciliation. Preserve unexpected edits and deletions for their owner. If installation traces remain but the recovery record is missing or damaged, resolve ownership before any retry. Keep both supplied Git handlers together through an interrupted transition.
+Check `action`, `recovery`, `transition` and `reason`. Match the `owner` value (`project`, `graphvon` or `unresolved`) to the actual file. Matching bytes alone cannot establish ownership. Keep completed work. If the journal is unusable or ownership uncertain, preserve files and hold retry and removal for the owner.
 
-For a first transfer, inspect `items.license` and `items.template:guide.requires`. If the notice still needs to be installed, reused or reconciled, obtain approval for **both** items. With the new `plan_id`, run the following command.
+**Settings.** Compare `items.codex.local`, `prior`, `installed` and the journal with the approved operation. Resolve any index or `HEAD` conflict with the owner, including an executable bit change. For every retry use a new preview, approval and coordinated window.
+
+| Interrupted operation | Before replacement | After replacement |
+| --- | --- | --- |
+| Extend | With the original confirmed, check for `pending installation` and `resume`. Retry apply only after confirming tracking. | An attributable extension can show `installed` and `reconcile`. Apply again to confirm without rewriting. A confirmed setup shows `unchanged`. |
+| Restore | With the extension confirmed, `pending removal` can still require `restore`. Check consumers before retrying remove. | Compare restored bytes and mode. For `removed` and `reconcile`, remove again to release the surviving record. Check for `unmanaged`. |
+
+**Git pair.** For `preparing` or `retiring` inspect both slots, the journal and the installed profile instance. A missing or replaced profile can block withdrawal even with identical bytes. Preserve the pair and reconcile with the owner. Use both keys together for an approved retry. A handler reporting inactivity can exit 0 without checking the event.
+
+**Guide transfer.** Inspect `items.license` and `items["template:guide"].requires`. If the notice needs installation, reuse or reconciliation, obtain approval for both items. Then enter the latest `plan_id`.
 
 ```bash
-read -r -p 'Approved plan_id> ' plan_id &&
-"$venv/bin/python" -I -B -m graphvon.adopt apply --bundle "$bundle" --profile "$profile" --codex-settings "$codex_settings" --plan "$plan_id" --only license --only template:guide
+read -r -p 'Approved plan_id> ' plan_id
+apply_rc=0
+apply_report=$("$python" -I -B -m graphvon.adopt apply "${inputs[@]}" --plan "$plan_id" --only license --only template:guide 2>&1) || apply_rc=$?
+printf '%s exit %s\n%s\n' apply "$apply_rc" "$apply_report"
+case "$apply_rc" in
+    0|1) ;;
+    *) exit "$apply_rc" ;;
+esac
 ```
 
 If the preview instead shows `license` already installed and `unchanged` and only the template needs work, approval for that item permits `--only template:guide` alone. Check both files and rerun `verify` above. Expect gaps for any remaining items in the selection. A local deletion needs its owner's decision. A same-version retry gives no evidence about upgrades.
@@ -57,10 +120,10 @@ Preserve tighter permissions. Setup can reuse byte-identical project copies of a
 
 ## Disconnect the setup
 
-Identify every checkout and handler using the environment. Settle dependent operations and keep the candidate available. Obtain a **fresh removal preview**, including after interrupted removal.
+Identify every checkout and handler using the environment. Settle dependent operations and keep the checked bundle available. If ownership is uncertain, leave the files in place and defer removal. Obtain a **fresh removal preview**, including after interrupted removal.
 
 ```bash
-"$venv/bin/python" -I -B -m graphvon.adopt plan --bundle "$bundle" --profile "$profile" --codex-settings "$codex_settings"
+"$python" -I -B -m graphvon.adopt plan "${inputs[@]}"
 ```
 
 Review each item's `removal`, owner and consumers. Keep project decisions, local edits and shared tools. Check the working files, index and any copy in `HEAD` before approving removal.
@@ -69,14 +132,24 @@ Review each item's `removal`, owner and consumers. Keep project decisions, local
 - **Notice.** Removal retains `.graphvon/GRAPHVON-LICENSE` even when untracked. Keep it with retained or distributed Graphvon material. A missing or changed notice can block handoff.
 - **Codex registration.** Inspect the actual `.codex/hooks.json`. Removal can delete an unchanged, newly created untracked registration or restore the prior file after a local extension. For a tracked original, the index and any copy in `HEAD` must still match that original. If Git records the supplied registration or extension, expect `reconcile tracked registration`. Have the hook owner resolve it before withdrawing its prerequisites. Preserve independent checks and any reused equivalent.
 
-For full removal, obtain approval for the entire set, including any restoration. Supply this preview's **`removal_id`** to `--plan`. The `plan_id` is for apply only.
+Read `removal_order` as an order of attempts. For each item's `withdrawal`, check `consumers`, `together`, `standalone` and `effect`. A null effect gives no current action. An installed `profile` can still require a guide marked `delete`. A request with only `--only template:guide` then returns `incomplete` and names the profile in `blocked`. A proposed profile alone creates no such dependency. Recover the original selection for any `unmapped` consumer.
+
+For `items.codex.registration` compare `prior_owner`, `manager`, `after_apply` and `restore`. A project original extended by Graphvon should return to the recorded SHA-256 and mode, including unrelated settings. A new managed registration can be deleted. Reused equivalents remain project-owned. After a settings change review the full inventory again. A disjoint group elsewhere can change the ID while leaving the chosen registration unchanged. Preserve independent checks and resolve duplicate commands or unknown overlaps with their owners.
+
+For full withdrawal, pause all writers as above through inspection. Only then confirm with `--coordinated`. Obtain approval for all effects, including restoration and cleanup. Supply this preview's **`removal_id`** to `--plan`. The `plan_id` is for apply only.
 
 ```bash
-read -r -p 'Approved removal_id> ' removal_id &&
-"$venv/bin/python" -I -B -m graphvon.adopt remove --bundle "$bundle" --profile "$profile" --codex-settings "$codex_settings" --plan "$removal_id"
+read -r -p 'Approved removal_id> ' removal_id
+remove_rc=0
+remove_report=$("$python" -I -B -m graphvon.adopt remove "${inputs[@]}" --plan "$removal_id" --coordinated 2>&1) || remove_rc=$?
+printf '%s exit %s\n%s\n' remove "$remove_rc" "$remove_report"
+case "$remove_rc" in
+    0|1) ;;
+    *) exit "$remove_rc" ;;
+esac
 ```
 
-For partial removal, repeat `--only` for each approved key, detaching consumers before their prerequisites. Remove the supplied Git pair together. Inspect `results`, `blocked` and `unmapped` even after a nonzero exit. Compare the retained files and restored settings with the prior state. Exercise the previous handlers before retiring unused components. A later `verify` against the original selection can report gaps for intentionally removed items.
+For partial removal, repeat `--only` for each approved key, detaching consumers before their prerequisites. Remove the supplied Git pair together. Inspect `results`, `blocked` and `unmapped` even after a nonzero exit. Compare the retained files and restored settings with the prior state. Exercise the previous handlers before retiring unused components. A later `verify` against the original selection can report gaps for intentionally removed items. Preview and review a fresh ID between operations. Keep files used by the method as `startup`, `decisions` or `sources` available while it is bound. A retained consumer still holds its prerequisites.
 
 ## Revise a bound method
 

@@ -5,7 +5,8 @@ Install the extracted wheel with standard tools first, then run:
       /absolute/checkout/tests/test_distribution.py
 
 Without GRAPHVON_TEST_WHEEL this suite is skipped, not artifact evidence.
-It neither builds nor installs a package, publishes data or activates integrations.
+It uses disposable projects and a private copy of installed files for setup checks.
+It does not build, publish or change the selected installation.
 The preflight contract suite can also be run with the same installed interpreter.
 """
 
@@ -25,6 +26,7 @@ import sysconfig
 import tempfile
 import tomllib
 import unittest
+import venv
 import zipfile
 
 
@@ -316,6 +318,114 @@ class DistributionTests(unittest.TestCase):
         self.assertEqual(preview.returncode, 0, preview.stderr)
         self.assertTrue(preview.stdout.strip())
         self.assertEqual(self.snapshot(), before)
+
+    def adoption_project(self, python):
+        bundle = self.wheel_path.parent
+        if not (bundle / "manifest.json").is_file():
+            self.skipTest("Adoption requires the extracted release containing GRAPHVON_TEST_WHEEL.")
+        project, environment = self.shadow_project()
+        for parent in (project, Path(environment["PYTHONPATH"])):
+            (parent / "yaml.py").write_text("raise AssertionError('local yaml loaded')\n")
+        selection = self.scratch / "selection.json"
+
+        def run(operation, *args, status=0):
+            result = subprocess.run(
+                [python, "-I", "-B", "-m", "graphvon.adopt", operation, "--bundle", bundle,
+                 "--profile", selection, *args],
+                cwd=project, env=environment, capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual(result.returncode, status, result.stderr + result.stdout)
+            self.assertNotIn(str(self.scratch), result.stdout + result.stderr)
+            return json.loads(result.stdout)
+
+        return project, selection, run
+
+    def test_installed_reader_checks_the_requested_setup_before_the_first_write(self):
+        project, selection, run = self.adoption_project(sys.executable)
+        rule = {"path": "README.md", "headings": ["API_KEY"]}
+        inputs = {"version": 1, "codex": False, "skills": {}, "documents": [rule],
+                  "templates": {"guide": "guide.md", "task": "task.md"}}
+        selection.write_text(json.dumps(inputs))
+        before = self.snapshot()
+        plan = run("plan")
+        location = "documents[0].headings[0]"
+        self.assertIn(location, plan["items"]["profile"]["reason"])
+        result = run("apply", "--plan", plan["plan_id"], status=1)
+        self.assertIn(location, result["blocked"]["profile"])
+        self.assertEqual(result["results"], {})
+        self.assertEqual(self.snapshot(), before)
+        run("apply", "--plan", plan["plan_id"], "--only", "license", "--only", "template:guide")
+        self.assertTrue((project / "guide.md").is_file())
+        self.assertIn(location, run("verify", status=1)["gaps"]["profile"])
+        rule["headings"] = ["Installation"]
+        selection.write_text(json.dumps(inputs))
+        run("apply", "--plan", run("plan")["plan_id"])
+        self.assertEqual(run("verify")["status"], "prepared")
+        self.assertEqual(set(run("apply", "--plan", run("plan")["plan_id"])["results"].values()),
+                         {"unchanged"})
+        run("remove", "--plan", run("plan")["removal_id"], "--coordinated")
+
+    def test_installed_git_dependency_with_metadata_but_no_usable_loader(self):
+        # Copy installed files into a disposable environment. Leave the candidate intact.
+        isolated = self.scratch / "isolated"
+        venv.EnvBuilder(with_pip=False, symlinks=True).create(isolated)
+        python = isolated / "bin/python"
+        site = Path(subprocess.check_output(
+            [python, "-I", "-B", "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"],
+            text=True, cwd=isolated, env=self.environment, timeout=20,
+        ).strip()).resolve()
+        self.assertTrue(site.is_relative_to(isolated))
+        yaml_metadata = next(p.parent for p in importlib.metadata.files("PyYAML")
+                             if p.name == "METADATA" and p.parent.name.endswith(".dist-info"))
+        for name in ("graphvon", self.metadata_prefix, yaml_metadata):
+            shutil.copytree(self.site_packages / name, site / name)
+        project, selection, run = self.adoption_project(python)
+        inputs = {"version": 1, "codex": False, "skills": {}, "templates": {"guide": "guide.md"}}
+        selection.write_text(json.dumps(inputs))
+        for incomplete in (None, "yaml.py", "yaml/__init__.py"):
+            with self.subTest(incomplete=incomplete):
+                if incomplete:
+                    (site / incomplete).parent.mkdir(exist_ok=True)
+                    (site / incomplete).write_bytes(b"")
+                before = self.snapshot()
+                plan = run("plan")
+                for key in ("profile", "pre-commit", "commit-msg"):
+                    self.assertIn("PyYAML", plan["items"][key]["reason"])
+                    self.assertNotEqual(plan["items"][key]["action"], "unknown")
+                result = run("apply", "--plan", plan["plan_id"], status=1)
+                self.assertEqual(result["results"], {})
+                self.assertIn("PyYAML", result["blocked"]["profile"])
+                if incomplete:
+                    self.assertIn("SafeLoader", result["blocked"]["profile"])
+                self.assertIn("PyYAML", " ".join(run("verify", status=1)["setup"]))
+                self.assertEqual(self.snapshot(), before)
+                run("apply", "--plan", plan["plan_id"], "--only", "license", "--only", "template:guide")
+                self.assertEqual((project / "guide.md").read_bytes(),
+                                 (self.wheel_path.parent / "templates/guide.md").read_bytes())
+                self.assertFalse((project / ".git/graphvon/adoption/profile.json").exists())
+                self.assertIn("PyYAML", run("verify", status=1)["gaps"]["pre-commit"])
+                if incomplete != "yaml/__init__.py":
+                    run("remove", "--plan", run("plan")["removal_id"], "--coordinated",
+                        "--only", "template:guide")
+                if incomplete == "yaml.py":
+                    (site / incomplete).unlink()
+
+        selection.write_text(json.dumps({**inputs, "handlers": {}, "startup": "guide.md"}))
+        run("apply", "--plan", run("plan")["plan_id"])
+        self.assertEqual(run("verify")["status"], "prepared")
+        before = self.snapshot()
+        result = run("remove", "--plan", run("plan")["removal_id"], "--coordinated",
+                     "--only", "template:guide", status=1)
+        self.assertIn("startup", result["blocked"]["template:guide"])
+        self.assertEqual(self.snapshot(), before)
+        selection.write_text(json.dumps({**inputs, "startup": "guide.md"}))
+        shutil.copytree(self.site_packages / "yaml", site / "yaml", dirs_exist_ok=True)
+        run("apply", "--plan", run("plan")["plan_id"])
+        self.assertEqual(run("verify")["status"], "prepared")
+        for event in ("pre-commit", "commit-msg"):
+            self.assertTrue(os.access(project / ".git/hooks" / event, os.X_OK))
+        run("remove", "--plan", run("plan")["removal_id"], "--coordinated")
+        self.assertFalse((project / "guide.md").exists())
 
     def test_all_existing_argument_interfaces_load_from_candidate_commands(self):
         cases = [

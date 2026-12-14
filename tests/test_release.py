@@ -4,6 +4,7 @@ Run with the chosen Python and -I -B. The uv cache must contain the build backen
 These checks do not install a package or qualify the real companion components.
 """
 
+from contextlib import redirect_stderr, redirect_stdout
 from copy import copy
 from email.parser import BytesParser
 import hashlib
@@ -11,10 +12,13 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import subprocess
+import sys
 import tarfile
 import tempfile
 import tomllib
 import unittest
+from unittest.mock import patch
 import warnings
 import zipfile
 
@@ -131,6 +135,205 @@ class ReleaseTests(unittest.TestCase):
         cls.wheel = release.build_wheel(cls.source, offline=True)
         cls.files = release.inventory(cls.source, cls.wheel)
         cls.archive = release.pack(cls.files)
+
+    def source_checkout(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name).resolve() / "source"
+        root.mkdir()
+        for name in set(release.WHEEL_INPUTS) | DATA:
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(self.source.files[name])
+            path.chmod(0o755 if name in HOOKS else 0o644)
+        self.enterContext(patch.object(release, "ROOT", root))
+        release.git("init", "--quiet", "--template=")
+        return root
+
+    def select_tree(self, notices=None):
+        release.git("add", "--force", "--", ".")
+        tree = release.git("write-tree").decode().strip()
+        with patch.object(release, "clean_revision", return_value=tree):
+            return release.read_source(self.source.notices if notices is None else notices)
+
+    def test_root_license_discovery_is_independent_of_component_notices(self):
+        root = self.source_checkout()
+        (root / "notes.txt").write_bytes(b"Unrelated text\n")
+        source = self.select_tree()
+        wheel = release.build_wheel(source, offline=True)
+        self.assertEqual(digest(wheel), digest(self.wheel))
+        self.assertNotIn("notes.txt", release.inventory(source, wheel))
+
+        notice = root / "NOTICE"
+        notice.symlink_to("notes.txt")
+        with self.assertRaisesRegex(ValueError, "NOTICE"):
+            self.select_tree()
+        notice.unlink()
+        notice.write_bytes(b"Additional notice\n")
+        for supplemental in (False, True):
+            with self.subTest(component_notice=supplemental):
+                selections = [*NOTICES, "method=docs/method/NOTICE"]
+                if supplemental:
+                    selections.append("guides=NOTICE")
+                source = self.select_tree(release.select_notices(selections))
+                self.assertEqual("NOTICE" in source.files, supplemental)
+                with self.assertRaisesRegex(ValueError, "licenses/NOTICE"):
+                    release.build_wheel(source, offline=True)
+
+    def test_selection_matches_backend_package_discovery(self):
+        root = self.source_checkout()
+        config = root / "pyproject.toml"
+        config.write_bytes(config.read_bytes().replace(
+            b'where = ["src"]', b'where = ["src"]\nexclude = ["graphvon.experimental*"]'
+        ).replace(b'graphvon = ["LICENSE"]', b'graphvon = ["LICENSE", "assets/*.txt"]'))
+        excluded = "src/graphvon/experimental/nested.py"
+        controls = [excluded, "src/loose.py", "tests/example.py", "src/graphvon/notes.txt"]
+        additions = [
+            "src/graphvon/extra.py",
+            "src/graphvon/plugins/nested/reader.py",
+            "src/another_package/__init__.py",
+            "src/graphvon/assets/example.txt",
+        ]
+        for group in (controls, additions):
+            for name in group:
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"sample = True\n")
+            source = self.select_tree()
+            self.assertEqual(set(source.files), set(release.WHEEL_INPUTS) | DATA)
+            if group is controls:
+                selected_wheel = release.build_wheel(source, offline=True)
+                release.check_wheel(source, selected_wheel)
+            else:
+                with self.assertRaises(ValueError) as refused:
+                    release.build_wheel(source, offline=True)
+                for name in additions:
+                    self.assertIn(name, str(refused.exception))
+                for name in controls:
+                    self.assertNotIn(name, str(refused.exception))
+
+        # Compare with a regular build directly from the complete checkout.
+        wheels = root.parent / "wheels"
+        subprocess.run([
+            "uv", "build", "--offline", "--no-config", "--no-python-downloads",
+            "--python", sys.executable, "--wheel", "--out-dir", str(wheels),
+        ], cwd=root, check=True)
+        with (zipfile.ZipFile(wheels / self.source.wheel) as full,
+              zipfile.ZipFile(io.BytesIO(selected_wheel)) as selected):
+            self.assertEqual(set(full.namelist()), set(selected.namelist()) |
+                             {name.removeprefix("src/") for name in additions})
+            for name in selected.namelist():
+                if name.startswith("graphvon/"):
+                    self.assertEqual(full.read(name), selected.read(name), name)
+
+    def test_source_links_and_unapproved_build_controls_stop_before_the_backend(self):
+        root = self.source_checkout()
+        (root / "extras").mkdir()
+        (root / "extras/read.py").write_bytes(b"sample = True\n")
+        (root / "src/graphvon/notes.txt").write_bytes(b"sample data\n")
+        with patch.object(release, "backend_wheel", side_effect=AssertionError("backend started")):
+            link = root / "src/graphvon/plugins"
+            link.symlink_to("../../extras")
+            with self.assertRaisesRegex(ValueError, "src/graphvon/plugins"):
+                release.build_wheel(self.select_tree(), offline=True)
+            link.unlink()
+            for name, contents in [
+                ("MANIFEST.in", b"include src/graphvon/notes.txt\n"),
+                ("setup.cfg", b"[options]\ninclude_package_data = True\n"),
+                ("setup.py", b"raise AssertionError('unexpected setup script')\n"),
+            ]:
+                with self.subTest(control=name):
+                    path = root / name
+                    path.write_bytes(contents)
+                    with self.assertRaisesRegex(ValueError, name):
+                        release.build_wheel(self.select_tree(), offline=True)
+                    path.unlink()
+            config = root / "pyproject.toml"
+            config.write_bytes(config.read_bytes().replace(b"setuptools.build_meta", b"other_backend"))
+            with self.assertRaisesRegex(ValueError, "pyproject.toml"):
+                release.build_wheel(self.select_tree(), offline=True)
+
+    def command(self, *arguments, error=None):
+        """Exercise the operator commands with the same already built wheel."""
+        notices = [*NOTICES, "method=docs/method/NOTICE"]
+        options = [item for notice in notices for item in ("--notice", notice)]
+        with (patch.object(sys, "argv", ["build.py", *options, *map(str, arguments)]),
+              patch.object(release, "read_source", return_value=self.source),
+              patch.object(release, "clean_revision", return_value=self.source.revision),
+              patch.object(release, "build_wheel", return_value=self.wheel),
+              redirect_stdout(io.StringIO()) as output, redirect_stderr(io.StringIO()) as errors):
+            if error is None:
+                release.main()
+                self.assertIn(self.source.revision, output.getvalue())
+            else:
+                with self.assertRaises(SystemExit) as stopped:
+                    release.main()
+                self.assertEqual(stopped.exception.code, 2)
+                self.assertIn(error, errors.getvalue())
+                self.assertEqual(output.getvalue(), "")
+            return output.getvalue(), errors.getvalue()
+
+    def test_interruption_requires_a_fresh_directory_for_a_complete_pair(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            output = Path(temporary) / "interrupted"
+            archive = output / f"graphvon-{self.source.project['version']}.tar"
+            checksum = archive.with_suffix(".tar.sha256")
+            expected = digest(self.archive)
+            original_open = Path.open
+
+            def stop_before_checksum(path, *args, **kwargs):
+                if path == checksum:
+                    raise KeyboardInterrupt
+                return original_open(path, *args, **kwargs)
+
+            with patch.object(Path, "open", stop_before_checksum), self.assertRaises(KeyboardInterrupt):
+                self.command("build", "--out-dir", output)
+            self.assertEqual(archive.read_bytes(), self.archive)
+            self.assertFalse(checksum.exists())
+            verify = ("verify", archive, "--sha256", expected)
+            self.command(*verify, "--require-pair", error="missing " + checksum.name)
+            standalone, diagnostic = self.command(*verify)
+            self.assertTrue(standalone.startswith("Archive only (incomplete delivery)"))
+            self.assertIn("--require-pair", diagnostic)
+            self.command("build", "--out-dir", output, error="new output directory")
+            fresh = output.parent / "retry"
+            complete = f"{self.source.revision}  {expected}  {archive.name}\n"
+            self.assertEqual(self.command("build", "--out-dir", fresh), (complete, ""))
+            self.assertEqual(archive.read_bytes(), self.archive)
+            self.assertFalse(checksum.exists())
+            self.assertEqual((fresh / archive.name).read_bytes(), self.archive)
+            self.assertEqual((fresh / checksum.name).read_bytes(), f"{expected}  {archive.name}\n".encode())
+            for _ in range(2):
+                verified = self.command("verify", fresh / archive.name, "--sha256", expected, "--require-pair")
+                self.assertEqual(verified, (complete, ""))
+            self.command("verify", fresh / archive.name, "--sha256", "0" * 64, error="SHA-256 mismatch")
+
+    def test_checksum_conflict_and_incomplete_or_mismatched_receipts(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            output = Path(temporary) / "delivery"
+            archive = output / f"graphvon-{self.source.project['version']}.tar"
+            checksum = archive.with_suffix(".tar.sha256")
+            original_open = Path.open
+
+            def occupy_checksum(path, *args, **kwargs):
+                if path == checksum:
+                    with original_open(path, "xb") as earlier:
+                        earlier.write(b"previous delivery\n")
+                return original_open(path, *args, **kwargs)
+
+            with patch.object(Path, "open", occupy_checksum):
+                self.command("build", "--out-dir", output, error=checksum.name)
+            self.assertEqual(checksum.read_bytes(), b"previous delivery\n")
+            self.assertEqual(archive.read_bytes(), self.archive)
+            expected = digest(self.archive)
+            for receipt in ("", expected, f"{expected}  different.tar\n", f"{'0' * 64}  {archive.name}\n"):
+                with self.subTest(receipt=receipt):
+                    checksum.write_bytes(receipt.encode())
+                    self.command("verify", archive, "--sha256", expected, error="Invalid checksum")
+            archive.unlink()
+            self.command("build", "--out-dir", output, error="new output directory")
+            self.assertFalse(archive.exists())
+            self.assertEqual(checksum.read_bytes(), f"{'0' * 64}  {archive.name}\n".encode())
 
     def test_complete_archive_and_wheel_match_selected_sources(self):
         release.verify(self.source, self.archive, digest(self.archive))

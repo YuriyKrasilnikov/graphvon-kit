@@ -10,6 +10,9 @@ Re-plan on retry. Choose "codex":false before setup to defer registration.
 If Git records the supplied registration, reconcile it with its owner before
 withdrawing its prerequisites.
 An ID checks the inputs to an operator's decision. It grants no permission.
+Pause independent writers to the selected files and Git state through the
+whole change. Use --coordinated to confirm this for replacement and removal.
+The checkout lock only serializes writers that participate in its protocol.
 
 --profile accepts a version 1 JSON object. Omitted fields select the starter.
 For example, {"version":1,"method":"practice/rules.toml",
@@ -46,7 +49,7 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import dataclass, field
-from importlib import metadata
+from importlib import import_module, metadata
 from io import BytesIO
 import os
 from pathlib import Path
@@ -58,8 +61,8 @@ import sysconfig
 from zipfile import BadZipFile, ZipFile
 
 from .adoption_state import (
-    EVENTS, PAIR_PHASES, Entry, File, Journal, comparison, digest, identity, is_digest, missing_parents,
-    prior, read, relative, writer,
+    EVENTS, PAIR_PHASES, Entry, File, Journal, StorageError, comparison, digest, identity,
+    inspect_destination, is_digest, missing_parents, prior, read, relative, same_file, stamp, writer,
 )
 from .contracts import Refusal, canonical_json, content_digest, parse_json
 
@@ -295,6 +298,33 @@ def _required(key: str) -> set[str]:
     return CORE
 
 
+def _git_provider():
+    """Load only after checking the selected wheel's Git modules."""
+    dependency = ("Git checks require the yaml module. Restore PyYAML in the selected "
+                  "environment and preview again.")
+    try:
+        yaml = import_module("yaml")
+        # An earlier import may outlive the package on disk.
+        if not getattr(yaml, "__file__", None) or not Path(yaml.__file__).is_file():
+            raise Refusal(dependency)
+        # issue_contracts subclasses the loader and registers a mapping
+        # constructor at import time. An empty module can still import.
+        loader = getattr(yaml, "SafeLoader", None)
+        resolver = getattr(getattr(yaml, "resolver", None), "BaseResolver", None)
+        if (not isinstance(loader, type) or not callable(getattr(loader, "add_constructor", None))
+                or not hasattr(resolver, "DEFAULT_MAPPING_TAG")):
+            raise Refusal("Git checks require a working yaml.SafeLoader. "
+                          "Restore PyYAML in the selected environment and preview again.")
+        provider = import_module(".git_docs", __package__)
+    except ImportError as error:
+        if (error.name or "").partition(".")[0] == "yaml":
+            raise Refusal(dependency) from error
+        raise Refusal("Cannot import the Git provider. Check the selected installation and retry.") from error
+    if not callable(getattr(provider, "validate_profile", None)):
+        raise Refusal("Git profile validator unavailable. Verify the selected installation and retry.")
+    return provider
+
+
 def _strings(values: object) -> bool:
     return (isinstance(values, list)
             and all(isinstance(value, str) and value.strip() for value in values)
@@ -314,6 +344,11 @@ class Selection:
     scope: str
     sources: dict
     records: dict[str, str]
+
+    def method_inputs(self) -> dict[str, str]:
+        """Include declared consumers even when a source or record cannot be read."""
+        return {**self.records, **{f"sources.{key}.path": binding["path"]
+                                   for key, binding in self.sources.items()}}
 
     @classmethod
     def load(cls, path: Path | None, method: str | None) -> Selection:
@@ -445,12 +480,13 @@ def _client(supplied: File, previous: File | None, python: str) -> File:
 
 
 def _select_client(path: Path | None, root: Path, previous: File | None,
-                   profile: File, method: File) -> tuple[dict, Path]:
+                   profile: File, method: File, supplied: File, python: str) -> tuple[dict, Path, File]:
     if path is None:
         raise Refusal("Supply the active scopes and reviewed bindings with --codex-settings.")
     from .ai_docs import ReviewedHook, select_check
 
-    inputs = _json(read(path))
+    inventory = read(path)
+    inputs = _json(inventory)
     _versioned(inputs)
     settings = inputs.get("settings")
     if (set(inputs) != {"version", "settings", "reviewed"} or not isinstance(settings, dict)
@@ -479,7 +515,8 @@ def _select_client(path: Path | None, root: Path, previous: File | None,
                 raise ValueError
             # Do not bind yesterday's review to today's definition or profile.
             reviews.append(ReviewedHook(**review))
-        decision = select_check(_json(profile), documents, method=method.data, reviewed=reviews)
+        technical = _json(profile)
+        decision = select_check(technical, documents, method=method.data, reviewed=reviews)
         if decision.action == "conflict":
             raise Refusal("Resolve Codex PreToolUse overlap with the hook owner. Review the exact bindings.")
         if decision.action not in ("propose", "reuse"):
@@ -487,10 +524,31 @@ def _select_client(path: Path | None, root: Path, previous: File | None,
         source = decision.source if decision.action == "reuse" else "project"
         if source not in paths or (decision.action == "reuse" and files[source] is None):
             raise ValueError
+        if decision.action == "reuse":
+            proposed = files[source]
+            selected, = (
+                group for group in documents[source]["hooks"]["PreToolUse"]
+                if group.get("matcher") == "^apply_patch$"
+                and ReviewedHook(source=source, profile=technical, definition=group, role="equivalent") in reviews
+            )
+        else:
+            proposed = _client(supplied, previous, python)
+            documents["project"] = _json(proposed)
+            selected = documents["project"]["hooks"]["PreToolUse"][-1]
+        # Each matching group has one validated synchronous command. Explicit
+        # defaults, timeouts and labels do not make a second invocation independent.
+        command = selected["hooks"][0]["command"]
+        if sum(group["hooks"][0]["command"] == command for document in documents.values()
+               for group in document.get("hooks", {}).get("PreToolUse", [])
+               if group.get("matcher") == selected["matcher"]) != 1:
+            raise Refusal("Resolve Codex PreToolUse overlap with the hook owner. Duplicate registration.")
     except (AttributeError, KeyError, TypeError, ValueError) as error:
         raise Refusal("Invalid Codex review or settings. Verify the original profile and definition.") from error
-    return {"action": decision.action, "source": source,
-            "inputs_sha256": content_digest([inputs, {k: identity(v) for k, v in files.items()}])}, paths[source]
+    return {
+        "action": decision.action, "source": source, "definition_sha256": content_digest(selected),
+        "inventory_sha256": content_digest([str(path), identity(inventory)]),
+        "inputs_sha256": content_digest([inputs, {k: identity(v) for k, v in files.items()}]),
+    }, paths[source], proposed
 
 
 @dataclass
@@ -521,22 +579,63 @@ class Item:
     def read_source(self, bundle: Bundle) -> File:
         return bundle.check_notices() if self.key == "license" else bundle.source(self.source)
 
-    def describe(self) -> dict:
+    def matches_choice(self) -> bool:
+        return (self.record is not None and self.record.installed == identity(self.proposed)
+                and self.record.choice == self.choice and self.record.dependencies == self.dependencies)
+
+    def check_extension_tracking(self, tracking: tuple[str, bool] | None) -> None:
+        # An interrupted installation may already have published the extension.
+        # Only replacement of the original needs Git to confirm that original.
+        if self.record and self.record.outcome(self.local) != "pending installation":
+            return
+        if self.tracked and not (tracking and tracking[1]):
+            raise Refusal("Reconcile the project settings with the index and HEAD before extension.")
+
+    def describe(self, removal_hold: str = "") -> dict:
         entry = self.record
         local, proposed = identity(self.local), identity(self.proposed)
-        return {
+        recovery = entry.outcome(self.local) if entry else None
+        owner = entry.owner if entry else ("project" if self.project or self.local else "graphvon")
+        if recovery == "unconfirmed ownership":
+            owner = "unresolved"
+        description = {
             "target": self.target, "source": self.source, "directories": self.directories,
             "choice_sha256": self.choice,
-            "owner": entry.owner if entry else ("project" if self.project or self.local else "graphvon"),
+            "owner": owner, "instance_sha256": stamp(self.local),
             "action": self.action, "reason": self.reason, "requires": list(self.requires),
             "tracked": self.tracked, "tracking_sha256": self.tracking[0] if self.tracking else None,
             "prior": entry.before if entry else local,
             "supplied": entry.supplied if entry else identity(self.supplied),
             "installed": entry.installed if entry else None, "local": local, "proposed": proposed,
             "comparison": comparison(entry.installed, local, proposed) if entry else "no recorded base",
-            "recovery": entry.outcome(local) if entry else None,
+            "recovery": recovery,
             "transition": entry.phase if entry and entry.phase in PAIR_PHASES else None,
-            "removal": self.removal(),
+            "removal": removal_hold or self.removal(),
+        }
+        if self.key == "codex":
+            description["registration"] = self._registration(description["prior"], removal_hold)
+        return description
+
+    def _registration(self, before: dict | None, removal_hold: str) -> dict:
+        """Separate the original settings from the proposed or recorded registration."""
+        prior_owner = "project" if before else None
+        if not self.record and not before and (self.action == "unknown" or self.tracked):
+            prior_owner = "unresolved"
+        manager = None
+        if self.record:
+            if self.record.target == self.target and self.record.source == self.source:
+                manager = self.record.owner
+        elif not self.reason:
+            manager = "project" if self.project else "graphvon"
+        after_apply = None
+        if not self.reason and not removal_hold:
+            if manager == "project":
+                after_apply = "retain project content"
+            elif manager == "graphvon" and (not self.tracked or (self.tracking and self.tracking[1])):
+                after_apply = "restore" if before else "delete"
+        return {
+            "prior_owner": prior_owner, "manager": manager,
+            "after_apply": after_apply, "restore": before if manager == "graphvon" else None,
         }
 
     def removal(self) -> str:
@@ -545,7 +644,11 @@ class Item:
             return "unmanaged"
         if record.target != self.target or record.source != self.source:
             return "resolve mapping"
-        outcome = record.outcome(identity(self.local))
+        if self.action == "unknown":
+            return "retain local change"
+        outcome = record.outcome(self.local)
+        if outcome == "unconfirmed ownership":
+            return "reconcile ownership"
         if self.key == "license" and outcome != "pending installation":
             if (self.reason or record.phase != "installed" or self.local != self.proposed
                     or record.supplied != identity(self.supplied)):
@@ -575,6 +678,7 @@ class Item:
             self.choice, self.dependencies, prior(self.local, owner), self.supplied.identity(),
             self.proposed.identity(), identity(self.local) if self.project else None,
             "installed" if self.project else "installing",
+            prior_stamp=None if self.project else stamp(self.local),
         )
 
 
@@ -602,6 +706,7 @@ class Plan:
         self.items: dict[str, Item] = {}
         self.procedure = {}
         self.records = {}
+        self.git_problem = ""
         self.tracked = self.checkout.tracked([s.method, *s.templates.values(), *s.skills.values(), CODEX, NOTICE])
         self._prepare(self._item("license", NOTICE, "LICENSE"))
         self._prepare(self._item("method", s.method, BASE))
@@ -619,11 +724,26 @@ class Plan:
             if not all(s.handlers.values()):
                 requires += ("license",)
             profile_item = self._item("profile", "graphvon/adoption/profile.json", "manifest.json", requires)
+            if not GIT_MODULES <= self.providers.keys():
+                missing = ", ".join(sorted(GIT_MODULES - self.providers.keys()))
+                for item in [profile_item, *hooks]:
+                    item.hold("Missing or stale Git dependencies: " + missing, "blocked")
+            else:
+                if all(h.proposed for h in hooks) and self.items["method"].proposed:
+                    profile_item.proposed = self._projection(hooks)
+                    profile_item.supplied = read(folder / "manifest.json")
+                try:
+                    provider = self._check_git_profile(profile_item)
+                    if (not any(s.handlers.values())
+                            and getattr(provider, "ADOPTION_TRANSITION_VERSION", None) != 1):
+                        for hook in hooks:
+                            hook.hold("Git provider lacks the paired transition interface.", "unsupported")
+                except Refusal as error:
+                    self.git_problem = str(error)
+                    for item in [profile_item, *hooks]:
+                        item.hold(self.git_problem, "blocked")
             if any(h.reason or not h.proposed for h in hooks):
                 profile_item.hold("Resolve the selected Git bindings with the hook owner.", "blocked")
-            elif not any(self.items[key].reason for key in requires):
-                profile_item.proposed = self._projection(hooks)
-                profile_item.supplied = read(folder / "manifest.json")
             self._finish(profile_item)
             for hook in hooks:
                 self._finish(hook)
@@ -642,6 +762,7 @@ class Plan:
         path = self.checkout.destination(key, target)
         item = Item(key, target, source, path, self.journal.entries.get(key), requires)
         try:
+            inspect_destination(path, self.journal.location(path))
             item.local = read(path)
             if key not in (*EVENTS, "profile"):
                 item.tracked = target in self.tracked
@@ -663,6 +784,8 @@ class Plan:
                 item.hold("Destination mapping changed. Resolve the previous binding first.")
             if item.record is None and item.local is not None and key == "profile":
                 item.hold("Occupied profile without ownership evidence. Ask the checkout owner.")
+        except StorageError as exc:
+            item.hold(str(exc), "unknown")
         except (OSError, Refusal):
             item.hold("Unresolved destination. Check permissions, file type and links.", "unknown")
         return item
@@ -687,33 +810,32 @@ class Plan:
                         item.hold("Configured or shared Git hooks. Ask the hook owner for a binding.", "unsupported")
                     elif item.local and project:
                         item.hold("Occupied Git slot. Ask its owner for a verified equivalent.")
-                if not GIT_MODULES <= self.providers.keys():
-                    missing = ", ".join(sorted(GIT_MODULES - self.providers.keys()))
-                    item.hold("Missing or stale Git dependencies: " + missing, "blocked")
-                elif not any(s.handlers.values()):
-                    from . import git_docs
-
-                    if getattr(git_docs, "ADOPTION_TRANSITION_VERSION", None) != 1:
-                        item.hold("Git provider lacks the paired transition interface.", "unsupported")
             elif key == "codex":
                 missing = CLIENT_MODULES - self.providers.keys()
                 if missing:
                     raise Refusal("Missing or stale client dependencies: " + ", ".join(sorted(missing)))
                 if any(self.items[name].reason for name in item.requires):
-                    raise Refusal("Resolve the Git setup before selecting the client check.")
+                    reason = "Resolve the Git setup before selecting the client check."
+                    roles = self._method_roles(CODEX, s)
+                    if roles:
+                        reason += f" Preserve {CODEX} for method input {roles} and preview again."
+                    raise Refusal(reason)
                 previous = item.local if project else item.record.previous()
-                self.client, path = _select_client(
+                self.client, path, item.proposed = _select_client(
                     self.codex_settings, self.checkout.root, previous,
-                    self.items["profile"].proposed, self.items["method"].proposed,
+                    self.items["profile"].proposed, self.items["method"].proposed, item.supplied, self.runtime.python,
                 )
                 if self.client["action"] == "reuse":
                     if not project:
                         raise Refusal("Reconcile the installed client registration before changing owners.")
                     item.project, item.path, item.directories = True, path, []
-                    item.local = item.proposed = read(path)
+                    item.local = item.proposed
                 else:
-                    item.proposed = _client(item.supplied, previous, self.runtime.python)
-                    if previous is not None:
+                    self._check_registration_change(item, s)
+                    if previous is not None and not item.reason:
+                        if item.tracked and not item.record:
+                            item.tracking = self.checkout.tracking(item.target, previous)
+                        item.check_extension_tracking(item.tracking)
                         item.action = "extend registration"
             elif item.local is not None and project:
                 if key == "method" or item.target in s.reuse or _static_copy(item.local, item.supplied):
@@ -764,32 +886,126 @@ class Plan:
             if dep.reason:
                 item.hold("Resolve prerequisite " + name + " first.", "blocked")
             item.dependencies[name] = content_digest([dep.choice, identity(dep.proposed)])
+        if item.key == "method" and (not record or record.dependencies.keys() - item.requires):
+            # Retain the bound paths across selection changes. Earlier entries
+            # with only installation prerequisites keep their original choice.
+            item.dependencies.update({role: content_digest(path)
+                                      for role, path in self.selection.method_inputs().items()})
         choice = [item.key, str(item.path), item.project, item.dependencies]
         if item.key == "method":
             choice.extend([self.records, self.selection.scope, self.selection.sources])
-        if item.key == "codex":
-            choice.append(self.client)
         if item.key in (*EVENTS, "codex", "profile"):
-            choice.extend([self.runtime.python, {k: self.providers.get(k) for k in _required(item.key)}])
+            provider = [self.runtime.python, {k: self.providers.get(k) for k in _required(item.key)}]
+            if item.key == "codex" and self.client:
+                # The preview binds every input. The installed choice binds
+                # the selected group, even when a neighbor comes or goes.
+                binding = {k: self.client[k] for k in ("action", "source", "definition_sha256")}
+                if record:
+                    # Earlier records included the full inventory. Recognize
+                    # only an exact reconstruction, without rewriting the record.
+                    earlier = {k: self.client[k] for k in ("action", "source", "inputs_sha256")}
+                    if record.choice == content_digest([*choice, earlier, *provider]):
+                        binding = earlier
+                choice.append(binding)
+            choice.extend(provider)
             if set(self.procedure.get("held", ())).intersection({item.key, "profile"}):
                 item.hold("The project method holds this operation. Ask the rule owner.", "blocked")
         item.choice = content_digest(choice)
         if record:
-            outcome = record.outcome(identity(item.local))
-            if outcome == "local change":
+            outcome = record.outcome(item.local)
+            if outcome == "unconfirmed ownership":
+                item.hold("Cannot confirm the current file instance. Preserve it and reconcile with its owner.")
+            elif outcome == "local change":
                 item.hold("Local change retained. Reconcile it with the recorded base.")
             elif record.phase in ("removing", "retiring"):
                 item.hold("Finish removal before applying another setup.")
-            elif (record.release != self.bundle.sha or record.installed != identity(item.proposed)
-                    or record.choice != item.choice or record.dependencies != item.dependencies):
+            elif record.release != self.bundle.sha or not item.matches_choice():
                 item.hold("Release, provider or choice changed. Compare only and resolve with its owner.")
             elif not item.reason:
                 item.action = ("unchanged" if record.phase == "installed" else
                                "resume" if outcome == "pending installation" else "reconcile")
+        if self.journal.legacy:
+            item.hold("Legacy recovery record. Compare only and reconcile with the checkout owner.", "unsupported")
         if not self.same_release:
             item.hold("Comparison only. The checkout contains a different release.", "unsupported")
         if not self.compatible:
             item.hold("Comparison only. Use the matching installed release to apply.", "unsupported")
+
+    def _method_roles(self, target: str, selection: Selection) -> str:
+        roles = {role for role, path in selection.method_inputs().items() if path == target}
+        method = self.journal.entries.get("method")
+        if method:
+            binding = content_digest(target)
+            roles.update(role for role, value in method.dependencies.items() if value == binding)
+        return ", ".join(sorted(roles))
+
+    def _check_registration_change(self, item: Item, selection: Selection) -> None:
+        if item.local != item.proposed and item.path == self.checkout.root / CODEX:
+            roles = self._method_roles(CODEX, selection)
+            if roles:
+                raise Refusal(f"Codex registration would change {CODEX}, used for method input {roles}. "
+                              'Select a separate input or defer registration with "codex":false and preview again.')
+
+    def _removal_hold(self, item: Item, selection: Selection) -> str:
+        if ("method" not in self.journal.entries or item.key == "method"
+                or item.path != self.checkout.root / item.target
+                or item.removal() not in ("delete", "restore")):
+            return ""
+        roles = self._method_roles(item.target, selection)
+        if not roles:
+            return ""
+        return (f"Retain for method input {roles}. "
+                f"{item.removal().capitalize()} only after retiring the method binding.")
+
+    def _consumers(self, item: Item, selection: Selection) -> tuple[list[str], str]:
+        """Only retained bindings count, including ones outside this selection."""
+        names = {key for key, entry in self.journal.entries.items() if item.key in entry.dependencies}
+        hold = self._removal_hold(item, selection)
+        if hold:
+            names.add("method")
+        return sorted(names), hold
+
+    def _consumer_hold(self, item: Item, selection: Selection) -> str:
+        consumers, hold = self._consumers(item, selection)
+        if not consumers:
+            return ""
+        reason = f"Resolve dependent bindings {canonical_json(consumers)} first."
+        return f"{hold} {reason}" if hold else reason
+
+    def _registration_unresolved(self, item: Item) -> bool:
+        return (item.key == "codex" and item.record is not None
+                and (self.client is None or not item.matches_choice()))
+
+    def _removing_pair(self) -> bool:
+        return all(key in self.items and self.items[key].record and self.items[key].record.owner == "graphvon"
+                   for key in EVENTS)
+
+    def _removal_order(self) -> list[str]:
+        # Defer destructive changes to method inputs until after retirement.
+        # A failed retirement leaves the live entry in place for each recheck.
+        return sorted(reversed(self.items), key=lambda key: (
+            key == "license", bool(self._removal_hold(self.items[key], self.selection))
+        ))
+
+    def _describe(self, item: Item) -> dict:
+        consumers, hold = self._consumers(item, self.selection)
+        description = item.describe(hold)
+        together = []
+        if item.key in EVENTS and self._removing_pair():
+            together = [key for key in EVENTS if key != item.key]
+        effect = item.removal()
+        if self._registration_unresolved(item) and effect in ("delete", "restore", "reconcile", "retain project content"):
+            description["removal"] = hold or "resolve registration"
+            effect = None
+        if (self.journal.legacy or not self.same_release or not self.compatible
+                or effect not in ("delete", "restore", "reconcile", "hand off to project",
+                                  "retain project content", "retain Graphvon notice")):
+            effect = None
+        description["withdrawal"] = {
+            "consumers": consumers, "together": together, "effect": effect,
+            "standalone": effect is not None and not consumers and not together,
+        }
+        return description
 
     def _snapshot(self) -> dict:
         effects = ["private per-checkout recovery records", "parent directories listed with each item"]
@@ -800,11 +1016,14 @@ class Plan:
             "version": self.bundle.version, "revision": self.bundle.revision,
             "release_sha256": self.bundle.sha, "installed_version": self.runtime.version,
             "matching_installation": self.compatible,
+            "recovery_sha256": self.journal.binding, "legacy_record": self.journal.legacy,
+            "coordination": "Pause other writers. Confirm replacement and removal with --coordinated.",
             "same_release": self.same_release,
             "configured_hooks": self.checkout.configured, "shared_hooks": self.checkout.shared,
             "method": self.procedure, "records": self.records, "unmapped": self.unmapped,
             "client": self.client,
-            "items": {key: item.describe() for key, item in self.items.items()},
+            "items": {key: self._describe(item) for key, item in self.items.items()},
+            "removal_order": [key for key in self._removal_order() if self.items[key].record],
             "effects": effects,
             "startup": [
                 "Review the selected project method, outstanding decisions and applicable template.",
@@ -835,25 +1054,40 @@ class Plan:
 
     def _check_retained_notice(self, current: Bundle) -> None:
         notice = self.items["license"]
-        if read(notice.path) != notice.proposed or current.check_notices() != notice.supplied:
+        if (not same_file(read(notice.path), notice.local) or notice.local != notice.proposed
+                or current.check_notices() != notice.supplied):
             raise Refusal("The Graphvon notice changed. Check the release and project copy.")
 
     def _guard(self, item: Item, removing: bool, approved: set[str]) -> None:
         """Repeat the live checks even after recording intent and on resume."""
         checkout = self.checkout
-        if (Checkout.discover(checkout.root) != checkout
-                or Selection.load(self.profile, self.method) != self.selection):
+        selection = Selection.load(self.profile, self.method)
+        if removing:
+            hold = self._consumer_hold(item, selection)
+            if hold:
+                raise Refusal(hold)
+            if self._registration_unresolved(item):
+                raise Refusal(item.reason or "Resolve the recorded Codex registration before removal.")
+        elif item.key == "codex":
+            self._check_registration_change(item, selection)
+        if Checkout.discover(checkout.root) != checkout or selection != self.selection:
             raise Refusal("Git binding or selection changed. Plan again.")
         current = self._current_bundle()
-        if read(item.path) != item.local:
+        if not same_file(read(item.path), item.local):
             raise Refusal("The destination changed. Inspect the local edit.")
         if item.key not in (*EVENTS, "profile"):
             if (item.target in checkout.tracked([item.target])) != item.tracked:
                 raise Refusal("Git ownership changed. Check the index and plan again.")
-        if removing:
-            if (item.key == "codex" and item.tracking
-                    and checkout.tracking(item.target, item.record.previous()) != item.tracking):
+        if item.key == "codex" and item.tracking:
+            previous = item.record.previous() if item.record else item.local
+            current_tracking = checkout.tracking(item.target, previous)
+            if not removing:
+                item.check_extension_tracking(current_tracking)
+            if current_tracking != item.tracking:
                 raise Refusal("Tracked registration changed. Check the project binding and plan again.")
+        # Withdrawal of a client binding still depends on the reviewed
+        # selection and all active settings, including after recording intent.
+        if removing and item.key != "codex":
             effect = item.removal()
             if effect == "hand off to project" and checkout.tracking(item.target, item.local) != item.tracking:
                 raise Refusal("Tracked content changed. Review the index and plan again.")
@@ -863,10 +1097,10 @@ class Plan:
                 if not entry or entry.phase != "installed" or notice.removal() != "retain Graphvon notice":
                     raise Refusal("Reconcile the Graphvon notice before handing off project files.")
                 self._check_retained_notice(current)
-            if item.key in EVENTS and item.record.owner == "graphvon" and (
-                checkout.configured or checkout.shared or item.path != checkout.git_dir / item.target
-            ):
-                raise Refusal("Git binding changed. Reconcile with the hook owner before removal.")
+            if item.key in EVENTS and item.record.owner == "graphvon":
+                if checkout.configured or checkout.shared or item.path != checkout.git_dir / item.target:
+                    raise Refusal("Git binding changed. Reconcile with the hook owner before removal.")
+                self.journal.check_profile()
             if (item.key in EVENTS and effect == "delete"
                     and item.record.phase not in PAIR_PHASES):
                 for event in EVENTS:
@@ -875,17 +1109,17 @@ class Plan:
                         continue
                     peer = self.items[event]
                     if (event not in approved or peer.removal() not in ("delete", "reconcile")
-                            or read(peer.path) != peer.local):
+                            or not same_file(read(peer.path), peer.local)):
                         raise Refusal("Resolve the remaining Git consumer and remove the pair together.")
-            if any(item.key in entry.dependencies for entry in self.journal.entries.values()):
-                raise Refusal("A dependent binding remains. Resolve that consumer first.")
             return
 
         relevant = self._prerequisites(item)
         for name, dep in relevant.items():
             entry = self.journal.entries.get(name)
+            local = read(dep.path)
             if (not entry or entry.phase != "installed" or dep.reason
-                    or read(dep.path) != dep.proposed or entry.installed != identity(dep.proposed)
+                    or not same_file(local, dep.local) or entry.outcome(local) != "installed"
+                    or local != dep.proposed or entry.installed != identity(dep.proposed)
                     or entry.choice != dep.choice):
                 raise Refusal("Missing, changed or unapproved prerequisite " + name + ".")
         relevant[item.key] = item
@@ -896,7 +1130,7 @@ class Plan:
                 ready = installed is not None and installed.phase == "installed"
                 if peer.reason or (not ready and event not in approved):
                     raise Refusal("Both selected Git bindings must be available and approved.")
-                if read(peer.path) != (peer.proposed if ready else peer.local):
+                if not same_file(read(peer.path), peer.local) or (ready and peer.local != peer.proposed):
                     raise Refusal("Git slot changed. Reconcile with the hook owner.")
                 relevant[event] = peer
         for name, component in relevant.items():
@@ -905,6 +1139,8 @@ class Plan:
         live = current.providers(self.runtime)
         if any(name not in live or live[name] != self.providers.get(name) for name in _required(item.key)):
             raise Refusal("A required installed dependency changed. Verify the release before retry.")
+        if "profile" in relevant:
+            self._check_git_profile(self.items["profile"])
         if "method" in relevant:
             s = self.selection
             method = self.items["method"]
@@ -928,12 +1164,23 @@ class Plan:
                 raise Refusal("Git setup is incomplete. Verify its effective bindings first.")
             previous = (item.record.previous() if item.record and item.record.owner == "graphvon"
                         else read(checkout.root / CODEX))
-            selection, target = _select_client(
+            decision, target, proposed = _select_client(
                 self.codex_settings, checkout.root, previous,
-                self.items["profile"].proposed, self.items["method"].proposed,
+                self.items["profile"].proposed, self.items["method"].proposed, item.supplied, self.runtime.python,
             )
-            if selection != self.client or target != item.path:
+            if decision != self.client or target != item.path or proposed != item.proposed:
                 raise Refusal("Codex settings or review changed. Check applicable scopes and plan again.")
+
+    def _check_git_profile(self, item: Item):
+        if self.git_problem:
+            raise Refusal(self.git_problem)
+        provider = _git_provider()
+        if item.proposed is not None:
+            try:
+                provider.validate_profile(_json(item.proposed), self.checkout.root)
+            except ValueError as error:
+                raise Refusal(str(error)) from error
+        return provider
 
     def _operate(self, item: Item, removing: bool, approved: set[str]) -> str:
         def recheck():
@@ -946,9 +1193,13 @@ class Plan:
                             and item.local == item.proposed)):
                     raise Refusal("Missing ownership record. Ask the binding owner to reconcile it.")
                 return "unmanaged"
-            if item.record.release != self.bundle.sha or item.action == "unknown":
+            if item.action == "unknown":
+                raise Refusal(item.reason)
+            if item.record.release != self.bundle.sha:
                 raise Refusal("Cannot establish the original binding. Check the release and destination.")
             effect = item.removal()
+            if effect == "reconcile ownership":
+                raise Refusal("Unconfirmed file instance. Retain it and reconcile with its owner.")
             if effect == "reconcile tracked registration":
                 raise Refusal("Git records a different registration. Reconcile it with the Codex hook owner.")
             if effect in ("resolve mapping", "retain local change"):
@@ -962,13 +1213,14 @@ class Plan:
         if item.reason:
             raise Refusal(item.reason)
         if item.action == "unchanged":
-            if read(item.path) != item.proposed:
+            recheck()
+            if item.local != item.proposed:
                 raise Refusal("The installed item changed. Plan again.")
             if item.key == "license" or "license" in self._prerequisites(item):
                 self._check_retained_notice(self._current_bundle())
             return item.action
         entry = self.journal.entries.get(item.key) or item.intent(self.bundle)
-        self.journal.install(item.key, item.path, entry, item.proposed, recheck)
+        item.local = self.journal.install(item.key, item.path, entry, item.proposed, recheck)
         return "reused" if item.project else "applied"
 
     def _pair(self, removing: bool, approved: set[str], results: dict, blocked: dict) -> None:
@@ -980,6 +1232,8 @@ class Plan:
         if any(records) and not all(records):
             raise Refusal("Incomplete ownership evidence. Resolve both Git slots with their owner.")
         transitioning = all(entry and entry.phase in PAIR_PHASES for entry in records)
+        if any(hook.removal() == "reconcile ownership" or hook.action == "unknown" for hook in hooks):
+            raise Refusal("Unconfirmed Git slot. Preserve both handlers and reconcile with their owner.")
         if not removing:
             if any(hook.reason for hook in hooks):
                 raise Refusal("Resolve both Git prerequisites before activation.")
@@ -995,8 +1249,8 @@ class Plan:
                 blocked[hook.key] = "Changed Git slot retained. Reconcile with its owner."
                 continue
             results[hook.key] = self._operate(hook, removing, approved)
-            if not removing:
-                hook.local = hook.proposed
+            if removing:
+                hook.local = None
         if not any(key in blocked for key in EVENTS):
             if not removing:
                 from .git_docs import check_setup
@@ -1005,7 +1259,8 @@ class Plan:
                     raise Refusal("The Git pair requires verification before confirmation.")
             self.journal.finish_pair(removing=removing)
 
-    def change(self, operation: str, plan_id: str, only: list[str] | None = None) -> dict:
+    def change(self, operation: str, plan_id: str, only: list[str] | None = None, *,
+               coordinated: bool = False) -> dict:
         if operation not in ("apply", "remove"):
             raise Refusal("Expected apply or remove.")
         removing = operation == "remove"
@@ -1014,32 +1269,69 @@ class Plan:
         approved = set(only) if only is not None else set(self.items)
         if not approved or approved - self.items.keys():
             raise Refusal("Select item keys from the current plan.")
+        if self.journal.legacy:
+            return {"status": "incomplete", "results": {}, "unmapped": self.unmapped,
+                    "blocked": {"journal": "Legacy recovery record. Reconcile ownership before migration."}}
         if not self.same_release:
             return {"status": "incomplete", "results": {}, "unmapped": self.unmapped,
                     "blocked": {"release": "Comparison only. Use the recorded release for this checkout."}}
         results = {}
         blocked = {}
-        keys = reversed(self.items) if removing else iter(self.items)
+        keys = self._removal_order() if removing else self.items
         # A new selection cannot split the pair owned by a previous installation.
         hooks = [self.items[key] for key in self.selection.handlers]
         if removing:
-            pair = bool(hooks) and all(hook.record and hook.record.owner == "graphvon" for hook in hooks)
+            pair = self._removing_pair()
         else:
             pair = (not any(self.selection.handlers.values())
                     and any(hook.action != "unchanged" for hook in hooks))
         processed_pair = False
+        needs_window = {
+            key for key in approved
+            if (self.items[key].removal() in ("delete", "restore") if removing else
+                key == "codex" and self.items[key].local and not self.items[key].project
+                and not self.items[key].reason and self.items[key].action in ("extend registration", "resume"))
+        }
+        if pair and needs_window.intersection(EVENTS):
+            needs_window.update(EVENTS)
+        coordination = "Pause other writers through completion and confirm with --coordinated."
         with writer(self.checkout.git_dir):
+            inspect_destination(self.journal.path, "Git recovery record state.json", journal=True)
             self.journal.check_current()
+            if (not removing and approved.intersection((*EVENTS, "profile", "codex"))
+                    and GIT_MODULES <= self.providers.keys()):
+                try:
+                    self._check_git_profile(self.items["profile"])
+                except Refusal as error:
+                    return {"status": "incomplete", "results": {}, "unmapped": self.unmapped,
+                            "blocked": {"profile": str(error)}}
+            # A full withdrawal may visit other consumers before either
+            # hook. Check the pair prerequisite before changing any of them.
+            if removing and pair and approved.intersection(EVENTS):
+                try:
+                    self.journal.check_profile()
+                except Refusal as error:
+                    return {"status": "incomplete", "results": {}, "unmapped": self.unmapped,
+                            "blocked": {"profile": str(error)}}
             for key in keys:
                 if key not in approved:
                     continue
+                if key in needs_window and not coordinated:
+                    hold = self._consumer_hold(self.items[key], self.selection) if removing else ""
+                    blocked[key] = f"{hold} {coordination}" if hold else coordination
+                    continue
                 try:
+                    item = self.items[key]
+                    inspect_destination(item.path, self.journal.location(item.path))
                     if pair and key in EVENTS:
                         if not processed_pair:
                             processed_pair = True
                             self._pair(removing, approved, results, blocked)
                     else:
                         results[key] = self._operate(self.items[key], removing, approved)
+                except StorageError as error:
+                    blocked[key] = str(error)
+                    break
                 except Refusal as error:
                     blocked[key] = str(error)
                     # Intent may already be durable. Do not let an unconfirmed
@@ -1048,8 +1340,11 @@ class Plan:
                 except (OSError, ValueError, ImportError, BadZipFile, subprocess.SubprocessError):
                     blocked[key] = "Outcome unknown. Verify the record and destination before retry."
                     break
-            if removing and not self.journal.entries and not self.unmapped:
-                self.journal.prune()
+            if removing and not self.journal.entries and not self.unmapped and self.journal.directories:
+                if coordinated and not blocked:
+                    self.journal.prune()
+                elif not coordinated:
+                    blocked["directories"] = coordination
         return {"status": "incomplete" if blocked or self.unmapped else "done",
                 "results": results, "blocked": blocked, "unmapped": self.unmapped,
                 "next": "Use verify to check bindings. Execution requires separate observation."}
@@ -1063,11 +1358,9 @@ class Plan:
                 setup = ["Verify the installed Git provider."]
             else:
                 try:
-                    from .git_docs import check_setup
-
-                    setup = check_setup(self.checkout.root)
-                except ImportError:
-                    setup = ["Verify the installed Git dependencies."]
+                    setup = _git_provider().check_setup(self.checkout.root)
+                except Refusal as error:
+                    setup = [str(error)]
         binding = content_digest([self.snapshot, setup])
         calls = {key: [] for key in self.items if key.startswith("skill:") or key in (*EVENTS, "codex")}
         if observations is not None:
@@ -1104,11 +1397,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--method", help="project-relative method TOML path")
     parser.add_argument("--codex-settings", type=Path, help="private active settings inventory and reviews")
     parser.add_argument("--plan", help="plan_id for apply or removal_id for remove")
+    parser.add_argument("--coordinated", action="store_true",
+                        help="confirm other writers are paused through replacement, removal and cleanup")
     parser.add_argument("--only", action="append", help="one approved item key, repeat for each permitted item")
     parser.add_argument("--observations", type=Path, help="per-example operator observations for verify")
     args = parser.parse_args(argv)
-    if args.operation not in ("apply", "remove") and (args.only or args.plan):
-        parser.error("--only and --plan are for apply or remove")
+    if args.operation not in ("apply", "remove") and (args.only or args.plan or args.coordinated):
+        parser.error("--only, --plan and --coordinated are for apply or remove")
     if args.operation != "verify" and args.observations:
         parser.error("--observations is for verify")
     try:
@@ -1121,7 +1416,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.operation == "verify":
             result = plan.verify(args.observations.absolute() if args.observations else None)
         else:
-            result = plan.change(args.operation, args.plan, args.only)
+            result = plan.change(args.operation, args.plan, args.only, coordinated=args.coordinated)
         print(canonical_json(result))
         return 1 if result.get("status") == "incomplete" else 0
     except Refusal as error:

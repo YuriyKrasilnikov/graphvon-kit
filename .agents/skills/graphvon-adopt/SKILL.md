@@ -32,7 +32,10 @@ Use the matching `graphvon.method` provider. Read the exact selected file with `
 
 - Trace each requirement to its source and revision. Check prerequisites, shared conditions and state ownership. For each required condition the project selects one adequate practice. The starter’s manual practices begin as proposals. Record local choices under their own source and revision, preserving the original starter.
 - Run `resolve(method, scope, facts)` for each concrete scope. Supply `Facts` with observed source revisions, verified mechanism versions in the intended mode, the subject and conditions for each check, and evidence on its original basis. A declaration cannot prove availability.
+- That call checks the working file alone. For comparison, obtain the rule owners’ independent v1 requirements for the scope, including operations, prerequisites, shared rules and authorized exclusions. Use `resolve(method, scope, facts, expected=expected, assessments=assessments)`. The project decides what evidence suffices and who can assess it. Obtain independent assessments of the exact subject and observation, then recheck affected dependents in order.
 - Use the selected practice and its check. Follow each hold to its reference, owner and next step. For covered operations require positive membership in `available` before relying on that result. An unlisted operation has no decision. Assessment, authority and acceptance still belong to the project.
+
+Follow the saved-report example in the matching distribution’s `docs/method/README.md` with `docs/method/base.toml`. Check both preview and export, retain the failed run and the independent formatting result, then give the maintainer the corrected observations for a new decision.
 
 **Before the first binding**, prepare the project’s TOML in memory. Copying `docs/method/base.toml` selects no practice. For example, if the maintainer chooses a local intake review for `task`, add these tables to a working copy of the revision 1 starter. Leave the starter’s `brief` proposal intact.
 

@@ -1,7 +1,8 @@
 """Focused v1 context and patch checks with synthetic, local evidence.
 
-Source observation and checkout responses are controlled here. These tests do
-not establish native hook loading, trust, real GitHub currentness or acceptance.
+Patch inspection uses disposable Git checkouts. Source observation and the
+hook's checkout responses are controlled. These tests do not establish native
+hook loading, trust, real GitHub currentness or acceptance.
 Run from the source checkout with PYTHONPATH=src, or with the candidate's
 interpreter to exercise the installed implementation.
 """
@@ -13,6 +14,7 @@ import io
 import json
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import time
 import unittest
@@ -81,7 +83,7 @@ def native_patch(body):
     return "*** Begin Patch\n" + body + "\n*** End Patch\n"
 
 
-class LocalFixture(unittest.TestCase):
+class CheckoutFixture(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="graphvon-preflight-contract-")
         self.addCleanup(temporary.cleanup)
@@ -90,6 +92,15 @@ class LocalFixture(unittest.TestCase):
         self.root.mkdir()
         self.sample = self.root / "sample.txt"
         self.sample.write_text("before\n", encoding="utf-8")
+
+    def snapshot(self):
+        return {str(p.relative_to(self.root)): p.read_bytes()
+                for p in self.root.rglob("*") if p.is_file()}
+
+
+class LocalFixture(CheckoutFixture):
+    def setUp(self):
+        super().setUp()
         self.record = synthetic_context(self.root)
         self.locator = self.directory / "context.json"
         self.locator.write_text(json.dumps(self.record), encoding="utf-8")
@@ -97,10 +108,6 @@ class LocalFixture(unittest.TestCase):
         process = patch("subprocess.run", side_effect=AssertionError("Unexpected external process"))
         process.start()
         self.addCleanup(process.stop)
-
-    def snapshot(self):
-        return {str(p.relative_to(self.root)): p.read_bytes()
-                for p in self.root.rglob("*") if p.is_file()}
 
 
 class ContextTests(LocalFixture):
@@ -223,7 +230,19 @@ class ContextTests(LocalFixture):
 
 
 @unittest.skipUnless(os.name == "posix", "The supported patch profile is POSIX.")
-class PatchTests(LocalFixture):
+class PatchTests(CheckoutFixture):
+    def setUp(self):
+        super().setUp()
+        self.enterContext(patch.dict(os.environ, {
+            "PATH": os.environ["PATH"], "HOME": str(self.directory),
+            "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+        }, clear=True))
+        self.init_checkout(self.root)
+
+    def init_checkout(self, directory):
+        subprocess.run(["git", "init", "-q", "--template=", str(directory)],
+                       check=True, capture_output=True)
+
     def inspect(self, body, grants, cwd=None):
         return inspect_patch(native_patch(body), cwd or self.root, self.root, grants)
 
@@ -295,6 +314,74 @@ class PatchTests(LocalFixture):
                 self.inspect(body, grants)
         self.assertFalse((self.directory / "outside.txt").exists())
         self.assertEqual(self.sample.read_text(), "before\n")
+
+    def test_exact_grants_cannot_cover_a_different_checkout(self):
+        nested = self.root / "child"
+        self.init_checkout(nested)
+        (nested / "item").write_bytes(b"old\n")
+        before = self.snapshot()
+        local = "*** Update File: sample.txt\n@@\n-before\n+after"
+        foreign = "*** Update File: child/item\n@@\n-old\n+new"
+        for body, grants in (
+            (foreign, (Grant("update", "child/item"),)),
+            (local + "\n" + foreign, (Grant("update", "sample.txt"), Grant("update", "child/item"))),
+            ("*** Add File: child/new/item\n+new",
+             (Grant("mkdir", "child/new"), Grant("add", "child/new/item"))),
+            ("*** Update File: sample.txt\n*** Move to: child/new/item\n@@\n-before\n+new",
+             (Grant("move_from", "sample.txt"), Grant("mkdir", "child/new"),
+              Grant("move_to", "child/new/item"))),
+            ("*** Update File: child/item\n*** Move to: here\n@@\n-old\n+new",
+             (Grant("move_from", "child/item"), Grant("move_to", "here"))),
+        ):
+            with self.subTest(body=body), self.assertRaises(Refusal):
+                self.inspect(body, grants)
+        with self.assertRaises(Refusal):
+            self.inspect("*** Delete File: ../sample.txt", (Grant("delete", "sample.txt"),), nested)
+        self.assertEqual(inspect_patch(
+            native_patch("*** Delete File: item"), nested, nested, (Grant("delete", "item"),),
+        ), (Effect("delete", "item"),))
+        self.assertEqual(before, self.snapshot())
+        self.assertFalse((nested / "new").exists())
+
+    def test_exact_grants_cannot_change_git_ownership_during_a_patch(self):
+        child = self.root / "ordinary"
+        child.mkdir()
+        (child / "item").write_bytes(b"before\n")
+        edit = "*** Update File: ordinary/item\n@@\n-before\n+after"
+        before = self.snapshot()
+        for body, grants in (
+            ("*** Add File: ordinary/.git\n+gitdir: ../.git\n" + edit,
+             (Grant("add", "ordinary/.git"), Grant("update", "ordinary/item"))),
+            ("*** Add File: ordinary/.git/config\n+setting",
+             (Grant("mkdir", "ordinary/.git"), Grant("add", "ordinary/.git/config"))),
+            ("*** Update File: sample.txt\n*** Move to: ordinary/.git\n@@\n-before\n+gitdir: ../.git",
+             (Grant("move_from", "sample.txt"), Grant("move_to", "ordinary/.git"))),
+        ):
+            with self.subTest(body=body), self.assertRaises(Refusal):
+                self.inspect(body, grants)
+        self.assertEqual(self.inspect(
+            "*** Add File: ordinary/.gitignore\n+out\n" + edit,
+            (Grant("add", "ordinary/.gitignore"), Grant("update", "ordinary/item")),
+        ), (Effect("add", "ordinary/.gitignore"), Effect("update", "ordinary/item")))
+        self.assertEqual(before, self.snapshot())
+
+    def test_path_cancellation_checks_the_original_directories_before_grants(self):
+        (self.root / "ordinary").mkdir()
+        (self.root / "linked").symlink_to(self.root / "ordinary", target_is_directory=True)
+        self.init_checkout(self.root / "nested")
+        before = self.snapshot()
+        for prefix in ("linked/..", "missing/..", "sample.txt/..", "nested/..",
+                       "missing/inner/../..", "../checkout", f"{self.root}/linked/.."):
+            with self.subTest(prefix=prefix):
+                with self.assertRaises(Refusal):
+                    self.inspect(f"*** Delete File: {prefix}/sample.txt", (Grant("delete", "sample.txt"),))
+                with self.assertRaises(Refusal):
+                    self.inspect(
+                        f"*** Update File: sample.txt\n*** Move to: {prefix}/new\n@@\n-before\n+after",
+                        (Grant("move_from", "sample.txt"), Grant("move_to", "new")),
+                    )
+        self.assertEqual(before, self.snapshot())
+        self.assertFalse((self.root / "missing").exists())
 
     def test_incomplete_grammar_repeated_paths_and_links_are_refused(self):
         invalid = [
@@ -385,6 +472,7 @@ class HookTests(LocalFixture):
         with patch.object(hook, "resolve_installation", return_value=installed,
                           side_effect=resolution_error) as resolve, \
                 patch.object(hook, "check_checkout"), \
+                patch("graphvon.patches._checkout", return_value=(self.root, self.root / ".git")), \
                 patch("graphvon.sources.observe_basis",
                       return_value=basis or synthetic_basis()) as observe, \
                 patch("sys.stdin", io.StringIO(json.dumps(event))), \

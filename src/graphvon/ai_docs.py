@@ -16,6 +16,7 @@ import re
 import subprocess
 import sys
 from typing import Literal, Mapping, Sequence
+import unicodedata
 
 from . import hook, patches
 from .contracts import Refusal, content_digest, parse_json
@@ -156,33 +157,32 @@ def _git(cwd: Path, *args: str) -> bytes:
     ).stdout
 
 
-def _targets(command: str, cwd: Path, root: Path) -> dict[Path, patches._Operation]:
-    """Use the native grammar and path checks without manufacturing grants."""
-    patches._directory(root)
-    patches._directory(cwd)
-    if os.name != "posix" or not cwd.is_relative_to(root):
-        raise Refusal("Unsupported checkout.")
-    targets = {}
-    for operation in patches._parse(command):
-        paths = [operation.path]
-        if isinstance(operation, patches._Update) and operation.move_to is not None:
-            paths.append(operation.move_to)
-        for index, name in enumerate(paths):
-            path = patches._resolve(name, cwd, root)
-            # A cancelled path component could conceal a link or an extra
-            # directory creation. Leading parents from a real cwd are safe.
-            parts = Path(name).parts
-            if any(part == ".." and i and parts[i - 1] != ".." for i, part in enumerate(parts)):
-                raise Refusal("Ambiguous patch path.")
-            exists, _ = patches._observe(path, root)
-            if not exists and index == 0 and not isinstance(operation, patches._Add):
-                raise Refusal("Missing patch source.")
-            if path in targets:
-                raise Refusal("Repeated endpoint.")
-            targets[path] = operation
-    if any(parent in targets for path in targets for parent in path.parents):
-        raise Refusal("Overlapping patch endpoints.")
-    return targets
+def _usable_template(contents: bytes | str) -> bool:
+    try:
+        text = contents.decode("utf-8") if isinstance(contents, bytes) else contents
+    except UnicodeDecodeError:
+        return False
+    has_text = False
+    for char in text:
+        if char.isspace():
+            continue
+        if unicodedata.category(char) == "Cc":
+            return False
+        if char.isprintable():
+            has_text = True
+    return has_text
+
+
+def _broken_templates(root: Path, profile: dict) -> dict[str, bytes | None]:
+    """Check working bytes even when setup reports only missing files."""
+    broken = {}
+    for key, name in profile["templates"].items():
+        path = root / name
+        exists, _ = patches._observe(path, root)
+        contents = path.read_bytes() if exists else None
+        if contents is None or not _usable_template(contents):
+            broken[key] = contents
+    return broken
 
 
 def _matches_index(root: Path, path: Path, contents: bytes) -> bool:
@@ -193,34 +193,58 @@ def _matches_index(root: Path, path: Path, contents: bytes) -> bool:
         header, _, name = entry.partition(b"\t")
         if name != os.fsencode(relative) + b"\0":
             return False
-        mode, oid, stage = header.split()
-        if mode != b"100644" or stage != b"0":
+        match = re.fullmatch(rb"100644 ([0-9a-f]{40}|[0-9a-f]{64}) 0", header)
+        if not match:
             return False
-        return _git(root, "cat-file", "blob", oid.decode("ascii")) == contents
+        reference = _git(root, "cat-file", "blob", match[1].decode("ascii"))
+        return _usable_template(reference) and reference == contents
     except (OSError, ValueError, subprocess.SubprocessError):
         return False
 
 
+def _whole_replacement(update: patches._Update, source: bytes) -> bytes | None:
+    """Accept one exact removal of the entire input followed by literal additions."""
+    if update.move_to is not None or len(update.chunks) != 1:
+        return None
+    chunk = update.chunks[0]
+    if chunk.context is not None:
+        return None
+    removed = []
+    added = []
+    for line in chunk.lines:
+        if line.kind == "remove" and not added:
+            removed.append(line.text.encode("utf-8"))
+        elif line.kind == "add":
+            added.append(line.text.encode("utf-8"))
+        else:
+            return None
+    original = source.removesuffix(b"\n").split(b"\n") if source else []
+    # Do not infer a missing match or how a trailing empty addition is written.
+    if removed != original or not added or not added[-1]:
+        return None
+    return b"\n".join(added) + b"\n"
+
+
 def _exact_repair(
-    root: Path, profile: dict, targets: dict[Path, patches._Operation],
+    root: Path, profile: dict, targets: dict[Path, patches._Endpoint],
+    broken: dict[str, bytes | None],
 ) -> bool:
-    if len(targets) != 1:
+    if len(targets) != 1 or len(broken) != 1:
         return False
-    path, operation = next(iter(targets.items()))
-    if not isinstance(operation, patches._Add) or not operation.contents.strip() or "\0" in operation.contents:
+    key, source = next(iter(broken.items()))
+    path = root / profile["templates"][key]
+    target = targets.get(path)
+    if target is None or target.missing_parents:
         return False
-    templates = {root / name for name in profile["templates"].values()}
-    if path not in templates or patches._observe(path, root) != (False, ()):
+    operation = target.operation
+    if isinstance(operation, patches._Add):
+        # Replacing an existing file still needs a separate replacement grant.
+        contents = operation.contents.encode("utf-8")
+    elif isinstance(operation, patches._Update) and source is not None:
+        contents = _whole_replacement(operation, source)
+    else:
         return False
-    # A staged check alone cannot show that the other templates still exist
-    # in the worktree. Never extend this exception to a handler or Git state.
-    if path.is_relative_to(root / ".git") or any(
-        path == Path(handler["path"]) for handler in profile["handlers"].values()
-    ):
-        return False
-    if any(not patches._observe(other, root)[0] for other in templates - {path}):
-        return False
-    return _matches_index(root, path, operation.contents.encode("utf-8"))
+    return contents is not None and _matches_index(root, path, contents)
 
 
 def _template_remains(path: Path, update: patches._Update) -> bool:
@@ -262,22 +286,27 @@ def _template_remains(path: Path, update: patches._Update) -> bool:
         cursor = start + len(old)
     result.extend(source[cursor:])
     result.extend(appended)
-    return any(line.strip() for line in result) and all("\0" not in line for line in result)
+    return _usable_template("\n".join(result))
 
 
-def _proposed_gap(root: Path, profile: dict, targets: dict[Path, patches._Operation]) -> str | None:
-    """Test both endpoints under the original bindings, before a writer runs."""
+def _binding_gap(root: Path, profile: dict, targets: dict[Path, patches._Endpoint]) -> str | None:
+    """Protect the original bindings even during an isolated template repair."""
     if root / profile["method"] in targets:
         return "The patch changes the bound method. Review and rebind it separately."
     for event, handler in profile["handlers"].items():
         if Path(handler["path"]) in targets:
             return f"The patch changes the required {event} handler. Restore its verified binding separately."
-    if any(path.is_relative_to(root / ".git") for path in targets):
+    if patches._changes_git_metadata(root, targets):
         return "The patch changes Git metadata. Verify the checkout and handler bindings separately."
+    return None
+
+
+def _proposed_gap(root: Path, profile: dict, targets: dict[Path, patches._Endpoint]) -> str | None:
     for key, name in profile["templates"].items():
-        operation = targets.get(root / name)
-        if operation is None:
+        target = targets.get(root / name)
+        if target is None:
             continue
+        operation = target.operation
         if isinstance(operation, patches._Update) and operation.move_to is None:
             try:
                 if _template_remains(root / name, operation):
@@ -287,7 +316,7 @@ def _proposed_gap(root: Path, profile: dict, targets: dict[Path, patches._Operat
                     f"Cannot verify the update to required template {key}. "
                     "Read the current UTF-8 file and use exact, ordered patch context."
                 )
-        if isinstance(operation, patches._Add) and operation.contents.strip() and "\0" not in operation.contents:
+        if isinstance(operation, patches._Add) and _usable_template(operation.contents):
             continue
         return f"The patch would remove, move or invalidate required template {key}. Keep it in place."
     return None
@@ -360,10 +389,13 @@ def _check() -> dict:
     except (Refusal, ValueError, OSError):
         return _deny("Invalid native patch event. Verify the PreToolUse registration.")
     try:
-        root = Path(os.fsdecode(_git(cwd, "rev-parse", "--show-toplevel")).removesuffix("\n"))
-        targets = _targets(command, cwd, root)
-    except (Refusal, ValueError, OSError, subprocess.SubprocessError):
-        return _deny("Unsupported patch or checkout. Check the native operations and their paths.")
+        patches._directory(cwd)
+        root, _ = patches._checkout(cwd)
+        targets, directories = patches._endpoints(command, cwd, root)
+    except (Refusal, ValueError, OSError):
+        return _deny(
+            "Unsupported patch or checkout. Use direct paths within the owning Git worktree."
+        )
 
     from .git_docs import check_setup, read_profile
 
@@ -371,23 +403,35 @@ def _check() -> dict:
         profile = read_profile(root)
         if Path(profile["root"]) != root:
             raise ValueError
+        gap = _binding_gap(root, profile, targets)
+        if gap:
+            return _deny(gap)
+        try:
+            patches._check_ownership(root, directories)
+        except Refusal:
+            return _deny("Cannot verify one checkout for this patch. Retry separately in each owning checkout.")
         gaps = check_setup(root, staged=False)
         method = root / profile["method"]
         if not patches._observe(method, root)[0] or not _supported(profile, method.read_bytes()):
             return _deny("The bound method is missing, unsupported or changed. Verify its version and binding.")
+        broken = _broken_templates(root, profile)
     except (Refusal, ValueError, OSError):
         return _deny("Invalid project profile. Verify the active method and checkout binding.")
     if not isinstance(gaps, list) or any(not isinstance(gap, str) or not gap.strip() for gap in gaps):
         return _deny("Setup verification is unavailable. Verify the Git documentation check.")
-    if gaps:
-        if len(gaps) == 1 and _exact_repair(root, profile, targets) and check_setup(root, staged=True) == []:
+    if gaps or broken:
+        if (len(gaps) <= 1 and _exact_repair(root, profile, targets, broken)
+                and check_setup(root, staged=True) == []):
             return {}
-        detail = " ".join(gaps)
+        detail = " ".join(gaps) or " ".join(
+            f"Required template {key} is missing or unusable." for key in broken
+        )
         if str(root) in detail or re.search(r"""(?:^|[\s"'=(])/""", detail):
             detail = "A required template or Git handler failed verification. Inspect the local setup report."
         return _deny(
             detail + " Separately restore the verified prerequisite and recheck setup. "
-            "A patch repair must add only the missing template with its exact indexed contents."
+            "Repair only the affected template with its exact, valid indexed contents. "
+            "Add the file or replace all its lines in one exact update."
         )
     gap = _proposed_gap(root, profile, targets)
     return _deny(gap) if gap else {}

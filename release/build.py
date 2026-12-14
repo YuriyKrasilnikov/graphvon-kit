@@ -49,6 +49,7 @@ WHEEL_INPUTS = (
     "pyproject.toml", "README.md", "LICENSE", PYTHON_NOTICE,
     *(f"src/graphvon/{module}.py" for module in MODULES),
 )
+OTHER_BUILD_CONTROLS = {"MANIFEST", "MANIFEST.in", "setup.cfg", "setup.py", "uv.toml"}
 DIST_FILES = ("METADATA", "WHEEL", "entry_points.txt", "top_level.txt", "RECORD")
 
 
@@ -93,6 +94,7 @@ class Source(NamedTuple):
     revision: str
     files: dict[str, bytes]
     notices: dict[str, list[str]]
+    comparison_only: dict[str, bytes] | None = None
 
     @property
     def project(self):
@@ -115,42 +117,98 @@ def clean_revision():
     return git("rev-parse", "--verify", "HEAD^{commit}").decode().strip()
 
 
+def check_build_configuration(data):
+    """Keep the backend and its input roots fixed. Setuptools owns discovery."""
+    config = tomllib.loads(data.decode())
+    backend = {"build-backend": "setuptools.build_meta", "requires": ["setuptools>=61"]}
+    if config.get("build-system") != backend or "uv" in config["tool"]:
+        raise ValueError("Review the changed build configuration in pyproject.toml before release")
+    project = config["project"]
+    if (project.get("dynamic") or "license-files" in project or project.get("readme") != "README.md"
+            or project.get("license") != {"file": PYTHON_NOTICE}):
+        raise ValueError("Review the project metadata inputs in pyproject.toml before release")
+    settings = config["tool"]["setuptools"]
+    allowed = {"packages", "package-data", "exclude-package-data", "include-package-data"}
+    if unknown := settings.keys() - allowed:
+        raise ValueError(f"Review unapproved setuptools options in pyproject.toml: {sorted(unknown)}")
+    packages = settings.get("packages")
+    if not isinstance(packages, dict) or packages.get("find", {}).get("where") != ["src"]:
+        raise ValueError("Review the release inputs for the changed package discovery root")
+    for patterns in settings.get("package-data", {}).values():
+        for pattern in patterns:
+            if Path(pattern).is_absolute() or ".." in Path(pattern).parts:
+                raise ValueError(f"Review package data outside the package directory: {pattern}")
+
+
 def read_source(notices):
     revision = clean_revision()
     paths = companion_paths(notices).union(WHEEL_INPUTS)
-    entries = git("ls-tree", "-z", revision, "--", *sorted(paths))
+    # Setuptools also discovers license files at the project root. Let the
+    # backend select them without bringing unrelated directories into staging.
+    entries = git("ls-tree", "-z", revision)
+    nested = {"src"} | {name for name in paths if "/" in name}
+    entries += git("ls-tree", "-r", "-z", revision, "--", *sorted(nested))
     files = {}
+    comparison_only = {}
     for entry in entries.split(b"\0"):
         if not entry:
             continue
         header, filename = entry.decode().split("\t", 1)
         permissions, kind, oid = header.split()
-        path = ROOT / filename
-        if (filename not in paths or kind != "blob" or permissions != f"100{mode(filename):o}"
-                or path.resolve(strict=True) != path or not path.is_file()):
-            raise ValueError(f"Unexpected source type or mode for {filename}")
+        relative = Path(filename)
+        if (relative.parts[0] in OTHER_BUILD_CONTROLS
+                or any(part.endswith(".egg-info") for part in relative.parts)):
+            raise ValueError(f"Review unapproved build input {filename} before release")
+        if kind == "tree":
+            continue
+        selected = filename in paths
+        backend_input = len(relative.parts) == 1 or filename.startswith("src/")
+        if not selected and not backend_input:
+            raise ValueError(f"Unexpected release input {filename}")
+        path = ROOT / relative
+        if (kind != "blob" or permissions not in {"100644", "100755"}
+                or (selected and permissions != f"100{mode(filename):o}")
+                or any(not stat.S_ISDIR((ROOT / parent).lstat().st_mode)
+                       for parent in reversed(relative.parents))
+                or not stat.S_ISREG(path.lstat().st_mode)):
+            raise ValueError(f"Expected a regular file with no links and the correct mode at {filename}")
         data = path.read_bytes()
         # Compare actual bytes even when a Git filter or index flag hides a difference.
         algorithm = "sha1" if len(oid) == 40 else "sha256"
         obj = hashlib.new(algorithm, f"blob {len(data)}\0".encode() + data)
-        if obj.hexdigest() != oid or not data.strip():
+        if obj.hexdigest() != oid or (selected and not data.strip()):
             raise ValueError(f"Empty or changed source file {filename}")
-        files[filename] = data
+        if selected:
+            files[filename] = data
+        # A component notice can also be a candidate for the wheel. Its
+        # selection for a component does not approve it as a wheel input.
+        if backend_input and filename not in WHEEL_INPUTS:
+            comparison_only[filename] = data
     missing = paths.difference(files)
     if missing:
         raise ValueError("Missing release inputs: " + ", ".join(sorted(missing)))
-    return Source(revision, files, notices)
+    check_build_configuration(files["pyproject.toml"])
+    return Source(revision, files, notices, comparison_only)
 
 
 def build_wheel(source, *, offline=False, constraints=None):
-    """Run the standard backend on only the inputs selected from this revision."""
+    """Check the normal package payload before building from the approved inputs."""
+    approved = {name: source.files[name] for name in WHEEL_INPUTS}
+    if source.comparison_only:
+        # Only the disposable wheel sees additional root and package files.
+        full = backend_wheel(source, approved | source.comparison_only, offline, constraints)
+        wheel_files(source, full)
+    return backend_wheel(source, approved, offline, constraints)
+
+
+def backend_wheel(source, inputs, offline, constraints):
     with tempfile.TemporaryDirectory(prefix="graphvon-build-") as directory:
         work = Path(directory)
         staging = work / "source"
-        for name in WHEEL_INPUTS:
+        for name, contents in inputs.items():
             path = staging / name
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(source.files[name])
+            path.write_bytes(contents)
             path.chmod(0o644)
         output = work / "wheels"
         command = [
@@ -162,7 +220,7 @@ def build_wheel(source, *, offline=False, constraints=None):
         if constraints is not None:
             command.extend(["--build-constraints", str(constraints.resolve(strict=True))])
         env = dict(os.environ, SOURCE_DATE_EPOCH="315532800", PYTHONHASHSEED="0",
-                   PYTHONDONTWRITEBYTECODE="1", TZ="UTC")
+                   PYTHONDONTWRITEBYTECODE="1", PYTHONSAFEPATH="1", TZ="UTC")
         for name in ("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV"):
             env.pop(name, None)
         subprocess.run(command, cwd=staging, env=env, umask=0o022, check=True)
@@ -210,7 +268,8 @@ def check_record(files, record):
         raise ValueError("Wheel RECORD disagrees with its contents")
 
 
-def check_wheel(source, data):
+def wheel_files(source, data):
+    """Require the approved inventory and exact package bytes in either wheel."""
     prefix = f"graphvon-{source.project['version']}.dist-info/"
     payload = {name.removeprefix("src/"): source.files[name]
                for name in WHEEL_INPUTS if name.startswith("src/")}
@@ -218,8 +277,11 @@ def check_wheel(source, data):
     expected = set(payload).union(prefix + name for name in DIST_FILES)
     with zipfile.ZipFile(io.BytesIO(data)) as wheel:
         names = wheel.namelist()
-        if len(names) != len(set(names)) or set(names) != expected:
-            raise ValueError(f"Duplicate or unexpected wheel inventory: {sorted(set(names) ^ expected)}")
+        if len(names) != len(set(names)):
+            raise ValueError("Duplicate wheel entries")
+        if unmatched := set(names) ^ expected:
+            paths = sorted(name if name.startswith(prefix) else "src/" + name for name in unmatched)
+            raise ValueError("Review package discovery and WHEEL_INPUTS for: " + ", ".join(paths))
         files = {}
         for member in wheel.infolist():
             if (member.orig_filename != member.filename
@@ -230,6 +292,12 @@ def check_wheel(source, data):
     for name, contents in payload.items():
         if files[name] != contents:
             raise ValueError(f"Wheel differs from source at {name}")
+    return files
+
+
+def check_wheel(source, data):
+    prefix = f"graphvon-{source.project['version']}.dist-info/"
+    files = wheel_files(source, data)
     check_metadata(source, files[prefix + "METADATA"])
     entries = configparser.ConfigParser(interpolation=None)
     entries.optionxform = str
@@ -312,6 +380,25 @@ def verify(source, data, digest):
         raise ValueError("Unexpected tar headers or trailing data")
 
 
+def checksum_bytes(archive, digest):
+    return f"{digest}  {archive.name}\n".encode("ascii")
+
+
+def verify_output(source, archive, digest, *, require_pair):
+    """Always use the trusted digest, even when a checksum file is present."""
+    verify(source, archive.read_bytes(), digest)
+    checksum = archive.with_name(archive.name + ".sha256")
+    try:
+        permissions = checksum.lstat().st_mode
+    except FileNotFoundError:
+        if require_pair:
+            raise ValueError(f"Incomplete release: missing {checksum.name}") from None
+        return False
+    if not stat.S_ISREG(permissions) or checksum.read_bytes() != checksum_bytes(archive, digest):
+        raise ValueError(f"Invalid checksum file {checksum.name} for {archive.name}")
+    return True
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--notice", action="append", default=[], metavar="COMPONENT=PATH",
@@ -322,15 +409,20 @@ def main():
     build.add_argument("--offline", action="store_true")
     build.add_argument("--build-constraints", type=Path,
                        help="Pass a constraints file to uv to reproduce the selected backend")
-    check = commands.add_parser("verify", help="Compare an archive with this revision and toolchain")
+    check = commands.add_parser(
+        "verify", help="Compare an archive with this revision and toolchain",
+        description="Check the archive against a trusted digest. Use --require-pair for a complete delivery.",
+    )
     check.add_argument("archive", type=Path)
     check.add_argument("--sha256", required=True)
+    check.add_argument("--require-pair", action="store_true",
+                       help="Require the matching .sha256 file beside the archive")
     args = parser.parse_args()
     try:
         source = read_source(select_notices(args.notice))
         if args.operation == "build":
             output = args.out_dir.resolve()
-            if output.is_relative_to(ROOT) or output.exists():
+            if output.is_relative_to(ROOT) or output.exists() or args.out_dir.is_symlink():
                 raise ValueError("Choose a new output directory outside the checkout")
             archive = output / f"graphvon-{source.project['version']}.tar"
             wheel = build_wheel(source, offline=args.offline, constraints=args.build_constraints)
@@ -342,14 +434,21 @@ def main():
             output.mkdir()
             with archive.open("xb") as destination:
                 destination.write(data)
-            verify(source, archive.read_bytes(), digest)
-            with archive.with_suffix(".tar.sha256").open("x", encoding="ascii") as receipt:
-                receipt.write(f"{digest}  {archive.name}\n")
+            if archive.read_bytes() != data:
+                raise ValueError("Archive write failed. Retry in a new output directory")
+            with archive.with_name(archive.name + ".sha256").open("xb") as receipt:
+                receipt.write(checksum_bytes(archive, digest))
         else:
             archive = args.archive
             digest = args.sha256
-            verify(source, archive.read_bytes(), digest)
-        print(f"{source.revision}  {digest}  {archive.name}")
+        require_pair = args.operation == "build" or args.require_pair
+        result = f"{source.revision}  {digest}  {archive.name}"
+        if verify_output(source, archive, digest, require_pair=require_pair):
+            print(result)
+        else:
+            print(f"Archive only (incomplete delivery)  {result}")
+            print(f"Missing {archive.name}.sha256. Use --require-pair to verify a complete delivery.",
+                  file=sys.stderr)
     except (ValueError, KeyError, OSError, subprocess.CalledProcessError, configparser.Error,
             zipfile.BadZipFile, csv.Error, tarfile.TarError) as error:
         parser.error(str(error))

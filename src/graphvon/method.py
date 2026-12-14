@@ -218,6 +218,25 @@ class Evidence:
 
 
 @dataclass(frozen=True)
+class Assessment:
+    """The project's independent judgment of this exact observation and subject."""
+
+    subject: str
+    evidence: Evidence
+    outcome: Literal["pass", "fail", "insufficient"]
+    assessor: str
+    reason: str
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.evidence, Evidence):
+            raise MethodError("Expected the evidence assessed by the project.")
+        if self.outcome not in ("pass", "fail", "insufficient"):
+            raise MethodError("Unknown assessment outcome.")
+        for name in ("subject", "assessor", "reason"):
+            _text(getattr(self, name), name)
+
+
+@dataclass(frozen=True)
 class Hold:
     code: str
     owner: str
@@ -235,6 +254,7 @@ class Result:
     basis: str | None
     evidence: Evidence | None
     holds: tuple[Hold, ...]
+    assessment: Assessment | None = None
 
     @property
     def status(self) -> Literal["held", "excluded", "satisfied"]:
@@ -273,12 +293,18 @@ def _version_hold(kind: str, key: str, owner: str, expected: str,
     return None
 
 
-def _coverage(method: Method, scope: str) -> dict[str, set[str]]:
+def _coverage(method: Method, scope: str,
+              expected: Mapping[str, set[str]] | None = None) -> dict[str, set[str]]:
     """Propagate consuming operations back to every prerequisite once."""
     affected = {
         key: set(rule.operations) if scope in rule.scopes or "*" in rule.scopes else set()
         for key, rule in method.requirements.items()
     }
+    # Keep even an entire missing operation visible. Follow the working
+    # prerequisites too, including those added by a local practice.
+    if expected:
+        for key, operations in expected.items():
+            affected.setdefault(key, set()).update(operations)
     # parse_method supplies prerequisites first. A reference across a scope
     # boundary still has to be resolved, even without a direct operation here.
     for key in reversed(method.requirements):
@@ -287,6 +313,28 @@ def _coverage(method: Method, scope: str) -> dict[str, set[str]]:
             for parent in rule.requires + rule.shared:
                 affected[parent].update(affected[key])
     return affected
+
+
+def _check_expected(method: Method, expected: Method, scope: str, key: str) -> list[Hold]:
+    rule = method.requirements[key]
+    required = expected.requirements[key]
+    source = expected.sources[required.source]
+    holds = []
+    if scope not in required.scopes and "*" not in required.scopes:
+        holds.append(Hold("scope", source.owner,
+                          "Resolve the expected prerequisite outside its declared scope.", key))
+    if (rule.source != required.source or method.sources[rule.source] != source
+            or rule.condition != required.condition or rule.applies != required.applies
+            or rule.acceptor != required.acceptor or rule.state_owner != required.state_owner):
+        holds.append(Hold("expectation", source.owner,
+                          "Reconcile the condition and its applicability with the governing source.", key))
+    for field, code in (("operations", "missing-operation"), ("requires", "omitted-requires"),
+                        ("shared", "omitted-shared")):
+        for name in getattr(required, field):
+            if name not in getattr(rule, field):
+                holds.append(Hold(code, source.owner,
+                                  f"Restore the expected {field} entry for {key} and check its mapping.", name))
+    return holds
 
 
 def _check_practice(method: Method, facts: Facts, key: str, rule: Requirement,
@@ -314,28 +362,45 @@ def _check_practice(method: Method, facts: Facts, key: str, rule: Requirement,
     return holds
 
 
+def _canonical_declaration(item: Requirement | Practice) -> dict:
+    data = asdict(item)
+    for name in ("scopes", "operations", "requires", "shared", "preserves"):
+        if name in data:
+            data[name] = sorted(data[name])
+    return data
+
+
 def _basis(method: Method, scope: str, key: str, choice: str, subject: str,
-           parents: Mapping[str, Result]) -> str:
+           parents: Mapping[str, Result], expected: Method | None) -> str:
     """Bind this check to its inputs. Unselected proposals are not inputs."""
     rule = method.requirements[key]
     practice = method.practices[choice]
+    # Existing v1 records include arrays in declaration order.
+    declaration = asdict if expected is None else _canonical_declaration
     record = {
         "version": method.version, "scope": scope, "subject": subject,
-        "requirement": [key, asdict(rule), asdict(method.sources[rule.source])],
-        "practice": [choice, asdict(practice), asdict(method.sources[practice.source])],
+        "requirement": [key, declaration(rule), asdict(method.sources[rule.source])],
+        "practice": [choice, declaration(practice), asdict(method.sources[practice.source])],
         "dependencies": {name: result.basis for name, result in parents.items()},
     }
+    if expected is not None:
+        required = expected.requirements.get(key)
+        record["expected"] = _canonical_declaration(required) if required else None
+        record["assessments"] = {name: asdict(parent.assessment) for name, parent in parents.items()}
     encoded = json.dumps(record, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
 
 
 def _resolve_one(method: Method, scope: str, facts: Facts, key: str,
                  choices: tuple[str, ...], operations: set[str],
-                 prior: Mapping[str, Result], changed_inputs: set[str]) -> Result:
+                 prior: Mapping[str, Result], changed_inputs: set[str],
+                 expected: Method | None, assessment: Assessment | None) -> Result:
     rule = method.requirements[key]
     source = method.sources[rule.source]
     evidence = facts.evidence.get(key)
     holds = []
+    if expected is not None and key in expected.requirements:
+        holds.extend(_check_expected(method, expected, scope, key))
     issue = _version_hold("source", rule.source, source.owner, source.revision, facts.sources)
     if issue:
         holds.append(issue)
@@ -361,10 +426,13 @@ def _resolve_one(method: Method, scope: str, facts: Facts, key: str,
             holds.extend(_check_practice(method, facts, key, rule, choice, method.practices[choice]))
 
         parents = {name: prior[name] for name in rule.requires + rule.shared}
-        # A check can have a known basis before upstream observations arrive.
-        # Its consumers still need every prerequisite to be satisfied.
-        if choice is not None and not holds and all(p.basis is not None for p in parents.values()):
-            basis = _basis(method, scope, key, choice, facts.subjects[key], parents)
+        # The original call supports preparing checks together. A comparison
+        # also depends on the actual assessed observations of its prerequisites.
+        ready = all(p.basis is not None if expected is None else p.status == "satisfied"
+                    for p in parents.values())
+        if choice is not None and not holds and ready:
+            subject = facts.subjects[key]
+            basis = _basis(method, scope, key, choice, subject, parents, expected)
             if evidence is None:
                 holds.append(Hold("evidence", rule.acceptor, method.practices[choice].check, key))
             elif evidence.basis != basis:
@@ -372,6 +440,16 @@ def _resolve_one(method: Method, scope: str, facts: Facts, key: str,
                 holds.append(Hold("stale", rule.acceptor, method.practices[choice].check, key))
             elif evidence.outcome != "pass":
                 holds.append(Hold(evidence.outcome, rule.acceptor, method.practices[choice].check, key))
+            elif expected is not None:
+                if assessment is None or assessment.assessor == evidence.assessor:
+                    holds.append(Hold("assessment", rule.acceptor,
+                                      "Obtain an independent assessment of this observation.", key))
+                elif assessment.subject != subject or assessment.evidence != evidence:
+                    changed_inputs.add(key)
+                    holds.append(Hold("stale", rule.acceptor,
+                                      "Reassess the exact observation on the current subject.", key))
+                elif assessment.outcome != "pass":
+                    holds.append(Hold(assessment.outcome, rule.acceptor, assessment.reason, key))
         elif (not changed_inputs.isdisjoint(parents)
               or any(h.code in ("source-changed", "mechanism-changed") for h in holds)):
             # Consumers may retain evidence even when this check has none.
@@ -383,25 +461,38 @@ def _resolve_one(method: Method, scope: str, facts: Facts, key: str,
             if parent.status != "satisfied":
                 holds.append(Hold("shared" if name in rule.shared else "requires",
                                   rule.acceptor, "Resolve the referenced condition before proceeding.", name))
-    return Result(rule, source, choices, choice, tuple(sorted(operations)), basis, evidence, tuple(holds))
+    return Result(rule, source, choices, choice, tuple(sorted(operations)), basis, evidence,
+                  tuple(holds), assessment)
 
 
-def resolve(method: Method, scope: str, facts: Facts) -> Resolution:
-    """Evaluate a parsed method for one project scope without reading or writing."""
+def resolve(method: Method, scope: str, facts: Facts, *, expected: Method | None = None,
+            assessments: Mapping[str, Assessment] | None = None) -> Resolution:
+    """Optionally compare with independently supplied requirements and judgments."""
     if not isinstance(method, Method) or not isinstance(facts, Facts):
         raise MethodError("Expected a parsed method and current facts.")
-    for values in (facts.sources, facts.mechanisms, facts.subjects, facts.evidence):
+    if expected is not None and not isinstance(expected, Method):
+        raise MethodError("Expected a parsed statement of project requirements.")
+    if assessments is not None and expected is None:
+        raise MethodError("Supply the project requirements for these assessments.")
+    if assessments is None:
+        assessments = {}
+    for values in (facts.sources, facts.mechanisms, facts.subjects, facts.evidence, assessments):
         if not isinstance(values, Mapping):
             raise MethodError("Expected a mapping for each collection of facts.")
     if _text(scope, "scope") == "*":
         raise MethodError("Choose a concrete project scope.")
+    required = _coverage(expected, scope) if expected is not None else {}
+    affected = _coverage(method, scope, required)
     for key, value in facts.subjects.items():
         _text(value, "subject")
-        if key not in method.requirements:
+        if key not in affected:
             raise MethodError("Unknown subject requirement.")
     for key, evidence in facts.evidence.items():
-        if key not in method.requirements or not isinstance(evidence, Evidence):
+        if key not in affected or not isinstance(evidence, Evidence):
             raise MethodError("Invalid evidence or unknown evidence requirement.")
+    for key, assessment in assessments.items():
+        if key not in affected or not isinstance(assessment, Assessment):
+            raise MethodError("Invalid assessment or unknown assessment requirement.")
 
     choices = {key: [] for key in method.requirements}
     for name, practice in method.practices.items():
@@ -410,10 +501,18 @@ def resolve(method: Method, scope: str, facts: Facts) -> Resolution:
     changed_inputs: set[str] = set()
     covered = set()
     held = set()
-    for key, operations in _coverage(method, scope).items():
+    for key, operations in affected.items():
         if operations:
-            result = _resolve_one(method, scope, facts, key, tuple(choices[key]), operations,
-                                  results, changed_inputs)
+            if expected is not None and key not in method.requirements:
+                rule = expected.requirements[key]
+                source = expected.sources[rule.source]
+                hold = Hold("missing-requirement", source.owner,
+                            "Restore the expected condition and its mapping for this scope.", key)
+                result = Result(rule, source, (), None, tuple(sorted(operations)), None,
+                                facts.evidence.get(key), (hold,), assessments.get(key))
+            else:
+                result = _resolve_one(method, scope, facts, key, tuple(choices[key]), operations,
+                                      results, changed_inputs, expected, assessments.get(key))
             results[key] = result
             covered.update(operations)
             if result.holds:

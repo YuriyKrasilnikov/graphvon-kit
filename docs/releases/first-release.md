@@ -1,12 +1,14 @@
 # Graphvon 0.2.0 release notes
 
-**Proposed release.** A matching candidate is for local evaluation. Public artifacts, checksums, verified tool versions and independent installation from the public release remain pending.
+The public [Graphvon 0.2.0 installation preview](https://github.com/YuriyKrasilnikov/graphvon-kit/releases/tag/v0.2.0) provides `graphvon-0.2.0.tar` and `graphvon-0.2.0.tar.sha256` under `v0.2.0`. Use the `release/README.md` and `graphvon-0.2.0-py3-none-any.whl` inside that exact tar. GitHub's source snapshots omit the built wheel.
+
+The release record's **Verified inputs** identify the source revision, archive and wheel digests and test environment. Wording about a candidate in the tagged files reflects their status at build time. Later development builds can carry the same version number with different contents and require separate verification.
 
 ## What changes
 
 Graphvon 0.2.0 pairs a Python wheel with a starter method, templates and the `graphvon-adopt` and `graphvon-documentation` skills. The target is a local Linux Git project, including one before its first commit, with Python 3.11 or later, uv and the Codex CLI. Creating files requires `O_TMPFILE` and `linkat` via `/proc/self/fd` where the project and Git directory reside. POSIX compatibility alone is insufficient.
 
-Use the [installation guide](../guide/installation.md) or the bundle's `release/README.md` to match the archive to its revision and install the named wheel in a separate environment. Preview the selected profile and private Codex inputs. Apply only approved items with the current `plan_id`. The starter proposes practices. Established projects can keep their decisions and fill a specific gap.
+Check the tar and its companion against that release's **Verified inputs** before unpacking. Follow its enclosed guide and check the manifest and wheel. Stop on a digest or revision mismatch. Install the named wheel in a separate environment and run a read-only preview from your Git root. Review the selected profile and private Codex inputs. Leave shared hooks in place and apply only approved items with the current `plan_id`. The starter proposes practices. Established projects can keep their decisions and fill a specific gap.
 
 The Python package and Graphvon portions of the seven companion groups share the MIT terms scoped in `LICENSE`. For a first guide copy, use `--only license --only template:guide` after approval for both items. Keep `.graphvon/GRAPHVON-LICENSE` with copies and substantial portions, including adaptations. Your project's own license stays unchanged.
 
@@ -18,6 +20,6 @@ Keep `graphvon-preflight`, `graphvon-issue`, `graphvon-draft`, `graphvon-evidenc
 
 ## Revise or remove the setup
 
-Follow [maintenance and recovery](../guide/maintenance.md) with the original inputs. Removal can delete an untracked starter method supplied by setup. Reused project files stay in place. If Git records the supplied registration in `.codex/hooks.json`, consult the hook owner before removal. Preserve local edits, tighter modes and working controls.
+Use that archive's recovery instructions with the original inputs, environment and version 1 installation journal. The named creation fallback and version 2 journal belong to a later installer. Removal can delete an untracked starter method supplied by setup. Reused project files stay in place. If Git records the supplied registration in `.codex/hooks.json`, consult the hook owner before removal. Preserve local edits, tighter modes and working controls.
 
-To revise a bound method, obtain approval to withdraw its dependents and the old binding. Use the current `removal_id` and confirm the handoff before editing. Preview the revised choice, apply the newly approved binding and repeat the affected checks. Removal retains the Graphvon notice even when untracked. Automatic upgrades and other clients are outside this proposal.
+To revise a bound method, obtain approval to withdraw its dependents and the old binding. Use the current `removal_id` and confirm the handoff before editing. Preview the revised choice, apply the newly approved binding and repeat the affected checks. Removal retains the Graphvon notice even when untracked. Automatic upgrades and other clients are outside this preview.

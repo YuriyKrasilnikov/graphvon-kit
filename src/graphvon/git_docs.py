@@ -20,6 +20,8 @@ import stat
 import subprocess
 import sys
 from typing import Literal
+from unicodedata import category
+from urllib.parse import urlsplit, uses_netloc
 
 from .contracts import Refusal, parse_json
 from .draft_contracts import plain_heading, scan_markdown
@@ -28,6 +30,7 @@ from .issue_contracts import digest, obj, relative_path, strings, text
 
 EVENTS = ("pre-commit", "commit-msg")
 ADOPTION_TRANSITION_VERSION = 1
+_PROFILE = "graphvon/adoption/profile.json"
 _SCISSORS = b"------------------------ >8 ------------------------\n"
 
 
@@ -79,11 +82,20 @@ def _project_path(value: str) -> str:
     return path
 
 
-def _validate(profile: dict, root: Path) -> None:
+def validate_profile(profile: dict, root: Path) -> None:
+    """Check a projected or installed profile without I/O. Raise ValueError on invalid input."""
     if not isinstance(profile, dict) or type(profile.get("version")) is not int or profile["version"] != 1:
         raise ValueError("Unsupported documentation profile. Verify the selected version and retry.")
     if profile.get("root") != str(root):
         raise ValueError("Documentation profile belongs to another checkout. Verify adoption here.")
+    try:
+        _validate_bindings(profile)
+        _validate_rules(profile)
+    except (Refusal, KeyError, TypeError, UnicodeError):
+        raise ValueError("Invalid documentation profile. Verify its rules and bindings, then retry.") from None
+
+
+def _validate_bindings(profile: dict) -> None:
     _project_path(profile["method"])
     digest(profile["method_sha256"])
     if not isinstance(profile["templates"], dict):
@@ -99,43 +111,65 @@ def _validate(profile: dict, root: Path) -> None:
         if not Path(path).is_absolute() or os.path.normpath(path) != path:
             raise Refusal("Invalid hook path.")
         digest(handler["sha256"])
+
+
+def _validate_rules(profile: dict) -> None:
     seen = set()
     if not isinstance(profile["documents"], list):
         raise Refusal("Invalid document selection.")
-    for rule in profile["documents"]:
+    for index, rule in enumerate(profile["documents"]):
         obj(rule, {"path", "headings"}, {"action"})
         path = _project_path(rule["path"])
         if path in seen:
             raise Refusal("Duplicate document selection.")
         seen.add(path)
-        for heading in strings(rule["headings"]):
-            plain_heading(_line(heading))
+        for position, heading in enumerate(strings(rule["headings"])):
+            try:
+                plain_heading(_line(heading))
+            except Refusal:
+                raise ValueError(
+                    f"Invalid documents[{index}].headings[{position}]. "
+                    "Use a plain single-line heading without Markdown formatting and preview again."
+                ) from None
     message = obj(profile["message"], {"subject_required", "required_sections"}, {"action"})
     if type(message["subject_required"]) is not bool:
         raise Refusal("Invalid subject rule.")
-    for section in strings(message["required_sections"]):
-        if ":" in _line(section):
-            raise Refusal("Use section names without colons.")
+    for index, section in enumerate(strings(message["required_sections"])):
+        try:
+            if ":" in _line(section):
+                raise Refusal("Use section names without colons.")
+        except Refusal:
+            raise ValueError(
+                f"Invalid message.required_sections[{index}]. Use a single line without colons."
+            ) from None
     for rule in [*profile["documents"], message]:
         if rule.get("action", "block") not in ("block", "warn"):
             raise Refusal("Unknown response to a violation.")
 
 
+class _MissingProfile(ValueError):
+    """Only an absent profile can belong to an unselected checkout."""
+
+
 def read_profile(root: Path) -> dict:
     """Read this worktree's selection or raise ValueError without leaking local paths."""
-    return _read_profile(_checkout(root))
+    root = _checkout(root)
+    return _read_profile(root, _git_path(root, _PROFILE))
 
 
-def _read_profile(root: Path) -> dict:
-    path = _git_path(root, "graphvon/adoption/profile.json")
-    try:
-        profile = parse_json(_ordinary(path).decode("utf-8"))
-        _validate(profile, root)
-    except FileNotFoundError:
-        raise ValueError("Missing documentation profile. Verify adoption in this checkout.") from None
-    except (OSError, RuntimeError, UnicodeError, Refusal, KeyError, TypeError):
-        raise ValueError("Invalid documentation profile. Verify its rules and bindings, then retry.") from None
+def _read_profile(root: Path, path: Path) -> dict:
+    profile = _profile_data(path)
+    validate_profile(profile, root)
     return profile
+
+
+def _profile_data(path: Path) -> dict:
+    try:
+        return parse_json(_ordinary(path).decode("utf-8"))
+    except FileNotFoundError:
+        raise _MissingProfile("Missing documentation profile. Verify adoption in this checkout.") from None
+    except (OSError, RuntimeError, UnicodeError, Refusal):
+        raise ValueError("Invalid documentation profile. Verify its rules and bindings, then retry.") from None
 
 
 @dataclass(frozen=True)
@@ -225,6 +259,16 @@ def _check_method(source: bytes, expected: str) -> None:
         raise ValueError("Invalid or unsupported method. Verify the selected version and rules.") from None
 
 
+def _check_template(source: bytes) -> None:
+    try:
+        content = source.decode("utf-8")
+    except UnicodeError:
+        raise ValueError("Supply a UTF-8 text template and retry.") from None
+    if (not any(c.isprintable() and not c.isspace() for c in content)
+            or any(category(c) == "Cc" and not c.isspace() for c in content)):
+        raise ValueError("Supply printable text without binary control characters and retry.")
+
+
 def _setup(root: Path, profile: dict, index: dict[str, str] | None) -> list[str]:
     problems = []
     name = profile["method"]
@@ -234,7 +278,7 @@ def _setup(root: Path, profile: dict, index: dict[str, str] | None) -> list[str]
         problems.append(f"Method {name}. {error}")
     for key, name in profile["templates"].items():
         try:
-            _project_file(root, name, index)
+            _check_template(_project_file(root, name, index))
         except ValueError as error:
             problems.append(f"Required template {key} ({name}). {error}")
     for event, choice in select_hooks(root, verified=profile["handlers"]).items():
@@ -266,6 +310,23 @@ def _document(root: Path, rule: dict, index: dict[str, str]) -> list[str]:
             for title in rule["headings"] if title not in headings]
 
 
+def _standalone_url(line: str) -> bool:
+    # Trailer names can also be syntactically valid URI schemes.
+    if any(c.isspace() or not c.isprintable() for c in line):
+        return False
+    try:
+        url = urlsplit(line)
+        if url.scheme == "file":
+            return url.path.startswith("/")
+        if not url.scheme or (url.scheme not in uses_netloc and url.scheme not in ("ssh", "ftps")):
+            return False
+        # Accessing the port checks its syntax and range.
+        _ = url.port
+        return bool(url.hostname)
+    except ValueError:
+        return False
+
+
 def _message(root: Path, path: Path, rule: dict) -> list[str]:
     try:
         data = _ordinary(Path(os.path.abspath(path)))
@@ -286,8 +347,9 @@ def _message(root: Path, path: Path, rule: dict) -> list[str]:
     current = None
     for line in lines:
         label, marker, body = line.partition(":")
-        if marker and label and not label[0].isspace():
+        if marker and label and not label[0].isspace() and (label in required or not _standalone_url(line)):
             # Another label, including a Git trailer, ends an empty section.
+            # The colon in a standalone URL belongs to the content.
             current = label if label in required else None
         else:
             body = line
@@ -309,6 +371,60 @@ def _inactive_during_transition(root: Path, event: str) -> bool:
         return False
 
 
+def _registered_owner(root: Path, common: Path, owner: Path) -> bool:
+    if not owner.is_absolute() or owner == root:
+        return False
+    records = _git(root, "worktree", "list", "--porcelain", "-z").split(b"\0\0")
+    primary = records[0].split(b"\0")
+    if (b"bare" in primary
+            or not any(row.startswith(b"worktree " + os.fsencode(root) + b"\0") for row in records[1:])):
+        return False
+
+    # Git can list a separate Git directory as the main worktree. Resolve
+    # the candidate's gitfile from the active checkout, without changing cwd.
+    entry = owner / ".git"
+    listed = primary[0] == b"worktree " + os.fsencode(owner)
+    if entry == common:
+        return listed
+    if not listed and primary[0] != b"worktree " + os.fsencode(common):
+        return False
+    return (entry.resolve(strict=True) == entry and stat.S_ISREG(entry.lstat().st_mode)
+            and _git(root, "rev-parse", "--resolve-git-dir", str(entry)) == os.fsencode(common) + b"\n")
+
+
+def _inherited_hook(root: Path, path: Path, event: str) -> bool:
+    """Confirm a shared hook belongs to the main checkout when the local profile is absent."""
+    try:
+        from .adoption_state import Journal
+
+        paths = _git(root, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir")
+        git_dir, common = map(Path, os.fsdecode(paths).splitlines())
+        if git_dir == common or path != git_dir / _PROFILE:
+            return False
+        if Journal(root, git_dir).entries.keys() & {"profile", *EVENTS}:
+            return False
+
+        profile = _profile_data(common / _PROFILE)
+        owner = Path(profile["root"])
+        validate_profile(profile, owner)
+        choice = select_hooks(root, verified=profile["handlers"])[event]
+        if choice.path != common / "hooks" / event or choice.action != "reuse":
+            return False
+        if b"core.hookspath" in _git(root, "config", "--list", "--name-only", "-z").lower().split(b"\0"):
+            return False
+        if not _registered_owner(root, common, owner):
+            return False
+        journal = Journal(owner, common)
+        if journal.entries.keys() & {"profile", *EVENTS}:
+            journal.check_profile()
+            handler = journal.entries.get(event)
+            if not handler or handler.owner != "graphvon" or handler.target != "hooks/" + event:
+                return False
+        return True
+    except (ImportError, OSError, RuntimeError, ValueError, Refusal, KeyError, TypeError):
+        return False
+
+
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
     if args != ["pre-commit"] and not (len(args) == 2 and args[0] == "commit-msg"):
@@ -322,7 +438,15 @@ def main(argv: list[str] | None = None) -> int:
             print(f"graphvon {event}: inactive during an incomplete transition. Verify or resume adoption.",
                   file=sys.stderr)
             return 0
-        profile = _read_profile(root)
+        path = _git_path(root, _PROFILE)
+        try:
+            profile = _read_profile(root, path)
+        except _MissingProfile:
+            if not _inherited_hook(root, path, event):
+                raise
+            print(f"graphvon {event}: inactive. This checkout has no selection for the inherited hook.",
+                  file=sys.stderr)
+            return 0
         index = _index(root, profile)
         problems = _setup(root, profile, index)
         if not problems:

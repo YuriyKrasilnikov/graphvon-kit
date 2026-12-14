@@ -11,6 +11,7 @@ from dataclasses import dataclass
 import os
 from pathlib import Path
 import stat
+import subprocess
 from typing import Literal
 
 from .contracts import Grant, Refusal
@@ -198,11 +199,52 @@ def _directory(path: Path) -> None:
             raise Refusal("The checkout root and working directory must contain only real directories.")
 
 
-def _resolve(path: str, cwd: Path, root: Path) -> Path:
-    if not path or "\0" in path or path.startswith("//") or path.endswith("/"):
+def _checkout(directory: Path) -> tuple[Path, Path]:
+    """Ask Git for both the worktree root and its own Git directory."""
+    # An inherited repository selection can mask a nested checkout even with -C.
+    env = os.environ.copy()
+    for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"):
+        env.pop(name, None)
+    env.update(GIT_OPTIONAL_LOCKS="0", GIT_NO_LAZY_FETCH="1")
+    try:
+        output = subprocess.run(
+            ["git", "-C", str(directory), "rev-parse", "--show-toplevel", "--absolute-git-dir"],
+            env=env, capture_output=True, check=True, timeout=2,
+        ).stdout
+        top, metadata, end = output.split(b"\n")
+        if end or not top.startswith(b"/") or not metadata.startswith(b"/"):
+            raise ValueError
+        return Path(os.fsdecode(top)), Path(os.fsdecode(metadata))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        raise Refusal("Cannot establish the Git checkout. Verify the working directory.") from None
+
+
+def _check_ownership(root: Path, directories: set[Path]) -> None:
+    owner = _checkout(root)
+    if owner[0] != root or any(_checkout(parent) != owner for parent in directories - {root}):
+        raise Refusal("Split the patch by checkout and retry from each owning Git worktree.")
+
+
+def _resolve(path: str, cwd: Path, root: Path, directories: set[Path]) -> Path:
+    if (not path or "\0" in path or path.startswith("//")
+            or path.rsplit("/", 1)[-1] in ("", ".", "..")):
         raise Refusal("A patch path is empty, ambiguous or unsupported.")
-    resolved = Path(os.path.normpath(cwd / path))
-    if resolved == root or not resolved.is_relative_to(root):
+    original = cwd / path
+    if not original.is_relative_to(root):
+        raise Refusal("A patch path starts outside the checkout boundary.")
+    resolved = root
+    for part in original.relative_to(root).parts:
+        if part == "..":
+            if resolved == root:
+                raise Refusal("A patch path crosses the checkout boundary.")
+            # A link, file or missing directory cannot be cancelled safely.
+            # Retain the entire prefix for the Git ownership check as well.
+            _directory(resolved)
+            directories.add(resolved)
+            resolved = resolved.parent
+        else:
+            resolved /= part
+    if resolved == root:
         raise Refusal("A patch path escapes the checkout boundary or names its root.")
     return resolved
 
@@ -234,6 +276,55 @@ def _observe(path: Path, root: Path) -> tuple[bool, tuple[Path, ...]]:
     return False, tuple(missing)
 
 
+@dataclass(frozen=True)
+class _Endpoint:
+    operation: _Operation
+    kind: str
+    exists: bool
+    missing_parents: tuple[Path, ...]
+
+
+def _endpoints(
+    command: str, cwd: Path, root: Path,
+) -> tuple[dict[Path, _Endpoint], set[Path]]:
+    """Collect every file effect and the existing directories whose owners must agree."""
+    if os.name != "posix":
+        raise Refusal("Only the local POSIX patch profile is supported.")
+    _directory(root)
+    _directory(cwd)
+    if not cwd.is_relative_to(root):
+        raise Refusal("The working directory is outside the checkout boundary.")
+    directories = {cwd}
+    endpoints = {}
+    for operation in _parse(command):
+        if isinstance(operation, _Add):
+            names = [("add", operation.path)]
+        elif isinstance(operation, _Delete):
+            names = [("delete", operation.path)]
+        elif operation.move_to is None:
+            names = [("update", operation.path)]
+        else:
+            names = [("move_from", operation.path), ("move_to", operation.move_to)]
+        for kind, name in names:
+            path = _resolve(name, cwd, root, directories)
+            if path in endpoints:
+                raise Refusal("Sequential edits to repeated endpoints are unsupported.")
+            exists, missing = _observe(path, root)
+            if kind in {"update", "delete", "move_from"} and not exists:
+                raise Refusal("An update, deletion or move source must already exist.")
+            directories.add(missing[0].parent if missing else path.parent)
+            endpoints[path] = _Endpoint(operation, kind, exists, missing)
+    if any(parent in endpoints for path in endpoints for parent in path.parents):
+        raise Refusal("Sequential edits to overlapping endpoints are unsupported.")
+    return endpoints, directories
+
+
+def _changes_git_metadata(root: Path, endpoints: dict[Path, _Endpoint]) -> bool:
+    # Creating or moving a .git file can change the owner of a later endpoint
+    # even when Git reports a single worktree before the patch.
+    return any(".git" in path.relative_to(root).parts for path in endpoints)
+
+
 def _grants(grants: tuple[Grant, ...]) -> dict[tuple[str, str], Grant]:
     if not isinstance(grants, tuple):
         raise Refusal("Patch grants must be an immutable tuple.")
@@ -259,46 +350,23 @@ def inspect_patch(
     every newly-created parent needs its own mkdir grant. Additions and move
     destinations that already exist require explicit replacement admission.
     """
-    if os.name != "posix":
-        raise Refusal("Only the local POSIX patch profile is supported.")
-    operations = _parse(command)
     admitted = _grants(grants)
     try:
-        _directory(root)
-        _directory(cwd)
-        if not cwd.is_relative_to(root):
-            raise Refusal("The working directory is outside the checkout boundary.")
-        endpoints: list[tuple[str, Path]] = []
-        for operation in operations:
-            path = _resolve(operation.path, cwd, root)
-            if isinstance(operation, _Add):
-                endpoints.append(("add", path))
-            elif isinstance(operation, _Delete):
-                endpoints.append(("delete", path))
-            elif operation.move_to is None:
-                endpoints.append(("update", path))
-            else:
-                endpoints.append(("move_from", path))
-                endpoints.append(("move_to", _resolve(operation.move_to, cwd, root)))
-        paths = {path for _, path in endpoints}
-        if len(paths) != len(endpoints) or any(
-            parent in paths for path in paths for parent in path.parents
-        ):
-            raise Refusal("Sequential edits to repeated or overlapping endpoints are unsupported.")
+        endpoints, directories = _endpoints(command, cwd, root)
+        if _changes_git_metadata(root, endpoints):
+            raise Refusal("Keep Git metadata changes separate from ordinary patches.")
+        _check_ownership(root, directories)
         effects: list[Effect] = []
         created_parents: set[Path] = set()
-        for operation, path in endpoints:
-            exists, missing_parents = _observe(path, root)
-            if operation in {"update", "delete", "move_from"} and not exists:
-                raise Refusal("An update, deletion or move source must already exist.")
-            for parent in missing_parents:
+        for path, endpoint in endpoints.items():
+            for parent in endpoint.missing_parents:
                 if parent not in created_parents:
                     effects.append(Effect("mkdir", parent.relative_to(root).as_posix()))
                     created_parents.add(parent)
             effects.append(Effect(
-                operation,
+                endpoint.kind,
                 path.relative_to(root).as_posix(),
-                exists and operation in {"add", "move_to"},
+                endpoint.exists and endpoint.kind in {"add", "move_to"},
             ))
     except (OSError, ValueError, UnicodeError):
         raise Refusal("The patch filesystem paths could not be inspected safely.") from None
