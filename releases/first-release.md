@@ -23,3 +23,5 @@ Keep `graphvon-preflight`, `graphvon-issue`, `graphvon-draft`, `graphvon-evidenc
 Use that archive's recovery instructions with the original inputs, environment and version 1 installation journal. The named creation fallback and version 2 journal belong to a later installer. Removal can delete an untracked starter method supplied by setup. Reused project files stay in place. If Git records the supplied registration in `.codex/hooks.json`, consult the hook owner before removal. Preserve local edits, tighter modes and working controls.
 
 To revise a bound method, obtain approval to withdraw its dependents and the old binding. Use the current `removal_id` and confirm the handoff before editing. Preview the revised choice, apply the newly approved binding and repeat the affected checks. Removal retains the Graphvon notice even when untracked. Automatic upgrades and other clients are outside this preview.
+
+See the [original installation instructions](../guide/installation.md#original-020-manual-installation) and [recovery guide](../guide/maintenance.md#original-020-installation-identity) for this preview.
