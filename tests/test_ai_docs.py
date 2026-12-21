@@ -12,6 +12,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -96,9 +97,10 @@ class SelectionTests(unittest.TestCase):
         result = self.select()
         self.assertEqual(result.action, "propose")
         self.assertEqual(result.source, "integrations/codex/hooks.json")
-        self.assertEqual(json.loads(DECLARATION.read_text(encoding="utf-8")), configuration(
-            definition("@GRAPHVON_PYTHON@ -I -B -m graphvon.ai_docs")
-        ))
+        document = json.loads(DECLARATION.read_text(encoding="utf-8"))
+        self.assertEqual(document["hooks"]["PreToolUse"], [
+            definition("@GRAPHVON_PYTHON@ -I -B -m graphvon.ai_docs"),
+        ])
 
     def test_reuse_requires_current_evidence_for_the_exact_definition_and_source(self):
         self.settings["project"] = configuration(self.local)
@@ -149,6 +151,21 @@ class SelectionTests(unittest.TestCase):
         self.settings["project"] = configuration(self.assignment, self.local)
         self.assertEqual(self.select(compatible, self.review(self.local)).action, "reuse")
 
+    def test_edit_authority_selection_needs_its_own_equivalence_assessment(self):
+        self.settings["project"] = configuration(self.local)
+        previous = self.review(self.local)
+        self.profile["pre_action"] = {"edit": {
+            "scope": "project", "operation": "patch", "authority": "/private/authority.json",
+            "authority_sha256": "a" * 64,
+        }}
+        self.assertEqual(self.select(previous).action, "conflict")
+        current = self.review(self.local)
+        self.assertEqual(self.select(current).action, "reuse")
+        self.profile["pre_action"]["integrate"] = dict(self.profile["pre_action"]["edit"])
+        self.assertEqual(self.select(current).action, "reuse")
+        self.profile["sources"] = {"project": {"path": "rules.md", "revision": "1", "sha256": "b" * 64}}
+        self.assertEqual(self.select(current).action, "conflict")
+
     def test_uncertain_or_duplicate_definitions_and_unknown_versions_are_pending(self):
         for config in (None, {"hooks": []}, configuration({}), configuration(definition("broad", ".*")),
                        configuration(self.local, self.local)):
@@ -162,6 +179,89 @@ class SelectionTests(unittest.TestCase):
         newer = METHOD.replace(b"version = 1", b"version = 2")
         profile = {"version": 1, "method_sha256": sha256(newer).hexdigest()}
         self.assertEqual(ai_docs.select_check(profile, self.settings, method=newer).action, "conflict")
+
+
+class CommandTests(unittest.TestCase):
+    def test_current_declaration_contains_both_exact_independent_events(self):
+        document = json.loads(DECLARATION.read_text(encoding="utf-8"))
+        self.assertEqual(document, {"hooks": {
+            "PreToolUse": [definition("@GRAPHVON_PYTHON@ -I -B -m graphvon.ai_docs")],
+            "Stop": [{"hooks": [{
+                "type": "command", "command": "@GRAPHVON_PYTHON@ -I -B -m graphvon.evidence_check stop",
+                "timeout": 10,
+            }]}],
+        }})
+
+    def test_legacy_patch_definition_preserves_an_independent_stop_handler(self):
+        from graphvon import adopt
+        from graphvon.adoption_state import File
+
+        legacy = File(json.dumps(configuration(
+            definition("@GRAPHVON_PYTHON@ -I -B -m graphvon.ai_docs"),
+        )).encode(), 0o644)
+        independent = {"hooks": [{"type": "command", "command": "project-completion"}]}
+        previous = File(json.dumps({"hooks": {"Stop": [independent]}, "project_setting": True}).encode(), 0o640)
+        selected_python = "/example/project's python"
+        rendered = adopt._client(legacy, previous, selected_python)
+        document = json.loads(rendered.data)
+        self.assertEqual(document["hooks"]["Stop"], [independent])
+        self.assertEqual(set(document["hooks"]), {"PreToolUse", "Stop"})
+        self.assertTrue(document["project_setting"])
+        self.assertEqual(rendered.mode, previous.mode)
+        self.assertEqual(document["hooks"]["PreToolUse"], [definition(
+            shlex.quote(selected_python) + " -I -B -m graphvon.ai_docs",
+        )])
+
+    def test_rendered_commands_use_the_selected_interpreter_and_real_handlers(self):
+        from graphvon import adopt
+        from graphvon.adoption_state import File
+
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="graphvon-client-commands-"))).resolve()
+        selected_python = directory / "project's python"
+        selected_python.symlink_to(sys.executable)
+        isolated = subprocess.check_output(
+            [sys.executable, "-I", "-B", "-c", "import sys; print(*sys.path, sep='\\n')"], text=True,
+        )
+        selected_python.with_suffix("._pth").write_text(
+            str(Path(ai_docs.__file__).resolve().parents[1]) + "\n" + isolated, encoding="utf-8",
+        )
+        environment = {
+            "PATH": os.environ["PATH"], "PYTHONDONTWRITEBYTECODE": "1", "TMPDIR": str(directory),
+            "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+        }
+        subprocess.run(["git", "init", "-q", "--template="], cwd=directory, env=environment, check=True)
+        rendered = adopt._client(File(DECLARATION.read_bytes(), 0o644), None, str(selected_python))
+        groups = json.loads(rendered.data)["hooks"]
+        commands = {}
+        for event, suffix in (("PreToolUse", ["graphvon.ai_docs"]),
+                              ("Stop", ["graphvon.evidence_check", "stop"])):
+            group, = groups[event]
+            handler, = group["hooks"]
+            commands[event] = shlex.split(handler["command"])
+            self.assertEqual(commands[event], [str(selected_python), "-I", "-B", "-m", *suffix])
+
+        def invoke(event, payload, settings=None):
+            result = subprocess.run(commands[event], input=json.dumps(payload), text=True,
+                                    capture_output=True, cwd=directory, env=environment | (settings or {}),
+                                    timeout=20)
+            self.assertEqual((result.returncode, result.stderr), (0, ""))
+            return json.loads(result.stdout)
+
+        patch_event = {"hook_event_name": "PreToolUse", "tool_name": "apply_patch", "cwd": str(directory),
+                       "tool_input": {"command": "*** Begin Patch\n*** Add File: sample\n+content\n*** End Patch\n"}}
+        stop_event = {"hook_event_name": "Stop", "cwd": str(directory), "session_id": "fixture-session",
+                      "stop_hook_active": False}
+        incomplete = {"GRAPHVON_COMPLETION_INPUT": str(directory / "missing-completion.json")}
+        refusal = invoke("PreToolUse", patch_event, incomplete)
+        self.assertEqual(refusal["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertFalse((directory / "sample").exists())
+        self.assertEqual(invoke("PreToolUse", patch_event | {"tool_name": "read_file"}, incomplete), {})
+        self.assertEqual(invoke("Stop", stop_event), {})
+        held = invoke("Stop", stop_event, incomplete)
+        self.assertIs(held["continue"], False)
+        self.assertIn("completion", held["stopReason"])
+        self.assertIn("cannot retract", held["systemMessage"])
+        self.assertIs(invoke("Stop", stop_event | {"stop_hook_active": True}, incomplete)["continue"], False)
 
 
 class ObservationTests(unittest.TestCase):
@@ -237,6 +337,8 @@ class PatchTests(unittest.TestCase):
 
         self.setup_api = ModuleType("graphvon.git_docs")
         self.setup_api.read_profile = Mock(side_effect=read_profile)
+        self.setup_api.read_action_profile = Mock(side_effect=read_profile)
+        self.addCleanup(self.setup_api.read_profile.assert_not_called)
         self.setup_api.check_setup = Mock(side_effect=check_setup)
         self.enterContext(patch.dict(sys.modules, {"graphvon.git_docs": self.setup_api}))
 
@@ -274,7 +376,7 @@ class PatchTests(unittest.TestCase):
 
     def test_healthy_patch_is_neutral_and_a_read_needs_no_profile(self):
         self.assertEqual(self.invoke({"hook_event_name": "PreToolUse", "tool_name": "read_file"}), {})
-        self.setup_api.read_profile.assert_not_called()
+        self.setup_api.read_action_profile.assert_not_called()
         self.setup_api.check_setup.assert_not_called()
         self.assertEqual(self.invoke(self.event(EDIT)), {})
         self.setup_api.check_setup.assert_called_once_with(self.root, staged=False)
@@ -299,14 +401,14 @@ class PatchTests(unittest.TestCase):
                 self.denied(self.event(body), "checkout")
         self.assertFalse((child / "new").exists())
         self.denied(self.event("*** Delete File: ../sample.txt", child), "checkout")
-        self.setup_api.read_profile.side_effect = None
-        self.setup_api.read_profile.return_value = self.profile | {
+        self.setup_api.read_action_profile.side_effect = None
+        self.setup_api.read_action_profile.return_value = self.profile | {
             "root": str(child), "method": "settings", "templates": {"request": "item"},
         }
         self.setup_api.check_setup.side_effect = None
         self.setup_api.check_setup.return_value = []
         self.denied(self.event("*** Delete File: item", child), "request")
-        self.setup_api.read_profile.assert_called_with(child)
+        self.setup_api.read_action_profile.assert_called_with(child)
         self.denied(self.event("*** Update File: .git\n*** Move to: saved\n@@\n+line", child),
                     "Git metadata")
         self.assertEqual(self.invoke(self.event("*** Add File: new/draft\n+new", child)), {})
@@ -555,16 +657,21 @@ class PatchTests(unittest.TestCase):
         for event in ("{", '{"tool_name":"apply_patch","tool_name":"other"}', {},
                       self.event(EDIT) | {"tool_input": {}}, self.event(EDIT) | {"cwd": "."}):
             self.denied(event, "event")
-        self.setup_api.read_profile.side_effect = ValueError(str(self.root))
+        self.setup_api.read_action_profile.reset_mock()
+        self.setup_api.read_action_profile.side_effect = ValueError(str(self.root))
         self.denied(self.event(EDIT), "profile")
-        self.setup_api.read_profile.side_effect = RuntimeError(str(self.root))
+        self.setup_api.read_action_profile.assert_called_once_with(self.root)
+        self.setup_api.read_action_profile.reset_mock()
+        self.setup_api.read_action_profile.side_effect = RuntimeError(str(self.root))
         self.denied(self.event(EDIT), "unavailable")
+        self.setup_api.read_action_profile.assert_called_once_with(self.root)
         with patch.dict(sys.modules, {"graphvon.git_docs": None}):
             self.denied(self.event(EDIT), "unavailable")
 
     def assignment(self, event, grants=(Grant("update", "sample.txt"),)):
         with patch.object(hook, "resolve_installation") as resolver, \
                 patch.object(hook, "check_checkout"), patch.object(hook, "check_source_basis"), \
+                patch.object(hook, "check_edit", return_value={"status": "inactive", "problems": []}), \
                 patch("sys.stdin", io.StringIO(json.dumps(event))):
             context = resolver.return_value.context
             context.root = self.root

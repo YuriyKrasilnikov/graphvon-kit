@@ -24,7 +24,7 @@ from .contracts import Refusal, content_digest, parse_json
 
 def _binding_digest(profile: dict) -> str:
     """Bind the patch prerequisites, excluding unrelated Git rules and bookkeeping."""
-    return content_digest({
+    binding = {
         "version": profile["version"],
         "root": profile["root"],
         "method": profile["method"],
@@ -34,7 +34,11 @@ def _binding_digest(profile: dict) -> str:
             event: {"path": handler["path"], "sha256": handler["sha256"]}
             for event, handler in profile["handlers"].items()
         },
-    })
+    }
+    if profile.get("pre_action", {}).get("edit") is not None:
+        binding["pre_action"] = profile["pre_action"]["edit"]
+        binding["sources"] = profile.get("sources", {})
+    return content_digest(binding)
 
 
 @dataclass(frozen=True)
@@ -247,6 +251,30 @@ def _exact_repair(
     return contents is not None and _matches_index(root, path, contents)
 
 
+def _verified_repair(root: Path, profile: dict, cwd: Path, command: str) -> dict[str, bytes]:
+    """Observe the sole exact restoration supported by the native patch route."""
+    from .git_docs import check_setup
+
+    targets, directories = patches._endpoints(command, cwd, root)
+    broken = _broken_templates(root, profile)
+    if not broken:
+        return {}
+    if _binding_gap(root, profile, targets) or not _exact_repair(root, profile, targets, broken):
+        return {}
+    patches._check_ownership(root, directories)
+    gaps = check_setup(root, staged=False)
+    if (not isinstance(gaps, list) or len(gaps) > 1
+            or any(not isinstance(gap, str) or not gap.strip() for gap in gaps)
+            or check_setup(root, staged=True) != []):
+        return {}
+    key, source = next(iter(broken.items()))
+    name = profile["templates"][key]
+    operation = targets[root / name].operation
+    contents = (operation.contents.encode("utf-8") if isinstance(operation, patches._Add)
+                else _whole_replacement(operation, source))
+    return {name: contents}
+
+
 def _template_remains(path: Path, update: patches._Update) -> bool:
     """Check the resulting text for exact, ordered native update chunks.
 
@@ -293,6 +321,12 @@ def _binding_gap(root: Path, profile: dict, targets: dict[Path, patches._Endpoin
     """Protect the original bindings even during an isolated template repair."""
     if root / profile["method"] in targets:
         return "The patch changes the bound method. Review and rebind it separately."
+    if "edit" in profile.get("pre_action", {}):
+        from .git_docs import _action_source_paths
+
+        for name in _action_source_paths(root, profile, "edit"):
+            if root / name in targets:
+                return "The patch changes a bound authority source. Review and rebind it separately."
     for event, handler in profile["handlers"].items():
         if Path(handler["path"]) in targets:
             return f"The patch changes the required {event} handler. Restore its verified binding separately."
@@ -397,12 +431,16 @@ def _check() -> dict:
             "Unsupported patch or checkout. Use direct paths within the owning Git worktree."
         )
 
-    from .git_docs import check_setup, read_profile
+    from .git_docs import check_setup, read_action_profile
 
     try:
-        profile = read_profile(root)
-        if Path(profile["root"]) != root:
+        profile = read_action_profile(root)
+        if profile is None or Path(profile["root"]) != root:
             raise ValueError
+        if "edit" in profile.get("pre_action", {}):
+            result = hook.check_edit(cwd, root, command)
+            if result["status"] != "checked":
+                return _deny("Current project edit authority is unavailable. Reconcile it with its owner and retry.")
         gap = _binding_gap(root, profile, targets)
         if gap:
             return _deny(gap)

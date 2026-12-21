@@ -14,6 +14,8 @@ import configparser
 from email.parser import BytesParser
 import hashlib
 import importlib.metadata
+import importlib.resources
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -36,6 +38,7 @@ TARGETS = {
     "graphvon-draft": "graphvon.draft_check:main",
     "graphvon-evidence": "graphvon.evidence_check:main",
     "graphvon-push": "graphvon.push_check:main",
+    "graphvon-obtain": "graphvon.obtain:console",
 }
 
 IMPORT_PROBE = r"""
@@ -100,7 +103,7 @@ class DistributionTests(unittest.TestCase):
         cls.archive = zipfile.ZipFile(cls.wheel_path)
         cls.addClassCleanup(cls.archive.close)
         cls.distribution = importlib.metadata.distribution("graphvon")
-        cls.repository = Path(__file__).resolve().parents[1]
+        cls.repository = Path(os.environ.get("GRAPHVON_TEST_SOURCE_ROOT", str(Path(__file__).resolve().parents[1])))
         with (cls.repository / "pyproject.toml").open("rb") as config:
             cls.project = tomllib.load(config)["project"]
         cls.sources = cls.repository / "src" / "graphvon"
@@ -129,6 +132,8 @@ class DistributionTests(unittest.TestCase):
         self.environment.update({
             "PATH": str(self.scripts),
             "PYTHONDONTWRITEBYTECODE": "1",
+            "PYTHONNOUSERSITE": "1",
+            "PYTHONSAFEPATH": "1",
             "XDG_CONFIG_HOME": str(self.scratch / "config"),
         })
 
@@ -226,6 +231,48 @@ class DistributionTests(unittest.TestCase):
                      if entry.group == "console_scripts"}
         self.assertEqual({name: entry.value for name, entry in installed.items()}, TARGETS)
 
+    def test_installed_notice_and_bundle_resources_match_the_selected_sources(self):
+        self.assertEqual(importlib.resources.files("graphvon").joinpath("LICENSE").read_bytes(),
+                         self.archive.read("graphvon/LICENSE"))
+        bundle = self.wheel_path.parent
+        if not (bundle / "manifest.json").is_file():
+            self.skipTest("Companion verification requires the extracted release bundle.")
+        manifest = json.loads((bundle / "manifest.json").read_bytes())
+        groups = {"guides", "method", "adopt", "documentation", "templates", "git", "codex"}
+        self.assertEqual(set(manifest["components"]), groups | {"python"})
+        self.assertEqual(set(manifest["notices"]), groups | {"python"})
+        self.assertEqual(manifest["version"], self.distribution.version)
+        self.assertEqual(manifest["wheel"], self.wheel_path.name)
+        self.assertEqual(manifest["components"]["python"], [self.wheel_path.name])
+        selected = {self.wheel_path.name}
+        for group in groups:
+            self.assertIn("LICENSE", manifest["notices"][group])
+            selected.update(manifest["components"][group])
+            selected.update(manifest["notices"][group])
+        selected.update(manifest["notices"]["python"])
+        self.assertEqual(len(manifest["files"]), len(selected))
+        self.assertEqual({row["path"] for row in manifest["files"]}, selected)
+        for row in manifest["files"]:
+            name = row["path"]
+            path = bundle / name
+            data = path.read_bytes()
+            self.assertEqual(hashlib.sha256(data).hexdigest(), row["sha256"], name)
+            self.assertEqual(path.stat().st_mode & 0o777, row["mode"], name)
+            if name != self.wheel_path.name:
+                self.assertEqual(data, (self.repository / name).read_bytes(), name)
+        # Source equality alone cannot detect a lost or misassigned integration.
+        hooks = json.loads((bundle / "integrations/codex/hooks.json").read_bytes())["hooks"]
+        self.assertEqual(set(hooks), {"PreToolUse", "Stop"})
+        self.assertEqual(len(hooks["PreToolUse"]), 1)
+        self.assertEqual(hooks["PreToolUse"][0]["matcher"], "^apply_patch$")
+        self.assertEqual(hooks["PreToolUse"][0]["hooks"], [{
+            "type": "command", "command": "@GRAPHVON_PYTHON@ -I -B -m graphvon.ai_docs", "timeout": 10,
+        }])
+        self.assertEqual(hooks["Stop"], [{"hooks": [{
+            "type": "command", "command": "@GRAPHVON_PYTHON@ -I -B -m graphvon.evidence_check stop",
+            "timeout": 10,
+        }]}])
+
     def test_selected_environment_and_resolved_dependencies(self):
         for package in ("graphvon", "PyYAML"):
             distributions = list(importlib.metadata.distributions(name=package))
@@ -256,6 +303,8 @@ class DistributionTests(unittest.TestCase):
         environment = {
             "HOME": str(self.scratch), "PATH": str(self.scripts) + os.pathsep + os.environ["PATH"],
             "GIT_CONFIG_NOSYSTEM": "1", "PYTHONPATH": str(unrelated),
+            "GIT_CONFIG_GLOBAL": os.devnull, "PYTHONDONTWRITEBYTECODE": "1",
+            "TMPDIR": str(self.scratch),
         }
         subprocess.run(["git", "init", "--quiet", "--template="], env=environment,
                        cwd=project, check=True, timeout=20)
@@ -365,6 +414,58 @@ class DistributionTests(unittest.TestCase):
                          {"unchanged"})
         run("remove", "--plan", run("plan")["removal_id"], "--coordinated")
 
+    def test_clean_installed_candidate_runs_active_git_checks_and_valid_retry(self):
+        project, selection, run = self.adoption_project(sys.executable)
+        selection.write_text(json.dumps({
+            "version": 1, "codex": False, "skills": {}, "templates": {},
+            "documents": [{"path": "guide.md", "headings": ["Installation"]}],
+            "message": {"subject_required": True, "required_sections": ["Why"]},
+        }))
+        before = self.snapshot()
+        plan = run("plan")
+        self.assertEqual(self.snapshot(), before)
+        run("apply", "--plan", plan["plan_id"])
+        self.assertEqual(run("verify")["status"], "prepared")
+        environment = dict(self.environment, PATH=str(self.scripts) + os.pathsep + os.environ["PATH"],
+                           HOME=str(self.scratch), GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+
+        def git(*args, status=0):
+            result = subprocess.run(["git", *map(str, args)], cwd=project, env=environment,
+                                    capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, status, result.stdout + result.stderr)
+            return result
+
+        def event(name, *args, status=0):
+            before = self.snapshot()
+            result = git("hook", "run", name, "--", *args, status=status)
+            self.assertIn(f"graphvon {name}: {'blocked' if status else 'passed'}", result.stderr)
+            self.assertEqual(self.snapshot(), before)
+
+        # A prepared setup is not an executed check. The empty index must refuse.
+        event("pre-commit", status=1)
+        document = project / "guide.md"
+        document.write_text("# Guide\n\n## Installation\n\nUse the selected environment.\n")
+        git("add", "--", ".graphvon", "guide.md")
+        event("pre-commit")
+        message = self.scratch / "message.txt"
+        message.write_text("Explain the installation\n\nWhy: Keep the approved environment.\n")
+        event("commit-msg", message)
+        document.write_text("# Guide\n\nThe required heading is absent.\n")
+        git("add", "--", "guide.md")
+        # Valid working bytes cannot conceal an invalid staged document.
+        document.write_text("# Guide\n\n## Installation\n\nUse the selected environment.\n")
+        event("pre-commit", status=1)
+        git("add", "--", "guide.md")
+        event("pre-commit")
+        message.write_text("Explain the installation\n")
+        event("commit-msg", message, status=1)
+        message.write_text("Explain the installation\n\nWhy: Keep the approved environment.\n")
+        event("commit-msg", message)
+        before = self.snapshot()
+        self.assertEqual(set(run("apply", "--plan", run("plan")["plan_id"])["results"].values()),
+                         {"unchanged"})
+        self.assertEqual(self.snapshot(), before)
+
     def test_installed_git_dependency_with_metadata_but_no_usable_loader(self):
         # Copy installed files into a disposable environment. Leave the candidate intact.
         isolated = self.scratch / "isolated"
@@ -433,9 +534,10 @@ class DistributionTests(unittest.TestCase):
             ("graphvon-preflight", ("snapshot", "--help"), ("--repository", "--issue", "--pull")),
             ("graphvon-issue", ("--help",), ("check", "create", "reconcile")),
             ("graphvon-draft", ("--help",), ("check",)),
-            ("graphvon-evidence", ("--help",), ("check", "--input")),
+            ("graphvon-evidence", ("--help",), ("check", "--input", "require-completion", "stop")),
             ("graphvon-push", ("--help",), ("check", "install", "uninstall")),
             ("graphvon-push", ("check", "--help"), ("--policy", "--remote-name", "--remote-location")),
+            ("graphvon-obtain", ("--help",), ("--starter", "--check-update", "--switch", "--check-git", "--message")),
         ]
         for name, arguments, required in cases:
             with self.subTest(command=name, arguments=arguments):
@@ -443,6 +545,95 @@ class DistributionTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 for option in required:
                     self.assertIn(option, result.stdout)
+
+    @unittest.skipUnless(os.environ.get("GRAPHVON_TEST_030_ARCHIVE"), "Supply the verified 0.3.0 tar")
+    def test_installed_obtain_first_operation_and_original_archive_return(self):
+        # Only fixture preparation reads source. All recipient operations below
+        # use the real installed console, the original archive and private pins.
+        spec = importlib.util.spec_from_file_location("obtain_fixtures", self.repository / "tests/test_obtain.py")
+        fixtures = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(fixtures)
+        record, _, archive = fixtures.original_fixture()
+        supply = self.scratch / "supply"
+        supply.mkdir()
+        (supply / "graphvon-0.3.0.tar").write_bytes(archive)
+        (supply / "graphvon-0.3.0.tar.sha256").write_text(
+            hashlib.sha256(archive).hexdigest() + "  graphvon-0.3.0.tar\n")
+        if wheel := os.environ.get("GRAPHVON_TEST_PYYAML_WHEEL"):
+            shutil.copyfile(wheel, supply / Path(wheel).name)
+        trusted = self.scratch / "original.json"
+        trusted.write_text(json.dumps(record))
+        project, environment = self.shadow_project()
+        environment.pop("PYTHONPATH", None)
+        environment.update(PYTHONDONTWRITEBYTECODE="1", PYTHONSAFEPATH="1",
+                           UV_OFFLINE="1", GIT_CONFIG_GLOBAL=os.devnull,
+                           UV_CACHE_DIR=os.environ.get("UV_CACHE_DIR", str(self.scratch / "uv-cache")))
+        self.launcher("graphvon-obtain")
+
+        def run(*args, reply="", status=0):
+            result = subprocess.run(["/bin/sh", "-c", 'exec graphvon-obtain "$@"', "graphvon-obtain", *args],
+                                    cwd=project, env=environment, input=reply, text=True,
+                                    capture_output=True, timeout=180)
+            self.assertEqual(result.returncode, status, result.stdout + result.stderr)
+            # TMPDIR may be inside this checkout; recipient and interpreter
+            # paths there are expected. The source package must never be used.
+            self.assertNotIn(str(self.sources), result.stdout + result.stderr)
+            return result
+
+        run("--preview", "0.3.0", "--git", "--record", str(trusted), "--offline", str(supply),
+            "--apply", reply="apply\n", status=1)
+        before = self.snapshot()
+        report = json.loads(run("--check-update", "--preview", "0.3.0", "--record", str(trusted),
+                                "--offline", str(supply)).stdout)
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(report["entry"]["version"], self.project["version"])
+        self.assertEqual(report["retained"]["version"], "0.3.0")
+        self.assertEqual(report["target"]["version"], "0.3.0")
+        self.assertTrue(report["target"]["preview"])
+        self.assertEqual(report["project"], str(project))
+        self.assertEqual(report["entry"]["python"], sys.executable)
+        self.assertTrue(report["entry"]["isolated"])
+        self.assertFalse(report["entry"]["bytecode"])
+        self.assertNotEqual(report["python"], report["entry"]["python"])
+        subprocess.run(["git", "add", "--", ".graphvon"], cwd=project, env=environment, check=True)
+        message = self.scratch / "message"
+        message.write_text("Confirm installed operation\n")
+        before = self.snapshot()
+        observed = json.loads(run("--check-git", "--preview", "0.3.0", "--message", str(message)).stdout)
+        self.assertEqual(observed["status"], "observed")
+        self.assertEqual(self.snapshot(), before)
+
+        # Transfer the genuine original installation with the installed newer
+        # client. Neither kit is rewritten to resemble the other release.
+        original_home = Path(report["python"]).parents[2]
+        selected = original_home / "selection.json"
+        original_bundle = original_home / "bundle"
+        retained = {path: path.read_bytes() for path in original_bundle.rglob("*") if path.is_file()}
+        inputs = ["--from-python", report["python"], "--from-bundle", str(original_bundle),
+                  "--bundle", str(self.wheel_path.parent), "--profile", str(selected)]
+
+        def transition(operation, *args):
+            result = subprocess.run([sys.executable, "-I", "-B", "-m", "graphvon.transition",
+                                     operation, *inputs, *args], cwd=project, env=environment,
+                                    capture_output=True, text=True, timeout=90)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            return json.loads(result.stdout)
+
+        for reverse, executor in ((False, sys.executable), (True, report["python"])):
+            flags = ["--reverse"] if reverse else []
+            plan = transition("preview", *flags)
+            changed = transition("apply", *flags, "--plan", plan["plan_id"], "--coordinated")
+            self.assertEqual(changed["status"], "done")
+            subprocess.run(["git", "add", "--", ".graphvon"], cwd=project, env=environment, check=True)
+            for event in ("pre-commit", "commit-msg"):
+                arguments = ["--", str(message)] if event == "commit-msg" else []
+                decision = subprocess.run(["git", "hook", "run", event, *arguments], cwd=project,
+                                          env=environment, capture_output=True, text=True, timeout=30)
+                self.assertEqual(decision.returncode, 0, decision.stderr)
+                self.assertIn(f"graphvon {event}: passed", decision.stderr)
+                self.assertIn(executor, (project / ".git/hooks" / event).read_text())
+            self.assertEqual({path: path.read_bytes() for path in original_bundle.rglob("*") if path.is_file()},
+                             retained)
 
     def test_invalid_check_inputs_preserve_exit_and_json_interfaces(self):
         for name in ("graphvon-issue", "graphvon-draft"):
@@ -455,6 +646,12 @@ class DistributionTests(unittest.TestCase):
         result = self.command("graphvon-evidence", "check", "--input", str(malformed))
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertEqual(json.loads(result.stdout), {"error": "invalid_input"})
+        result = self.command("graphvon-evidence", "require-completion", "--input", str(malformed))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(json.loads(result.stdout)["decision"], "hold")
+        result = self.command("graphvon-evidence", "stop", stdin="{}")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(json.loads(result.stdout)["continue"])
         result = self.command(
             "graphvon-push", "check", "--policy", "relative.json",
             "--remote-name", "origin", "--remote-location", "https://github.com/example/project",

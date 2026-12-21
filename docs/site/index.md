@@ -1,21 +1,49 @@
-# Graphvon 0.3.0
+# Graphvon 0.4.0 preview
+
+Use the [Graphvon 0.4.0 release record](https://github.com/YuriyKrasilnikov/graphvon-kit/releases/tag/v0.4.0) for the copyable starter command and the verified installation archive. In a Linux Git checkout with Python 3.11 or later, uv and authenticated GitHub CLI read access, run the command from that record. Review the project plan before typing `apply`. For an offline installation use the verified archive and its enclosed guide. If the record or required assets are unavailable, stop before installing. GitHub source snapshots do not contain the built wheel.
 
 Graphvon helps a team turn a request into a task, choose project checks and leave a result another contributor can verify.
 
-## Try the installation preview
+Start with the [0.4.0 release notes](../releases/active-projects.md) and [source-free installation](../guide/installation.md#start-the-040-preview-without-a-source-checkout). Verify the selected inputs and the checks in your own installation. Use an exact verified archive and its guide; this page does not establish public availability.
 
-Use only a verified release record for `v0.3.0` supplied separately by the maintainer. It identifies `graphvon-0.3.0.tar`, `graphvon-0.3.0.tar.sha256` and the enclosed `graphvon-0.3.0-py3-none-any.whl`. If the record or either asset is unavailable, stop before installing. Source snapshots omit the wheel.
+The candidate handoff names `graphvon-0.4.0.tar` and `graphvon-0.4.0.tar.sha256`. After verifying the archive and launcher wheel, use the [short starter route](../guide/installation.md#short-source-free-starter): `uv tool run --from "$wheel"` launches the trusted command with the exact `--preview 0.4.0` target, local record and supply. `--starter` selects the Git checks, skills and templates; Codex needs separate reviewed activation. A first starter launch from a trusted wheel has been verified, without a claim of public delivery or timing improvement. `--git` remains minimal, `--profile` keeps project choices, and `--global-tool` changes only the user-level command selection.
 
-1. Check the [preview notes](../releases/installation-preview.md) for compatibility. Use a local Linux Git project and Python 3.11 or later. Both project and Git storage need reliable file identity and exclusive hard links. Setup supports named staging when unnamed creation is unavailable.
-2. Follow the [installation guide](../guide/installation.md) to check the digests, revision and contents, then preview from the Git root. Try a guide template with its notice or review the full selection. Pause other writers through inspection.
-3. Use [maintenance and recovery](../guide/maintenance.md) after an interruption or before withdrawal. Preserve uncertain files, project decisions and existing checks.
+The installed command, each project's selected release and the requested target are separate. A new command does not update existing projects. Choose an exact preview explicitly. Use the project's own method decisions and working checks; the starter offers missing practices. Invoke the selected skills and verify their results on the actual task.
 
-## Keeping the previous release
+Keep both installations and recovery inputs through update and return. Account for shared worktrees and active clients before cleanup. Follow [maintenance](../guide/maintenance.md#operate-and-return-from-the-040-preview) for the handoff and the limits of the currently documented private-pair route. Before completion the coordinator checks the original outcome, intended recipient and every current criterion independently of the submitted work list. A closed Issue or a successful comparison alone cannot establish delivery.
 
-Use the [0.2.0 release notes](../releases/first-release.md) for its original assets, storage requirements and guide. Keep its environment and version 1 journal separate from the new setup.
+Before delivery, `require-completion` needs independent version 2 delivery inputs, current requirement sources and policy, and coordinator acceptance for every criterion. A legacy optional report's success is insufficient. Verify that the actual caller honors a hold before effect. Stop can request continuation after a first message is already visible; it cannot retract that message. Follow [installation](../guide/installation.md) for the required check and the limits of observed controls.
+
+## Original 0.2.0 preview and commands
+
+Start at the public [Graphvon 0.2.0 installation preview](https://github.com/YuriyKrasilnikov/graphvon-kit/releases/tag/v0.2.0). Choose the release assets `graphvon-0.2.0.tar` and `graphvon-0.2.0.tar.sha256`. The installation tar includes the wheel and companion files. GitHub's source snapshots omit the built wheel. Use the release's **Verified inputs** and archive guide. Stop if the digest or source revision differs.
+
+Use a local Linux Git project and Python 3.11 or later. Creating files in the project and its Git directory requires `O_TMPFILE` and `linkat` via `/proc/self/fd`.
+
+1. Read the [release notes](../releases/first-release.md) for the published bundle and support limits. Development builds can differ even at the same version.
+2. Follow the [original 0.2.0 manual installation](../guide/installation.md#original-020-manual-installation) for a read-only preview from your Git root. To fill one gap, try the first guide copy with approval for both the template and the shared MIT notice.
+3. [Recover a missing check, revise a method or resume a task](../guide/maintenance.md). Review what Git tracks before removing the setup so you keep project decisions and working checks.
+
+## Obtain a release for Git checks
+
+The [installation guide](../guide/installation.md) also describes `graphvon-obtain` from a separately verified development wheel. This installed command selects an exact preview or a stable release from a fresh shell without a source checkout or manual interpreter selection. It preserves the five existing commands. The public 0.2.0 preview remains available through the manual route above; development features do not change its historical release claims.
+
+Review the selected release's plan before connecting the Git pair. The first check can block because the new method is missing from the index. With the pair verified, stage only the reviewed and approved files and retry with `git hook run pre-commit`. Look for the selected handler's decision.
+
+Each checkout keeps its own interpreter, even if a new repository later uses the same path. For the minimal 0.3.0 `--git` selection, use `--withdraw` to preview removal and handoff. For the published 0.2.0 preview, keep the private installation and use its own client for removal or restoration. Keep the installation while another consumer needs it. [Review withdrawal, recovery or reuse after manual removal](../guide/maintenance.md) with the owners before changing a binding.
+
+An original 0.3.0 pin with the supplied private Git pair can request a compatible update and return using the verified newer command. Keep one worktree, the same project selection and both recovery supplies. Compare the global `entry`, receiving `project`, and active release and interpreter separately. Installing the command alone never updates project pins, and an empty stable channel never selects a preview.
+
+Use `--switch` to preview and add `--coordinated` to review approval. After `switched`, use `--check-git` with an approved message file to observe both events on the real index. The command stages or commits nothing. Check valid, deliberately refused and corrected examples in a disposable copy; expected rule refusals do not roll back the release. Unreadable messages or selected staged documents, including under warning rules, leave events unconfirmed. Missing, inactive or wrong handlers and setup or execution failures also cannot establish success.
+
+After interruption, repeat the same target with its trusted record. An unchanged verified preparation resumes; incomplete or changed nested contents are retained for their owner. Follow the [maintenance recovery steps](../guide/maintenance.md) before changing or removing any surviving directory. Shared hooks, additional worktrees and client registrations need their own maintenance route.
 
 ## How do I know a check ran?
 
 Installing the wheel makes commands available. Check the active Git hooks and the enabled, trusted Codex registration separately. Help output and a `prepared` result from `verify` leave execution unconfirmed.
 
 Try an allowed change and a required refusal. Match each event to the expected handler and its decision, then check what changed. A different check can refuse the same action. If the intended handler was skipped, inspect the result and recover the connection before relying on it.
+
+## Checkout inspection
+
+This preview adds offline `graphvon.adopt inspect`. The published 0.2.0 preview lacks this command. From a healthy candidate installation, compare the current checkout's Git hooks, bound interpreters and recovery record even if the original bundle is gone. Keep the reported paths private. A stable reading can still show a broken check. Follow [maintenance](../guide/maintenance.md) to interpret the result.

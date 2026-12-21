@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "graphvon"
-version = "0.3.0"
+version = "0.4.0"
 description = "Adopt a project workflow and check documentation, change requests, patches and Git pushes"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -17,6 +17,7 @@ graphvon-issue = "graphvon.issue_check:main"
 graphvon-draft = "graphvon.draft_check:main"
 graphvon-push = "graphvon.push_check:main"
 graphvon-evidence = "graphvon.evidence_check:main"
+graphvon-obtain = "graphvon.obtain:console"
 
 [tool.setuptools.packages.find]
 where = ["src"]

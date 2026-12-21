@@ -27,6 +27,47 @@ to use and which product behavior to support.
    decisions under their own source and revision. Verify each procedure is
    actually available. Choosing a method grants no permission to edit products.
 
+## Select and verify the project's controls
+
+Keep the original outcome and intended recipient separate from the proposed
+steps. Recover requirements from their current authoritative sources, including
+conditions shared by several parts, and compare them with the selected method.
+The project owner decides which adequate local practice to use. A starter,
+template or successful parser run cannot make that decision or authorize work.
+The version 1 schema remains unchanged; record local decisions under their own
+source and revision rather than rewriting the starter's history.
+
+For each critical action identify the rule owner, exact subject, current
+authority, selected mechanism and invocation point. Verify a valid action,
+a refusal before its effect and a corrected retry. Independently exercise
+missing or changed requirements, withdrawn authority and missed execution.
+An on-demand resolver or comparison is advisory unless the actual action
+path requires and observes its result. A disconnected handler cannot refuse
+its own omission. Keep dependent work pending when coverage is unknown.
+
+The candidate control integration exposes
+`graphvon.git_docs.validate_pre_action(mapping)`, which returns `None` or
+raises `Refusal`. The mapping selects concrete `edit`, `pre-commit`,
+`commit-msg`, `send` or `integrate` actions. Each binding names its `scope`,
+`operation`, absolute `authority` path and `authority_sha256`; integration
+can additionally select completion inputs. The separate authority file is a
+descriptor of the form
+`{"version": 1, "approval": "/absolute/private/current-approval.json"}`.
+Keep the descriptor and approval file outside the checkout. The project
+owner can refresh the current approval without replacing the selected
+profile. Each approval must explicitly admit the current action subject and
+carry its method evidence. Missing, withdrawn, mismatched or changed inputs
+hold the selected action. Validation checks the selection's structure, not
+its authority or execution. Verify the actual client and Git connections
+before relying on them. The on-demand `graphvon.git_docs integrate` command
+performs no merge; its caller must honor the result before integration.
+
+Before changing installed inputs, account for the selected skills, templates,
+Git events and registered clients that consume them. Keep both versions and
+recovery inputs until their owners settle the transition. Repeat affected
+checks after update, interruption, return and cleanup. A method decision or
+binding that survives a change does not prove its mechanism still runs.
+
 ## Worked task — keep captions when opening saved reports
 
 This example assumes the project has promised to open reports from the
@@ -112,6 +153,339 @@ both cases are required, make the release depend on both. For an ambiguous
 choice, keep both alternatives visible and ask the responsible maintainer to
 resolve it. Never treat lost access as confirmation that a project has no rules.
 
+The starter gives `delivery` and its proposed `handoff` their own source
+at revision 2. The other starter conditions remain at revision 1. When asked
+to update a procedure, compare the project’s current choices with the steps
+below. For example, keep a working compatibility test and a local acceptance
+form that already records its result. If neither identifies who checks the
+Issue after merge, propose that one addition. Have the owner review the gap,
+decision and affected checks. Follow the project’s change procedure for any
+bound inputs. Verify the retained checks still run and try the missed case
+again. Reading this guide changes no selections or installations.
+
+## Finish each Issue and account for branches
+
+The coordinator follows the whole request through delivery. For a local
+task use the same review in its existing record and skip tracker steps that
+do not apply. For a combined change keep a result for **each** affected
+Issue, even one already closed or delivered across several changes.
+
+1. Recover the original outcome and intended recipient independently of the
+   submitted plan and results. Recover the request, current criteria, early
+   plan, decisions and remaining work. Check the actual changes and closure
+   routes for additional Issues.
+   List every criterion and applicable project check before looking at which
+   checks passed. Carry forward the branches and worktrees used for the task.
+2. Before merge reread the requirements and the requester's latest choices.
+   Only an explicit request for personal acceptance adds that step for the
+   specified outcome. Silence, a role or a contributor's plan creates no
+   such wait. Reassess changed criteria and choices even at the same commit.
+   Check the intended tracker effect against links, messages and merge
+   settings. Resolve any route that could close an Issue too early.
+3. After integration identify what actually landed. The coordinator personally
+   checks every criterion against the resulting revision, including work by
+   others. Compare observations, conditions and limits with the expected
+   behavior. Explain deviations, fix feasible gaps within authority and rerun
+   affected checks. Record a technical conclusion for each Issue even during
+   personal review. Keep any pending or negative decision local to its Issue.
+4. Record the authorized decision and confirm the actual tracker state for
+   each Issue. Complete accepted Issues when authorized. Keep partial ones
+   open. If one closed early, reopen it when permitted or send the maintainer
+   the mismatch and remaining criterion. Missing access holds only the
+   affected action. Continue independent checks and decisions.
+5. Separately inspect each local and remote branch, its tip, remaining work,
+   users and worktrees. Confirm release only after authorized action and
+   readback. Preserve occupied or uncertain resources. For every unresolved
+   item record the reason, responsible role, next action and retry condition.
+   Personal review alone says nothing about whether a branch is in use.
+
+Before reporting completion and whenever work resumes, repeat this comparison
+with fresh facts, even if no event arrived. Read back uncertain effects before
+retrying. Keep earlier evidence on its original basis. Report partial results
+and act on outstanding work until every obligation is resolved.
+
+### Required completion before delivery
+
+The candidate supplies `require-completion` and the equivalent
+`completion_decision` API. Use the matching installed version. Existing
+`check`, `completion` and `reconcile` commands remain available, but a legacy
+report's success does not satisfy this required check. The calling integration
+must be verified separately from the command.
+
+Required completion needs a version 2 submission and an independently
+selected inventory containing `delivery`, alongside the existing `revision`,
+`issues` and `branches`. Preserve the original outcome and recipient; do not
+derive this inventory from the submitted plan or observations. The method
+TOML schema remains version 1.
+
+| Delivery input | What the project must establish |
+| --- | --- |
+| `outcome`, `recipient`, `scope_revision`, `project_root` | The original result, its intended recipient, current scope and absolute receiving checkout. |
+| `sources` | Independent current requirement files, each identified by absolute `path` and exact `sha256`. |
+| `policy` | A separate current file identifying active or withdrawn authority, the scope revision, coordinator, authors and whether bounded continuation is authorized. |
+| `acceptance` | A separate coordinator record accepting each criterion on the exact completion subject. Personal review does not replace it. |
+| `residuals` | Remaining whole-delivery obligations and their current bases, including any receipt still required. |
+
+The policy and acceptance references also carry absolute `path` and `sha256`.
+The version 2 observations include `delivery` results for the revision, scope,
+outcome, recipient and residuals. The matching installed
+`graphvon.evidence_contracts` provider defines `completion_delivery`,
+`completion_policy` and `completion_subject`. Computing a subject or digest
+does not create acceptance or authority. The project must establish the
+records' ownership, completeness and the coordinator's actual independence.
+
+Before actual delivery, the caller supplies a separately established current
+version 2 inventory and its approved digest, then requires a successful check:
+
+```bash
+GRAPHVON_COMPLETION_INVENTORY="$inventory" \
+GRAPHVON_COMPLETION_INVENTORY_SHA256="$inventory_sha256" \
+  "$python" -I -B -m graphvon.evidence_check require-completion \
+  --input "$completion_input"
+```
+
+Use absolute private file paths and the interpreter of the matching candidate.
+The Python interface is
+`completion_decision(submission, inventory, inventory_sha256, *, cwd=None)`;
+it rereads and reconciles the files, including the selected requirement,
+policy and acceptance sources, and returns `decision: "allow" | "hold"`,
+a status and the report. CLI exit 0 means required completion passed; nonzero
+holds the dependent action. Passing grants no action authority. The calling
+integration must run it before the effect and honor the hold; the command
+alone cannot prove that connection or the truth of submitted observations.
+It performs no live tracker query, grants no lock and does not authenticate
+acceptance. Missing, changed or withdrawn inputs require reconciliation and
+a fresh run; a prior report cannot replace it.
+
+The candidate `python -I -B -m graphvon.evidence_check stop` uses
+`GRAPHVON_COMPLETION_INPUT` with the same inventory path and SHA settings.
+Stop can request continuation, but the first message is already visible to
+the transport when it reports `blocked`. A later corrective message does not
+retract it. Use `require-completion` before final delivery for the explicit
+hold, and qualify that actual caller separately from Stop behavior.
+
+Require the coordinator's technical conclusion for every criterion, including
+already closed Issues. Explicit personal acceptance remains separate. Keep
+partial progress usable without declaring the whole outcome complete. Verify
+that omitted obligations, the wrong recipient, unaccepted work and occupied
+branches each prevent the relevant completion. Repeat these checks through
+transitions using current requirements and authority, not a stale report.
+
+### Run the read-only assessment
+
+This is an optional report, not the required delivery control above. With the
+matching package installed, run `graphvon-evidence completion` to compare
+recorded scope and observations. By default it compares the two parts of a submission.
+A project can [select a separate inventory for every run](#use-the-project-inventory-on-every-completion-run).
+The command never queries a service or Git, performs the checks, grants
+acceptance, changes a tracker or removes resources. The existing
+`graphvon-evidence check` continues to report committed-change evidence.
+
+Save this example as `completion.json` in a private working directory.
+Here one revision covers two Issues. The requester chose personal review
+only for preview. The maintainer accepted both results and verified closure.
+
+```json
+{
+  "version": 1,
+  "expected": {
+    "revision": "B",
+    "issues": {
+      "preview": {"criteria": {"currency": "preview-v2"}, "personal": "request-3", "tracker": "p9", "target": "closed"},
+      "export": {"criteria": {"header": "header-v1", "older": "compat-v2"}, "personal": null, "tracker": "e7", "target": "closed"}
+    },
+    "branches": {"reports": "tip-4"}
+  },
+  "observed": {
+    "issues": {
+      "preview": {
+        "revision": "B",
+        "checks": {
+          "currency": {"basis": "preview-v2", "result": "pass", "observation": "Both samples show EUR in preview"}
+        },
+        "technical": "pass",
+        "personal": {"basis": "request-3", "result": "accepted", "observation": "Requester accepted both previews on B"},
+        "tracker": {"basis": "p9", "result": "closed", "observation": "Preview closed as completed after acceptance"}
+      },
+      "export": {
+        "revision": "B",
+        "checks": {
+          "older": {"basis": "compat-v2", "result": "pass", "observation": "Previous client opened the export with EUR intact"},
+          "header": {"basis": "header-v1", "result": "pass", "observation": "Empty export retained the currency heading"}
+        },
+        "technical": "pass",
+        "tracker": {"basis": "e7", "result": "closed", "observation": "Export closed as completed after acceptance"}
+      }
+    },
+    "branches": {
+      "reports": {"basis": "tip-4", "result": "released", "observation": "Confirmed topic branch absent after authorized removal"}
+    }
+  }
+}
+```
+
+For the first exercise, run this command in that directory with both
+project inventory settings unset.
+
+```bash
+graphvon-evidence completion --input "$PWD/completion.json"
+```
+
+Expect `complete` and exit 0. **Negative case.** Delete only the line starting
+with `"older":` inside `observed.issues.export.checks`, including its trailing
+comma. Run the command again. Both Issues still appear closed. Expect exit 1,
+`incomplete`, a `missing` older-client check, `unsupported` technical pass and
+`premature_closure` for export. Preview and the released branch stay complete.
+Restore the line to repeat the positive case.
+
+### Prepare real inputs and act on the report
+
+- Build `expected` independently of the observations. Use the exact integrated
+  `revision` and distinct keys for each Issue, its criteria and each resource.
+  Include at least one Issue and one criterion per Issue. Use `branches: {}`
+  only after accounting for all resources. Keep expected entries after release
+  so an interrupted readback remains detectable.
+- A `basis` identifies the specific input behind an observation. Use current
+  criterion versions that cover the conditions and required checks, the
+  explicit personal request and its scope (`null` when none), the tracker
+  event to verify and the branch identity and tip to reconcile. Change the
+  appropriate identity when its source changes. Use `target: "open"` while
+  work or acceptance remains. Set `target` to `closed` only for authorized
+  completion. Leave uncertain actions outstanding.
+- Supply `observed` from actual results. Each Issue's `revision` applies to
+  all its entries. For every check, tracker read, requested personal decision
+  and branch give the original `basis`, `result` and a nonempty `observation`
+  with evidence or its location and limits. Record any personal handoff under
+  `personal` so an unrequested wait is visible. Omit it when none occurred.
+  Keep the coordinator's separate `technical` conclusion for the whole Issue.
+
+| Entry | Allowed values |
+| --- | --- |
+| Check result | `pass`, `fail`, `unsupported`, `unknown` |
+| Technical conclusion | `pass`, `partial`, `fail`, `unknown` |
+| Personal decision | `accepted`, `pending`, `declined` |
+| Tracker readback | `closed`, `open`, `unknown` |
+| Branch result | `released`, `retained`, `unknown` |
+
+For an outstanding Issue or branch add a `hold` to that observed entry.
+For example, for a `retained` branch add
+`"hold": {"reason":"Worktree occupied","owner":"Maintainer","next":"Recheck the tip and users","retry":"Other task ends"}`.
+An explained hold reports `held` and keeps exit 1. A missing or invalid hold
+needs a usable handoff. Remove the hold only after resolving it and recording
+the new observation.
+
+Investigate missing, invalid or unexpected entries against the originals.
+For `stale` results check the changed basis and repeat the affected assessment.
+For `unrequested` personal review return to the actual decision and continue
+the coordinator's work. Verify mismatched closure with the tracker owner.
+Rerun after corrections. Exit 2 indicates invalid input such as a duplicate
+key or malformed scope. A complete comparison cannot establish the truth of
+observations, authority or an obligation omitted from both inventories.
+
+### Reconcile a handoff against the project's inventory
+
+To catch work missing from both `expected` and `observed`, the receiving
+project establishes the current scope independently of the handoff.
+Recover every page of obligations, including new Issues, which checks belong
+to each Issue, explicit personal choices, tracker actions and resources.
+Refresh the affected entries even when the integrated revision stays the same.
+
+For an explicit comparison with `graphvon-evidence reconcile`, supply each
+option exactly once. Keep the files and report private. The report can
+contain Issue and resource keys and the details of outstanding holds.
+
+| Option | Required input |
+| --- | --- |
+| `--input` | The complete version 1 submission with `version`, `expected` and `observed` as above. |
+| `--inventory` | A separate UTF-8 JSON file containing just the project's `expected` object with `revision`, `issues` and `branches`. Use the same fields and keys described above. |
+| `--inventory-sha256` | The 64 hexadecimal digits of the SHA-256 of the exact inventory file bytes, including whitespace and line endings. Obtain this value from a separately approved source. |
+
+Use distinct regular files with absolute, canonical paths and no symbolic or
+hard links. Keep both files stable until the command finishes. It rereads
+them and checks file identity and metadata. These checks provide no lock.
+The digest confirms which bytes were read. Computing it from the handoff
+or accepting a replacement digest alongside an unverified file would defeat
+the independent check. The project must verify the source, its authority,
+freshness and completeness, and the truth of the observations. An old file
+and its matching old digest can still agree.
+
+**Positive example.** Restore the original `completion.json` above. For this
+exercise the project has selected the following inventory. Save it separately
+as `inventory.json` with the spacing shown, LF line endings and one final LF.
+
+```json
+{
+  "revision": "B",
+  "issues": {
+    "preview": {"criteria": {"currency": "preview-v2"}, "personal": "request-3", "tracker": "p9", "target": "closed"},
+    "export": {"criteria": {"header": "header-v1", "older": "compat-v2"}, "personal": null, "tracker": "e7", "target": "closed"}
+  },
+  "branches": {"reports": "tip-4"}
+}
+```
+
+Use the sample's approved digest in the same private directory.
+
+```bash
+graphvon-evidence reconcile --input "$PWD/completion.json" \
+  --inventory "$PWD/inventory.json" \
+  --inventory-sha256 4083c7c2d40b21fcb4341e1614bfb47cd5c08997e64da8dbd8eafc071283ab9c
+```
+
+Expect exit 0, `complete` and an empty `scope_differences` list. Compare
+`submission_sha256` and `inventory_sha256` with the two lines from
+`sha256sum completion.json inventory.json`. Both identify the exact bytes
+checked, including whitespace and line endings, even on an incomplete report.
+Each difference names the path within `expected`
+as an array of exact keys. Its status describes the submission relative to
+the project inventory as `missing`, `extra` or `changed`. An absent Issue
+gets one entry for the whole Issue. The usual `issues` and `branches` results
+assess the observations against the project inventory. Even if every
+observation passes, a difference in the submitted scope keeps exit 1.
+
+### Use the project inventory on every completion run
+
+The reports project uses `completion` to produce its handoff report. Its
+maintainer supplies the inventory path and separately approved digest in
+that step's environment. Try the same sample for one invocation.
+
+```bash
+GRAPHVON_COMPLETION_INVENTORY="$PWD/inventory.json" \
+GRAPHVON_COMPLETION_INVENTORY_SHA256=4083c7c2d40b21fcb4341e1614bfb47cd5c08997e64da8dbd8eafc071283ab9c \
+  graphvon-evidence completion --input "$PWD/completion.json"
+```
+
+Expect the same complete report and both digests without a separate
+`reconcile` step. Each configured run reads both files afresh. Try these
+controls with the inventory and approved digest unchanged.
+
+1. In `completion.json` remove `, "older": "compat-v2"` from the export
+   criteria and delete the `"older":` line from its observed checks. Run
+   configured `completion` alone. Expect exit 1, `incomplete`, a `missing`
+   difference at `["issues", "export", "criteria", "older"]` and an
+   unsupported technical pass for export. Preview and the branch stay complete.
+2. Simulate losing the page containing preview. Remove `preview` from both
+   Issue maps and set both `branches` maps to `{}`. Stop before invoking the
+   command. The previous report's submission digest no longer matches
+   `sha256sum completion.json`. A skipped run produces no fresh evidence.
+3. On resumption run configured `completion` again. Expect exit 1 and three
+   missing entries for the preview Issue, the older-client criterion and
+   the reports branch. The explicit comparison above gives the same result.
+   With **both settings absent**, the first exercise's plain command still
+   reports `complete` for the reduced scope and supplies neither digest.
+4. Restore the original submission and rerun configured `completion`. Expect
+   the original pair and exit 0. Change only `EUR intact` to `€ intact` in
+   the older-client observation and repeat. Both checks still pass. Only
+   `submission_sha256` changes. Restore the original bytes and rerun to
+   confirm the original pair.
+
+Either setting requires the pair. A missing partner, blank value, invalid
+file or stale digest causes exit 2 without fallback. Explicit `reconcile`
+still requires both inventory options and they must agree with any project
+selection. Restore valid inputs and retry. The project must verify that its
+actual delivery step ran and produced a fresh report with both expected
+digests. Graphvon cannot trigger an external caller or detect a skipped run.
+
 ## Read and resolve a version 1 method
 
 Use Python 3.11 or later with the matching Graphvon package installed.
@@ -122,7 +496,7 @@ In another project pass the exact path to the chosen file, for example
 `load_method(project_root / DEFAULT_PATH)`. Supply the starter path separately.
 There is no search or automatic fallback to a bundled file.
 
-Here the service lead has verified the two source revisions, the procedures
+Here the service lead has verified the source revisions, the procedures
 and the card. Those inputs, the manual reviews and the maintainer's decisions
 are **illustrative**. The code actually runs preview and export on two
 in-memory samples. In the earlier table the reader loses the old caption
@@ -140,7 +514,7 @@ from graphvon.method import (
 
 path = Path("docs/method/base.toml")
 starter = load_method(path)
-preview = resolve(starter, "reports", Facts({"starter": "1"}, {}, {}, {}))
+preview = resolve(starter, "reports", Facts({"starter": "1", "delivery": "2"}, {}, {}, {}))
 assert "plan" in preview.held
 assert preview.results["task"].holds[0].code == "proposed"
 
@@ -164,7 +538,7 @@ check = "Compare the card with the request and ask the recipient to distinguish 
 """
 method = parse_method(text + "\n" + local_tables)
 facts = Facts(
-    sources={"starter": "1", "handbook": "12"},
+    sources={"starter": "1", "delivery": "2", "handbook": "12"},
     mechanisms={"walk-through": "4"},
     subjects={"task": "Cost report card, revision 3, both writers"},
     evidence={},
@@ -178,7 +552,7 @@ review = resolve(method, "reports", replace(facts, evidence={"task": entry}))
 assert review.available == ("plan",)
 assert "accept" in review.held
 
-# Handbook 12 requires the revision 1 conditions plus a separate layout check.
+# Handbook 12 includes delivery revision 2 and a separate layout check.
 # Keep the approved requirements apart from the working selection.
 order = text + local_tables + """
 [requirements.layout]
@@ -296,7 +670,8 @@ record("readers", "pass", "Analyst followed Guide 2 on B. Maintainer located the
 record("maintenance", "pass", "Replayed A and B. New files alone missed the defect.",
        "pass", "Keep the earlier fixture and both consumers for the next reader change.")
 assert "accept" in current().held
-record("delivery", "pass", "B follows the plan. Export now calls the store. No conversion needed.",
+record("delivery", "pass", "Coordinator confirmed both formats on B against the plan. "
+       "This local task has no personal request, tracker or branch to reconcile.",
        "pass", "Both supported cases meet card 3. Earlier formats remain undecided.")
 accepted = current()
 assert "accept" in accepted.available and not accepted.held

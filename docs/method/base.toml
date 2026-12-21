@@ -1,9 +1,16 @@
-# Starter procedure, revision 1. Each mapping is an offer to the project.
+# Starter procedure. Each mapping is an offer to the project.
 # Use the accompanying guide for the saved-report example and adoption steps.
+# Keep project selections and their source revisions in the project's method.
+# A parsed mapping is not permission or evidence of an actual invocation.
 version = 1
 
 [sources.starter]
 revision = "1"
+owner = "Graphvon maintainers"
+
+# Version the revised delivery procedure separately from unchanged practices.
+[sources.delivery]
+revision = "2"
 owner = "Graphvon maintainers"
 
 [requirements.task]
@@ -125,28 +132,31 @@ mode = "manual"
 check = "Exercise a permitted alternative and a plausible failure. Confirm that the check distinguishes them."
 preserves = ["continuity"]
 
+# Recover the original outcome, recipient and obligations independently of the
+# submitted plan. Follow the guide for completion comparison and delivery holds.
+# These manual proposals do not install or enforce a client control.
 [requirements.delivery]
-source = "starter"
-condition = "Compare the original request, early plan, actual outcome and remaining work before deciding acceptance."
+source = "delivery"
+condition = "The coordinator verifies every criterion and records a technical conclusion for each affected Issue or local task. Only an explicit requester choice adds personal review. Reconcile the delivered revision, actual tracker outcomes and remaining resources."
 scopes = ["*"]
 operations = ["accept"]
 applies = "required"
-reason = "A finished step can leave part of the request open."
+reason = "A merge or closure can hide missing evidence, unfinished work or an occupied branch."
 acceptor = "Project maintainer"
-revisit = "The plan, delivery, observation or decision changes."
+revisit = "Before merge, after integration, on resumption or when a criterion, choice, plan, observation or resource changes."
 requires = ["readers", "evidence"]
 
 [practices.handoff]
 requirement = "delivery"
-source = "starter"
+source = "delivery"
 decision = "proposed"
-view = "Decision and next action in the task record"
+view = "Per-Issue results, decisions and remaining actions in the existing record"
 consumer = "Recipient and next contributor"
-owner = "Project maintainer"
+owner = "Coordinator"
 mechanism = "record-review"
 version = "1"
 mode = "manual"
-check = "Account for every outcome, explain deviations and name who can resolve each remaining item and when."
+check = "Compare the request and early plan with what landed. Explain deviations, resolve feasible gaps and confirm each decision and tracker state. Check branches independently. For every hold record why, who acts next, what to do and when to retry."
 
 [requirements.maintenance]
 source = "starter"

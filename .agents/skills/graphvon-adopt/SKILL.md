@@ -37,7 +37,7 @@ Use the matching `graphvon.method` provider. Read the exact selected file with `
 
 Follow the saved-report example in the matching distribution’s `docs/method/README.md` with `docs/method/base.toml`. Check both preview and export, retain the failed run and the independent formatting result, then give the maintainer the corrected observations for a new decision.
 
-**Before the first binding**, prepare the project’s TOML in memory. Copying `docs/method/base.toml` selects no practice. For example, if the maintainer chooses a local intake review for `task`, add these tables to a working copy of the revision 1 starter. Leave the starter’s `brief` proposal intact.
+**Before the first binding**, prepare the project’s TOML in memory. Copying `docs/method/base.toml` selects no practice. For example, if the maintainer chooses a local intake review for `task`, add these tables to a working copy of the starter. Leave the starter’s `brief` proposal intact.
 
 ```toml
 [sources.handbook]
@@ -60,6 +60,14 @@ check = "Compare the card with the request. Ask the analyst which saved rows mus
 Use the project’s actual values and keep exactly one selected practice for each condition the project adopts. Validate the complete proposal with `parse_method(text)` and check the resolution for the task. Confirm the decision, scope and revision with the owner. Obtain separate authority to save the project file at the chosen `method` path before setup. In the setup selection’s `sources` map, supply each referenced project source’s reviewed path from the project root, revision and SHA-256. Check the preview against that decision. Verify the selected review on a real card before relying on it.
 
 **After binding**, a change to the method file or a referenced source can block dependent operations. Preserve the bound state and local edits. Give the method owner and setup maintainer the current and proposed inputs, affected operations, observed holds and checks to repeat. Validate the complete proposal separately with `parse_method(text)`, record the project’s decision and reassess affected evidence. Keep unrelated results. Obtain fresh admission for the affected change. Resume dependent work only after the maintainer confirms a supported transition, verifies the effective binding and repeats the affected checks. Parsing the proposal leaves the existing binding unchanged. Never edit recorded digests or disable a control to clear a hold.
+
+## Check an existing handoff on request
+
+Compare the selected procedure with “Finish each Issue and account for branches” in the matching bundle’s `docs/method/README.md`. The starter gives `delivery` its own source revision 2 and leaves `handoff` proposed. Identify who coordinates the work, which checks run, who can accept it and how the next contributor finds unfinished actions. Keep the project’s chosen records, equivalent procedures and working checks. Propose only the missing obligations through the existing decision route.
+
+Try a change covering two Issues. The requester wants personal acceptance only for the first. The second closed without its older-client test. Have the coordinator personally verify every criterion, resolve feasible gaps and record both technical conclusions. A missing reply or a plan cannot add a personal wait. Recheck changes to criteria and choices before merge. After integration and on resumption inspect the actual revision, tracker outcomes and each branch, including any still in use. Give every outstanding action its own reason, owner and retry condition.
+
+Where selected, run `graphvon-evidence completion` explicitly with the guide’s example, then omit the older-client observation. Confirm the gap appears while the first result stands. Repeat with the project’s current obligations and actual observations kept separate. Verify the retained project checks still work after any approved update. The comparison runs on demand and gives no authority to change a tracker, remove a branch or replace installed inputs.
 
 ## Start or join the decision
 

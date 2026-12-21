@@ -7,7 +7,9 @@ snapshot. No cache or incomplete-read fallback is used.
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict
 from datetime import datetime
+import hashlib
 import json
 import math
 import os
@@ -19,30 +21,76 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from .contracts import (
-    Context, DISCUSSIONS, Refusal, content_digest, context_from_dict,
+    Context, DISCUSSIONS, Refusal, _text, content_digest, context_from_dict,
     parse_basis, parse_json, repository_name,
 )
+
+
+COORDINATOR_ADMISSION = "GRAPHVON_COORDINATOR_ADMISSION"
+
+
+def _read_record(locator: Path) -> tuple[bytes, os.stat_result]:
+    if not locator.is_absolute():
+        raise Refusal("The record locator must be absolute.")
+    descriptor = os.open(locator, os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        info = os.fstat(descriptor)
+        if not stat.S_ISREG(info.st_mode):
+            raise Refusal("The record must be a regular file.")
+        with os.fdopen(descriptor, "rb", closefd=False) as stream:
+            return stream.read(), info
+    finally:
+        os.close(descriptor)
 
 
 def load_context(path: str | Path) -> Context:
     """Read an ordinary file at the exact locator; refuse non-regular inputs."""
     try:
-        locator = Path(path)
-        if not locator.is_absolute():
-            raise Refusal("The context locator must be absolute.")
-        descriptor = os.open(locator, os.O_RDONLY | os.O_NONBLOCK)
-        try:
-            if not stat.S_ISREG(os.fstat(descriptor).st_mode):
-                raise Refusal("The context record must be a regular file.")
-            with os.fdopen(descriptor, "r", encoding="utf-8", closefd=False) as stream:
-                text = stream.read()
-        finally:
-            os.close(descriptor)
-        return context_from_dict(parse_json(text))
-    except Refusal:
-        raise
+        data, _ = _read_record(Path(path))
+        return context_from_dict(parse_json(data.decode("utf-8")))
     except (OSError, ValueError, TypeError, RecursionError):
         raise Refusal("The context record could not be read or validated.") from None
+
+
+def check_coordinator_decision(value: Any, context: Context, session_id: str | None) -> None:
+    """Match a selected decision to the client session and the entire v1 assignment."""
+    if not isinstance(value, dict) or "admission" in value or value.get("decision") != "admit":
+        raise Refusal("A positive coordinator decision is required.")
+    _text(value.get("basis"), "task authority basis")
+    if _text(value.get("worker"), "assigned worker") != _text(session_id, "client session"):
+        raise Refusal("The coordinator assigned a different session.")
+
+    # The decision cannot contain a reference to itself. Supply the checked
+    # reference for v1 validation, including scope, source basis and review.
+    assignment = {k: v for k, v in value.items() if k not in {"decision", "basis", "worker"}}
+    assignment["admission"] = asdict(context.admission)
+    if context_from_dict(assignment) != context:
+        raise Refusal("The coordinator decision covers a different assignment.")
+
+
+def check_coordinator_admission(
+    context: Context, context_path: Path, session_id: str | None,
+) -> tuple[int, int, int]:
+    """Check the operator's live file and identify replacements across source reads."""
+    selected = os.environ.get(COORDINATOR_ADMISSION)
+    if not selected or selected != context.admission.reference:
+        raise Refusal("Confirm the coordinator's selected admission.")
+    locator = Path(selected)
+    if not locator.is_absolute() or str(locator) != selected or locator == context_path:
+        raise Refusal("Select a separate absolute admission path.")
+    try:
+        for path in (context_path, locator):
+            info = path.lstat()
+            if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                    or path.is_relative_to(context.root) or path.resolve(strict=True) != path):
+                raise Refusal("Use separate regular files outside the checkout without links.")
+        data, info = _read_record(locator)
+        if hashlib.sha256(data).hexdigest() != context.admission.sha256:
+            raise Refusal("The active coordinator decision changed.")
+        check_coordinator_decision(parse_json(data.decode("utf-8")), context, session_id)
+        return info.st_dev, info.st_ino, info.st_ctime_ns
+    except (OSError, ValueError, TypeError, RuntimeError):
+        raise Refusal("The coordinator decision could not be read or validated.") from None
 
 
 def _remaining(deadline: float) -> float:

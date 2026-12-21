@@ -1,0 +1,241 @@
+name: Documentation
+
+on:
+  pull_request:
+    paths:
+      - 'README.md'
+      - 'pyproject.toml'
+      - 'release/README.md'
+      - 'docs/guide/**'
+      - 'docs/releases/**'
+      - 'docs/site/**'
+      - '.github/workflows/documentation.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  pages-source:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Read the package metadata, README and pages at the event revision
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p docs/site docs/guide docs/releases release
+          for file in README.md pyproject.toml release/README.md docs/site/index.md docs/releases/first-release.md \
+                      docs/releases/active-projects.md \
+                      docs/guide/installation.md docs/guide/maintenance.md; do
+            gh api --method GET -H 'Accept: application/vnd.github.raw+json' \
+              "repos/$GITHUB_REPOSITORY/contents/$file?ref=$GITHUB_SHA" > "$file"
+          done
+
+      - name: Assemble the Markdown source for GitHub Pages
+        shell: bash
+        run: |
+          site="$RUNNER_TEMP/pages"
+          mkdir -p "$site/guide" "$site/releases"
+          cp docs/guide/installation.md docs/guide/maintenance.md "$site/guide/"
+          cp docs/releases/first-release.md docs/releases/active-projects.md "$site/releases/"
+          # Only the landing page changes depth. Keep project-relative links.
+          sed 's#](\.\./#](#g' docs/site/index.md > "$site/index.md"
+
+      - name: Check navigation, release identity and worked examples
+        shell: bash
+        run: |
+          python3 -I -B - "$RUNNER_TEMP/pages" <<'PY'
+          import os
+          from pathlib import Path
+          import re
+          import shlex
+          import sys
+          import tomllib
+          from urllib.parse import urlsplit
+
+          with open("pyproject.toml", "rb") as source:
+              project = tomllib.load(source)["project"]
+          version = project["version"]
+          if not re.fullmatch(r"\d+\.\d+\.\d+", version) or project["readme"] != "README.md":
+              raise SystemExit("Expected an exact package version and README.md as the wheel description.")
+          release_prefix = "https://github.com/YuriyKrasilnikov/graphvon-kit/releases/tag/v"
+
+          root = Path(sys.argv[1]).resolve()
+          readme = Path("README.md")
+          index = root / "index.md"
+          install = root / "guide/installation.md"
+          maintenance = root / "guide/maintenance.md"
+          notes = root / "releases/first-release.md"
+          current = root / "releases/active-projects.md"
+          navigation = {
+              readme: {Path("release/README.md")},
+              index: {install, maintenance, notes, current},
+              install: {maintenance, notes, current},
+              maintenance: {install, notes, current},
+              notes: {install, maintenance},
+              current: {install, maintenance},
+          }
+          pages = {path: path.read_text(encoding="utf-8") for path in navigation}
+          if not pages[current].startswith(f"# Graphvon {version} release notes\n"):
+              raise SystemExit("Expected release notes for the package version.")
+          entry = '"$venv/bin/python" -I -B -m graphvon.adopt '
+          candidate_entry = '"$candidate_env/bin/python" -I -B -m graphvon.adopt '
+          identity = r"\bGraphvon:?[ \t]+(\d+\.\d+\.\d+)(?=[ \t]|$)"
+          archive_guide = Path("release/README.md").read_text(encoding="utf-8")
+          archive_heading = re.search(identity, archive_guide.splitlines()[0])
+          if not archive_heading or archive_heading[1] != version:
+              raise SystemExit("The archive guide must identify the package version.")
+          if (f"version={version}\n" not in archive_guide
+                  or '--pattern "graphvon-$version.tar"' not in archive_guide
+                  or '--pattern "graphvon-$version.tar.sha256"' not in archive_guide):
+              raise SystemExit("Check the exact preview version and archive asset patterns in the archive guide.")
+
+          def prose_links(text):
+              # Support explicit [label](destination) links outside examples.
+              prose = []
+              fence = None
+              for line in text.splitlines():
+                  if fence:
+                      if re.fullmatch(r" {0,3}" + fence + fence[0] + r"*[ \t]*", line):
+                          fence = None
+                  elif start := re.match(r" {0,3}(`{3,}|~{3,})", line):
+                      fence = start[1]
+                  elif not line.startswith(("    ", "\t")):
+                      prose.append(line)
+              text = re.sub(r"<!--.*?-->|(`+).*?\1", " ", "\n".join(prose), flags=re.DOTALL)
+              return set(re.findall(r"(?<![!\\])\[([^\]\n]+)\]\(([^)\n]+)\)", text))
+
+          for path, text in pages.items():
+              name = readme if path == readme else path.relative_to(root)
+              mentioned = set(re.findall(r"\b(\d+\.\d+\.\d+)\b", text))
+              if path in (readme, index, current) and version not in mentioned:
+                  raise SystemExit(f"{name} must identify Graphvon {version}.")
+
+              labelled_links = prose_links(text)
+              links = {link for label, link in labelled_links}
+              if path == readme and "release/README.md#bootstrap-an-exact-preview-with-standard-tools" not in links:
+                  raise SystemExit("README needs bootstrap navigation to the shipped archive guide.")
+              local = {os.path.relpath(target, path.parent) for target in navigation[path]}
+              if not local <= {urlsplit(link).path for link in links}:
+                  raise SystemExit(f"Check required internal navigation in {name}.")
+              for label, link in labelled_links:
+                  destination = urlsplit(link)
+                  if link.startswith(release_prefix):
+                      linked_version = link.removeprefix(release_prefix)
+                      labelled_versions = set(re.findall(r"\b(\d+\.\d+\.\d+)\b", label))
+                      if linked_version not in mentioned or (labelled_versions and labelled_versions != {linked_version}):
+                          raise SystemExit(f"Release link and named version disagree in {name}.")
+                  elif not destination.scheme and not destination.netloc and destination.path and path != readme:
+                      target = (path.parent / destination.path).resolve()
+                      if not target.is_relative_to(root) or not target.is_file():
+                          raise SystemExit(f"Broken local navigation in {name}: {link}")
+              heading = re.search(identity, text.splitlines()[0])
+              if path != readme and (not text.startswith("# ") or not heading):
+                  raise SystemExit(f"{name} needs a versioned Graphvon heading.")
+              if path in (index, current, install, maintenance) and heading[1] != version:
+                  raise SystemExit(f"{name} heading must identify Graphvon {version}.")
+              page_version = version if path == readme else heading[1]
+              # Historical pages retain their own archive identity. A local
+              # candidate link does not assert that its tag is public.
+              if path == notes:
+                  archive = f"graphvon-{page_version}.tar"
+                  if f"`{archive}`" not in text or f"`{archive}.sha256`" not in text:
+                      raise SystemExit(f"{name} needs the {page_version} archive and checksum filenames.")
+              if path == notes and release_prefix + page_version not in links:
+                  raise SystemExit("Historical notes must link their own release.")
+              if path == readme:
+                  continue
+
+              for line in text.splitlines():
+                  if "-m graphvon.adopt " in line and not line.startswith((entry, candidate_entry)):
+                      raise SystemExit(f"{name} must use the isolated virtual environment.")
+
+          def bash_blocks(path, text=None):
+              return re.findall(r"^```bash\n(.*?)\n```$", pages[path] if text is None else text, re.MULTILINE | re.DOTALL)
+
+          guide = pages[install]
+          historical = re.search(r"^## Original (\d+\.\d+\.\d+) manual installation\n", guide, re.MULTILINE)
+          notes_version = re.search(identity, pages[notes].splitlines()[0])[1]
+          if not historical or historical[1] != notes_version:
+              raise SystemExit("Identify the historical manual procedure separately from the current installation.")
+          guide_version = historical[1]
+          guide = guide[historical.end():]
+          archive = f"graphvon-{guide_version}.tar"
+          if f"`{archive}`" not in guide or f"`{archive}.sha256`" not in guide:
+              raise SystemExit("The historical manual procedure needs its own archive and checksum filenames.")
+          for instruction in (f"version `{guide_version}`", f"Check for `{guide_version}`"):
+              if instruction not in guide:
+                  raise SystemExit(f"Check the manifest and installed version against {guide_version}.")
+
+          # Inspect the commands as text. Never run examples from the pull request.
+          blocks = bash_blocks(install, guide)
+          integrity = ('set -eu\n'
+                       'actual=$(sha256sum < "$archive")\n'
+                       'test "${actual%% *}" = "$expected_sha256"\n')
+          if not blocks or not blocks[0].startswith(integrity):
+              raise SystemExit("Check the archive against the trusted SHA-256 before extraction.")
+          preview = 'plan --bundle "$bundle"'
+          if ('cd "$project"\n' + entry + preview not in blocks or
+                  '"$python" -I -B -m graphvon.adopt ' + preview not in bash_blocks(readme)):
+              raise SystemExit("Show the read-only preview in the README and from the Git root in the guide.")
+
+          configured = '--bundle "$bundle" --profile "$profile" --codex-settings "$codex_settings"'
+          checks = [block for block in blocks if "graphvon.adopt verify" in block]
+          verify = [line.strip() for line in checks[0].splitlines()] if len(checks) == 1 else []
+          if (len(verify) != 7 or verify[0] != "verify_status=0"
+                  or verify[1] != entry + f"verify {configured} || verify_status=$?"
+                  or verify[2:4] != ['case "$verify_status" in', '0) : ;;']
+                  or not re.fullmatch(r"1\) printf '%s\\n' '[^']+' >&2 ;;", verify[4])
+                  or verify[5:] != ['*) exit "$verify_status" ;;', 'esac']):
+              raise SystemExit("Capture verify status, report incomplete on exit 1 and stop on other errors.")
+
+          removal = ("read -r -p 'Approved removal_id> ' removal_id &&\n"
+                     + entry + f'remove {configured} --plan "$removal_id"')
+          if [block for block in bash_blocks(maintenance) if "graphvon.adopt remove" in block] != [removal]:
+              raise SystemExit("Read the approved removal_id and pass it to remove with the preview inputs.")
+
+          # Check the first transfer only. A retry can reuse a bound, unchanged notice.
+          lines = guide.splitlines()
+
+          def marker(label):
+              matches = [i for i, line in enumerate(lines) if line == label or line.startswith(label + " ")]
+              if len(matches) != 1:
+                  raise SystemExit(f"Expected one '{label}' in the installation guide.")
+              return matches[0]
+
+          section = marker("## Apply the reviewed plan")
+          first = marker("**First partial copy.**")
+          full = marker("**Full setup.**")
+          if not section < first < full or any(line.startswith("#") for line in lines[section + 1:full]):
+              raise SystemExit("Show the first partial copy before full setup under Apply the reviewed plan.")
+
+          example = "\n".join(lines[first + 1:full])
+          block = re.search(r"^```bash\n([^\n]+)\n([^\n]+)\n```$", example, re.MULTILINE)
+          if not block or example.count("```") != 2 or example.count(entry) != 1:
+              raise SystemExit("Show a single Bash prompt and command for the first partial copy.")
+          prompt, command = block.groups()
+          # Preserve the quoted expansions. Parse the selection without executing the example.
+          inputs = entry + f'apply {configured} --plan "$plan_id" '
+          if prompt != "read -r -p 'Approved plan_id> ' plan_id &&" or not command.startswith(inputs):
+              raise SystemExit("Use the approved plan ID and the preview inputs for the first partial copy.")
+          try:
+              selection = shlex.split(command[len(inputs):])
+          except ValueError as error:
+              raise SystemExit(f"Invalid first partial copy arguments: {error}")
+          if selection[::2] != ["--only", "--only"] or set(selection[1::2]) != {"license", "template:guide"}:
+              raise SystemExit("The first partial copy requires --only license --only template:guide.")
+
+          # Compare each answer with its evidence, independent of row order.
+          rows = re.findall(r"^\| *([^|\n]+?) *\| *([^|\n]+?) *\|$", guide, re.MULTILINE)
+          examples = {
+              "`graphvon-preflight --help`": "No",
+              "installed, enabled and trusted": "No",
+              "handler and decision for this event": "Yes, for this event",
+          }
+          for example, expected in examples.items():
+              answers = [answer for evidence, answer in rows if example in evidence]
+              if answers != [expected]:
+                  raise SystemExit(f"Hook invocation confirmed? Expected '{expected}' for {example}.")
+          print(f"Checked the assembled Markdown for Graphvon {version}.")
+          PY

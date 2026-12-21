@@ -3,17 +3,21 @@
 from __future__ import annotations
 
 import argparse
+from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import sys
 import time
 from typing import Any, Sequence
 
 from .contracts import Refusal, parse_json
-from .installation import resolve_installation
+from .installation import Installation, resolve_installation
 from .patches import inspect_patch
 from .sources import (
+    COORDINATOR_ADMISSION,
     check_checkout,
+    check_coordinator_admission,
     check_source_basis,
     observe_basis,
 )
@@ -25,6 +29,7 @@ SESSION_SOURCES = frozenset({"startup", "resume", "clear", "compact", "fork"})
 _REFUSAL_REASONS = {
     "event": "Graphvon requires a supported native PreToolUse apply_patch event.",
     "context": "Graphvon requires a valid scoped context via exact-checkout registration or an explicit GRAPHVON_CONTEXT override.",
+    "admission": "Ask the coordinator to verify the active decision, assignment and dedicated session before retrying.",
     "checkout": "Graphvon could not confirm the admitted checkout boundary.",
     "patch": "The patch is unsupported or exceeds the admitted operations and paths.",
     "sources": "Graphvon could not confirm the current admission basis; reassess the assignment.",
@@ -65,35 +70,115 @@ def _event_fields(event: Any) -> tuple[Path, str]:
     return Path(cwd), command
 
 
-def _check_hook() -> dict[str, Any]:
-    deadline = time.monotonic() + READ_BUDGET_SECONDS
-    phase = "event"
+def _check_assignment(
+    cwd: Path, session_id: str | None, deadline: float, command: str | None = None,
+) -> Installation:
+    dedicated = COORDINATOR_ADMISSION in os.environ
+    if command is None and not dedicated:
+        raise Refusal(_REFUSAL_REASONS["admission"])
+    phase = "admission" if dedicated else "context"
     try:
-        event = parse_json(sys.stdin.read())
-        cwd, command = _event_fields(event)
         _within_deadline(deadline)
-
-        phase = "context"
-        context = resolve_installation(cwd, deadline).context
+        installation = resolve_installation(cwd, deadline)
+        context = installation.context
+        if dedicated:
+            decision = check_coordinator_admission(context, installation.context_path, session_id)
         _within_deadline(deadline)
 
         phase = "checkout"
         check_checkout(context, cwd, deadline)
         _within_deadline(deadline)
 
-        phase = "patch"
-        inspect_patch(command, cwd, context.root, context.grants)
-        _within_deadline(deadline)
+        if command is not None:
+            phase = "patch"
+            inspect_patch(command, cwd, context.root, context.grants)
+            _within_deadline(deadline)
 
         phase = "sources"
         check_source_basis(context, deadline)
         _within_deadline(deadline)
-        return {}
+        if dedicated:
+            phase = "admission"
+            current = resolve_installation(cwd, deadline)
+            if (current != installation
+                    or check_coordinator_admission(current.context, current.context_path, session_id) != decision):
+                raise Refusal("The active assignment changed during source observation.")
+            _within_deadline(deadline)
+        return installation
     except TimeoutError:
-        return _deny("Graphvon's internal deadline expired; the assignment was not validated.")
+        raise Refusal("Graphvon's internal deadline expired; the assignment was not validated.") from None
     except (Refusal, ValueError, TypeError, OSError):
         # Exception text can contain a private locator or source payload.
-        return _deny(_REFUSAL_REASONS[phase])
+        raise Refusal(_REFUSAL_REASONS[phase]) from None
+
+
+def verify_assignment(cwd: Path, session_id: str) -> Installation:
+    """Require the dedicated profile and recheck the binding without a patch."""
+    return _check_assignment(cwd, session_id, time.monotonic() + READ_BUDGET_SECONDS)
+
+
+def patch_subject(cwd: Path, root: Path, command: str) -> str:
+    """Bind an approval to the native patch and the current endpoint contents."""
+    from .git_docs import action_subject
+    from .patches import _endpoints
+
+    targets, _ = _endpoints(command, cwd, root)
+    return action_subject(root, "edit", {
+        "cwd": cwd.relative_to(root).as_posix(), "patch": command,
+        "before": {path.relative_to(root).as_posix():
+                   sha256(path.read_bytes()).hexdigest() if target.exists else None
+                   for path, target in targets.items()},
+    })
+
+
+def check_edit(cwd: Path, root: Path, command: str) -> dict:
+    """Apply optional project authority in addition to the assignment route."""
+    from .git_docs import check_action
+
+    subject = patch_subject(cwd, root, command)
+    result = check_action(root, "edit", subject, patch=(cwd, command))
+    if result["status"] == "checked":
+        from .ai_docs import _binding_gap, _proposed_gap
+        from .git_docs import read_action_profile
+        from .patches import _endpoints
+
+        profile = read_action_profile(root)
+        if profile is None:
+            return {"status": "held", "problems": ["The project selection changed during the edit check."]}
+        targets, _ = _endpoints(command, cwd, root)
+        gap = _binding_gap(root, profile, targets) or _proposed_gap(root, profile, targets)
+        if gap:
+            return {"status": "held", "problems": [gap]}
+        if patch_subject(cwd, root, command) != subject:
+            return {"status": "held", "problems": ["Patch inputs changed during the authority check. Retry with current inputs."]}
+    return result
+
+
+def _check_hook() -> dict[str, Any]:
+    deadline = time.monotonic() + READ_BUDGET_SECONDS
+    try:
+        event = parse_json(sys.stdin.read())
+        cwd, command = _event_fields(event)
+        dedicated = COORDINATOR_ADMISSION in os.environ
+        try:
+            installation = _check_assignment(cwd, event.get("session_id"), deadline, command)
+            result = check_edit(cwd, installation.context.root, command)
+            if result["status"] == "held":
+                return _deny(" ".join(result["problems"]))
+            if dedicated:
+                try:
+                    current = resolve_installation(cwd, deadline)
+                    if current != installation:
+                        raise Refusal("The assignment changed during the project check.")
+                    check_coordinator_admission(current.context, current.context_path, event.get("session_id"))
+                except (Refusal, ValueError, TypeError, OSError):
+                    return _deny(_REFUSAL_REASONS["admission"])
+            _within_deadline(deadline)
+        except Refusal as error:
+            return _deny(str(error))
+        return {}
+    except (Refusal, ValueError, TypeError, OSError):
+        return _deny(_REFUSAL_REASONS["event"])
     except Exception:
         # An unexpected adapter failure is unavailable control, never approval.
         return _deny("Graphvon could not complete its checks; treat the control as unavailable.")

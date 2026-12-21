@@ -40,10 +40,12 @@ COMPONENTS = {
 PYTHON_NOTICE = "src/graphvon/LICENSE"
 MODULES = (
     "__init__", "adopt", "adoption_state", "ai_docs", "contracts",
+    "obtain",
     "draft_check", "draft_contracts", "draft_sources", "evidence_check",
-    "evidence_contracts", "evidence_sources", "git_docs", "hook", "installation",
+    "evidence_contracts", "evidence_sources", "git_docs", "hook", "inspection", "installation",
     "issue_check", "issue_contracts", "issue_publish", "issue_records", "method",
     "patches", "push_check", "push_installation", "sources",
+    "transition",
 )
 WHEEL_INPUTS = (
     "pyproject.toml", "README.md", "LICENSE", PYTHON_NOTICE,
@@ -124,6 +126,10 @@ def check_build_configuration(data):
     if config.get("build-system") != backend or "uv" in config["tool"]:
         raise ValueError("Review the changed build configuration in pyproject.toml before release")
     project = config["project"]
+    if (project.get("name") != "graphvon"
+            or not re.fullmatch(r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)",
+                                project.get("version", ""))):
+        raise ValueError("Expected graphvon and an exact three-part release version")
     if (project.get("dynamic") or "license-files" in project or project.get("readme") != "README.md"
             or project.get("license") != {"file": PYTHON_NOTICE}):
         raise ValueError("Review the project metadata inputs in pyproject.toml before release")

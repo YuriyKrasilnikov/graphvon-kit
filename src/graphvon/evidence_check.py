@@ -3,13 +3,23 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Iterator
 import json
+from os import environ
 from pathlib import Path
 import sys
+import unicodedata
 
 from .contracts import Refusal, parse_json
-from .evidence_contracts import assessment, fields, identity, root, string, strings
-from .evidence_sources import current, git_change, historical, receipt, select
+from .evidence_contracts import (assessment, completion_delivery, completion_subject, fields,
+                                 identity, root, string, strings)
+from .evidence_sources import (completion_sources, current, git_change, historical, receipt,
+                               reconciliation_inputs, select)
+
+
+_INVENTORY = "GRAPHVON_COMPLETION_INVENTORY"
+_INVENTORY_SHA256 = "GRAPHVON_COMPLETION_INVENTORY_SHA256"
+_INPUT = "GRAPHVON_COMPLETION_INPUT"
 
 
 def _selection(row, reader):
@@ -382,12 +392,484 @@ def _relations(value, hist, change, observations, observation_records, result):
         findings.append({"code": "invalid_decision"})
 
 
-def main(argv=None):
-    parser = argparse.ArgumentParser(description="Read-only committed-change evidence report.")
-    parser.add_argument("operation", choices=["check"]); parser.add_argument("--input", required=True)
-    args = parser.parse_args(argv)
+def _inventory(value: dict) -> dict:
+    """Use exact, nonempty identities. parse_json already rejects repeated keys."""
+    if not isinstance(value, dict):
+        raise Refusal("Expected an inventory.")
+    for key in value:
+        if string(key) != key.strip() or not key.isprintable():
+            raise Refusal("Invalid inventory key.")
+    return value
+
+
+def _record(value: dict, allowed: set[str]) -> dict:
+    # Missing observations are reportable even when a whole handoff was lost.
+    if not isinstance(value, dict) or value.keys() - allowed:
+        raise Refusal("Invalid completion record.")
+    return value
+
+
+def _require_visible(value: str) -> None:
+    # Marks and formatting need a base. Hangul fillers and braille blank
+    # are classified as letters or symbols despite their empty appearance.
+    if not any(unicodedata.category(ch)[0] in "LNPS" and ch not in "\u115f\u1160\u3164\uffa0\u2800"
+               for ch in string(value)):
+        raise Refusal("Expected visible completion text.")
+
+
+def _outcome(row: dict | None, basis: str, results: tuple[str, ...], *,
+             current: bool = True, branch: bool = False) -> str:
+    if row is None:
+        return "missing"
+    keys = {"basis", "result", "observation"}
+    _record(row, keys | {"hold"} if branch else keys)
+    if not keys <= row.keys():
+        return "missing"
     try:
-        value = root(parse_json(receipt(args.input)))
+        string(row["basis"])
+        string(row["result"])
+        _require_visible(row["observation"])
+    except Refusal:
+        return "invalid"
+    if row["result"] not in results:
+        return "invalid"
+    if not current or row["basis"] != basis:
+        return "stale"
+    return row["result"]
+
+
+def _disposition(report: dict, hold: dict | None, finished: bool) -> dict:
+    """An explained hold is actionable, but still prevents completion."""
+    if hold is None:
+        if finished:
+            return {**report, "status": "complete"}
+        return {**report, "status": "incomplete", "hold": "missing"}
+    try:
+        fields(hold, {"reason", "owner", "next", "retry"})
+        for value in hold.values():
+            _require_visible(value)
+    except Refusal:
+        return {**report, "status": "incomplete", "hold": "invalid"}
+    return {**report, "status": "held", "hold": hold}
+
+
+def _expected(value: dict) -> dict:
+    """Validate the same scope whether supplied alone or inside a completion record."""
+    keys = {"revision", "issues", "branches"}
+    fields(value, keys | {"delivery"} if isinstance(value, dict) and "delivery" in value else keys)
+    string(value["revision"])
+    issues = _inventory(value["issues"])
+    if not issues:
+        raise Refusal("Expected at least one Issue.")
+    for issue in issues.values():
+        fields(issue, {"criteria", "personal", "tracker", "target"})
+        criteria = _inventory(issue["criteria"])
+        if not criteria or issue["target"] not in ("open", "closed"):
+            raise Refusal("Expected criteria and an intended tracker state.")
+        for basis in criteria.values():
+            string(basis)
+        if issue["personal"] is not None:
+            string(issue["personal"])
+        string(issue["tracker"])
+    for basis in _inventory(value["branches"]).values():
+        string(basis)
+    if "delivery" in value:
+        completion_delivery(value["delivery"])
+        _inventory(value["delivery"]["sources"])
+        _inventory(value["delivery"]["residuals"])
+    return value
+
+
+def _submission_scope(value: dict) -> dict:
+    fields(value, {"version", "expected", "observed"})
+    if type(value["version"]) is not int or value["version"] not in (1, 2):
+        raise Refusal("Unsupported completion version.")
+    expected = _expected(value["expected"])
+    if (value["version"] == 2) != ("delivery" in expected):
+        raise Refusal("Version 2 completion requires the delivery inventory.")
+    return expected
+
+
+def _issue_completion(expected: dict, observed: dict | None, revision: str,
+                      coordinator: dict | None = None) -> dict:
+    criteria = expected["criteria"]
+    if observed is None:
+        observed = {}
+    _record(observed, {"revision", "checks", "technical", "personal", "tracker", "hold"})
+    actual = observed.get("revision")
+    current = actual == revision
+    checks = _inventory(observed.get("checks", {}))
+    results = {
+        key: _outcome(checks.get(key), basis, ("pass", "fail", "unsupported", "unknown"),
+                      current=current)
+        for key, basis in criteria.items()
+    }
+    for key in sorted(checks.keys() - criteria.keys()):
+        results[key] = "unexpected"
+
+    technical = observed.get("technical", "missing")
+    if technical not in ("pass", "partial", "fail", "unknown", "missing"):
+        technical = "invalid"
+    elif technical != "missing" and not current:
+        technical = "stale"
+    elif technical == "pass" and any(result != "pass" for result in results.values()):
+        technical = "unsupported"
+
+    choice = expected["personal"]
+    decision = observed.get("personal")
+    if choice is None:
+        personal = "not_requested" if decision is None else "unrequested"
+    else:
+        personal = _outcome(decision, choice, ("accepted", "pending", "declined"),
+                            current=current)
+
+    tracker = _outcome(observed.get("tracker"), expected["tracker"],
+                       ("open", "closed", "unknown"), current=current)
+    if tracker == "closed" and (expected["target"] != "closed" or technical != "pass"
+                                or personal not in ("accepted", "not_requested")
+                                or (coordinator is not None and any(
+                                    state != "accepted" for state in coordinator.values()))):
+        tracker = "premature_closure"
+    report = {
+        "revision": "current" if current else ("missing" if actual is None else "stale"),
+        "checks": results, "technical": technical, "personal": personal,
+        "target": expected["target"], "tracker": tracker,
+    }
+    if coordinator is not None:
+        report["coordinator"] = coordinator
+    return _disposition(report, observed.get("hold"), tracker == "closed")
+
+
+def _delivery_completion(expected: dict, observed: dict) -> dict:
+    delivery = expected["delivery"]
+    _record(observed, {"revision", "scope_revision", "outcome", "recipient", "residuals"})
+    current = (observed.get("scope_revision") == delivery["scope_revision"]
+               and observed.get("revision") == expected["revision"])
+    residuals = _inventory(observed.get("residuals", {}))
+    reports = {}
+    for key, basis in delivery["residuals"].items():
+        row = residuals.get(key)
+        result = _outcome(row, basis, ("resolved", "pending", "unknown"), current=current, branch=True)
+        reports[key] = _disposition({"result": result}, row.get("hold") if row else None,
+                                    result == "resolved")
+    for key in sorted(residuals.keys() - delivery["residuals"].keys()):
+        reports[key] = {"status": "unexpected"}
+    return {
+        "status": "incomplete", "scope_revision": "current" if current else "stale",
+        **{key: _outcome(observed.get(key), delivery[key], ("pass", "fail", "unknown"), current=current)
+           for key in ("outcome", "recipient")},
+        "residuals": reports, "sources": "unverified", "policy": "unverified",
+        "acceptance": "unverified", "project": "unverified",
+    }
+
+
+def _completion_status(report: dict) -> None:
+    finished = all(item["status"] == "complete"
+                   for group in (report["issues"], report["branches"]) for item in group.values())
+    if "delivery" in report:
+        finished = finished and report["delivery"]["status"] == "complete"
+    report["status"] = "complete" if finished else "incomplete"
+
+
+def completion(value: dict) -> dict:
+    """Reconcile supplied records without consulting Git, a tracker or other files."""
+    expected = _submission_scope(value)
+    revision = expected["revision"]
+    required = "delivery" in expected
+    observed = _record(value["observed"], {"issues", "branches", "delivery"} if required else {"issues", "branches"})
+    issues = expected["issues"]
+    actual = _inventory(observed.get("issues", {}))
+    issue_reports = {
+        key: _issue_completion(issue, actual.get(key), revision,
+                               {cid: "unverified" for cid in issue["criteria"]} if required else None)
+        for key, issue in issues.items()
+    }
+    for key in sorted(actual.keys() - issues.keys()):
+        issue_reports[key] = {"status": "unexpected"}
+
+    branches = expected["branches"]
+    resources = _inventory(observed.get("branches", {}))
+    branch_reports = {}
+    for key, basis in branches.items():
+        row = resources.get(key)
+        result = _outcome(row, basis, ("released", "retained", "unknown"), branch=True)
+        hold = row.get("hold") if row is not None else None
+        branch_reports[key] = _disposition({"result": result}, hold, result == "released")
+    for key in sorted(resources.keys() - branches.keys()):
+        branch_reports[key] = {"status": "unexpected"}
+
+    report = {
+        "issues": issue_reports, "branches": branch_reports,
+        "limits": ["Supplied records only. No live state, evidence or authority was verified.",
+                   "This report grants no acceptance or permission."],
+    }
+    if required:
+        report["delivery"] = _delivery_completion(expected, observed.get("delivery", {}))
+    _completion_status(report)
+    return report
+
+
+def _scope_differences(inventory: dict, submitted: dict, path: tuple[str, ...] = ()) -> Iterator[dict]:
+    """Compare validated scopes by exact keys, including each criterion's owning Issue."""
+    for key in sorted(inventory.keys() | submitted.keys()):
+        location = (*path, key)
+        if key not in submitted:
+            status = "missing"
+        elif key not in inventory:
+            status = "extra"
+        elif isinstance(inventory[key], dict):
+            yield from _scope_differences(inventory[key], submitted[key], location)
+            continue
+        elif inventory[key] != submitted[key]:
+            status = "changed"
+        else:
+            continue
+        yield {"path": list(location), "status": status}
+
+
+def _reconcile_delivery(project: dict, observed: dict, sources: dict, report: dict, cwd: str) -> None:
+    delivery = project["delivery"]
+    result = report["delivery"]
+    result["sources"] = {key[7:]: "current" if match else "stale"
+                         for key, match in sources["matches"].items() if key.startswith("source:")}
+    result["project"] = "current" if Path(cwd).resolve(strict=True) == Path(delivery["project_root"]).resolve(strict=True) else "different"
+    policy = sources["policy"]
+    policy_status = "stale"
+    if policy is not None:
+        policy_status = policy["status"]
+        if policy["scope_revision"] != delivery["scope_revision"]:
+            policy_status = "stale"
+        elif policy["coordinator"] in policy["authors"]:
+            policy_status = "not_independent"
+    result["policy"] = policy_status
+    authority_current = (policy_status == "active" and result["project"] == "current"
+                         and all(state == "current" for state in result["sources"].values()))
+    report["continuation"] = policy["continuation"] if authority_current else {
+        "status": "held", "reason": "Current project requirements and authority must be reconciled.",
+        "owner": "Project coordinator", "next": "Restore the current project inputs and authority.",
+        "retry": "The independently selected inputs are current and applicable.",
+    }
+
+    accepted = sources["acceptance"]
+    acceptance_status = "stale"
+    decisions = {}
+    if accepted is not None:
+        fields(accepted, {"version", "subject", "coordinator", "issues"})
+        if type(accepted["version"]) is not int or accepted["version"] != 1:
+            raise Refusal("Unsupported coordinator acceptance version.")
+        string(accepted["subject"]); string(accepted["coordinator"])
+        decisions = _inventory(accepted["issues"])
+        for rows in decisions.values():
+            _inventory(rows)
+        if not authority_current:
+            acceptance_status = "unavailable"
+        elif accepted["coordinator"] != policy["coordinator"]:
+            acceptance_status = "wrong_coordinator"
+        elif accepted["subject"] == completion_subject(project, observed):
+            acceptance_status = "current"
+    result["acceptance"] = acceptance_status
+    unexpected = sorted(decisions.keys() - project["issues"].keys())
+    result["unexpected_acceptance"] = unexpected
+    actual = observed.get("issues", {})
+    for key, issue in project["issues"].items():
+        rows = decisions.get(key, {})
+        coordinator = {
+            cid: _outcome(rows.get(cid), basis, ("accepted", "pending", "declined"),
+                          current=acceptance_status == "current")
+            for cid, basis in issue["criteria"].items()
+        }
+        for cid in sorted(rows.keys() - issue["criteria"].keys()):
+            coordinator[cid] = "unexpected"
+        report["issues"][key] = _issue_completion(issue, actual.get(key), project["revision"], coordinator)
+    if (authority_current and acceptance_status == "current" and not unexpected
+            and result["scope_revision"] == "current" and result["outcome"] == "pass"
+            and result["recipient"] == "pass"
+            and all(item["status"] == "complete" for item in result["residuals"].values())):
+        result["status"] = "complete"
+    _completion_status(report)
+    report["limits"] = [
+        "Selected local sources were reread and checked for changes; no lock or live tracker query was performed.",
+        "The project must establish source completeness, ownership and actual coordinator independence.",
+        "Acceptance records are compared, not authored or authenticated by this check. No action authority is granted.",
+    ]
+
+
+def reconcile(submission: str, inventory: str, inventory_sha256: str, *,
+              required: bool = False, cwd: str | None = None) -> dict:
+    """Compare both parts of a submission with the independently selected scope."""
+    with reconciliation_inputs(submission, inventory, inventory_sha256) as inputs:
+        try:
+            project = _expected(inputs.inventory)
+        except Refusal:
+            raise Refusal("Invalid inventory. Supply the completion expected object.") from None
+        if required and "delivery" not in project:
+            raise Refusal("Required completion needs a version 2 delivery inventory and independent current inputs.")
+        try:
+            submitted = _submission_scope(inputs.submission)
+            report = completion({**inputs.submission, "version": 2 if "delivery" in project else 1,
+                                 "expected": project})
+        except Refusal:
+            raise Refusal("Invalid submission. Supply a supported completion record.") from None
+        if "delivery" in project:
+            with completion_sources(project["delivery"], (submission, inventory)) as sources:
+                _reconcile_delivery(project, inputs.submission["observed"], sources, report,
+                                    str(Path.cwd()) if cwd is None else cwd)
+        report["submission_sha256"] = inputs.submission_sha256
+        report["inventory_sha256"] = inputs.inventory_sha256
+        report["scope_differences"] = list(_scope_differences(project, submitted))
+        if report["scope_differences"]:
+            report["status"] = "incomplete"
+        report["limits"].append("The digests identify the supplied bytes only. The project must verify "
+                                "inventory independence, completeness and currency.")
+        return report
+
+
+def completion_decision(submission: str, inventory: str, inventory_sha256: str, *,
+                        cwd: str | None = None) -> dict:
+    """Reread required completion immediately before an action; never grant authority.
+
+    Callers must withhold the action unless decision is allow. A prior report or
+    a parsed submission cannot replace this fresh operation. No files change.
+    """
+    try:
+        report = reconcile(submission, inventory, inventory_sha256, required=True, cwd=cwd)
+    except (Refusal, OSError, ValueError, TypeError, RuntimeError):
+        return {"decision": "hold", "status": "unavailable", "error": "invalid_input",
+                "reason": "Required completion inputs are missing, invalid or changed; reconcile setup before retrying."}
+    except Exception:
+        return {"decision": "hold", "status": "unavailable", "error": "internal_failure",
+                "reason": "The completion check did not finish; the action remains held."}
+    return {"decision": "allow" if report["status"] == "complete" else "hold",
+            "status": report["status"], "report": report}
+
+
+def _stop_hold(reason: str) -> dict:
+    return {"continue": False, "stopReason": "Graphvon completion held. " + reason,
+            "systemMessage": "Completion remains unaccepted. Stop cannot retract a message already delivered."}
+
+
+def stop(event: dict, settings=None) -> dict:
+    """Adapt the native Stop event, allowing at most one authorized continuation.
+
+    Stop runs after an assistant message. Blocking asks for another turn; it
+    neither prevents delivery of that message nor replaces a pre-action check.
+    """
+    settings = environ if settings is None else settings
+    try:
+        if not isinstance(event, dict) or event.get("hook_event_name") != "Stop":
+            raise Refusal("Expected a native Stop event.")
+        if type(event.get("stop_hook_active")) is not bool:
+            raise Refusal("The Stop event must identify continuation state.")
+        string(event.get("session_id"))
+        cwd = string(event.get("cwd"))
+        if not Path(cwd).is_absolute():
+            raise Refusal("The Stop event must identify its checkout.")
+        if not any(key in settings for key in (_INPUT, _INVENTORY, _INVENTORY_SHA256)):
+            return {}
+        selected = [settings.get(key) for key in (_INPUT, _INVENTORY, _INVENTORY_SHA256)]
+        if not all(isinstance(item, str) and item.strip() for item in selected):
+            return _stop_hold("Configure the input and both independent inventory settings before retrying.")
+        decision = completion_decision(*selected, cwd=cwd)
+        if decision["decision"] == "allow":
+            return {}
+        if decision.get("error"):
+            return _stop_hold(decision["reason"])
+        if event["stop_hook_active"]:
+            return _stop_hold("The authorized continuation did not complete reconciliation; coordinator action is required.")
+        if decision["report"]["continuation"]["status"] != "authorized":
+            return _stop_hold("No current authority permits continuation; resolve the recorded hold with its owner.")
+        return {"decision": "block", "reason": (
+            "Graphvon completion is incomplete. Continue the authorized work, reconcile every remaining "
+            "criterion, resource and whole-delivery obligation, and rerun require-completion before final delivery. "
+            "Report partial progress and holds accurately. This continuation does not retract the message already delivered."
+        )}
+    except Exception:
+        return _stop_hold("The Stop event or completion check is unavailable; resolve it before retrying.")
+
+
+class _Parser(argparse.ArgumentParser):
+    def error(self, message):
+        # Argument errors can include private paths and values.
+        raise Refusal("Supply an operation and its inputs. Reconcile needs --inventory and --inventory-sha256; Stop reads stdin.")
+
+
+def _single(values: list[str] | None, option: str) -> str:
+    if not values or len(values) != 1:
+        raise Refusal(f"Supply {option} exactly once for reconciliation.")
+    return values[0]
+
+
+def _inventory_selection(args: argparse.Namespace) -> tuple[str, str] | None:
+    explicit = None
+    if args.operation == "reconcile":
+        explicit = (_single(args.inventory, "--inventory"),
+                    _single(args.inventory_sha256, "--inventory-sha256"))
+    elif args.inventory or args.inventory_sha256:
+        raise Refusal("Inventory options require the reconcile operation.")
+    elif args.operation == "check":
+        return None
+
+    path = environ.get(_INVENTORY)
+    digest = environ.get(_INVENTORY_SHA256)
+    if path is None and digest is None:
+        return explicit
+    if not path or not path.strip() or not digest or not digest.strip():
+        raise Refusal(f"Set both {_INVENTORY} and {_INVENTORY_SHA256} to nonempty values.")
+    if explicit is not None and (explicit[0] != path or explicit[1].lower() != digest.lower()):
+        raise Refusal("The explicit inventory path and SHA-256 must match the project settings.")
+    return path, digest
+
+
+def _print_completion(result: dict) -> int:
+    print(json.dumps(result, indent=2))
+    return 0 if result["status"] == "complete" else 1
+
+
+def main(argv=None):
+    parser = _Parser(description="Read-only committed-change and completion reports.", allow_abbrev=False,
+                     epilog=f"Set {_INVENTORY} and {_INVENTORY_SHA256} together to reconcile "
+                            "completion against the project inventory.")
+    parser.add_argument("operation", choices=["check", "completion", "reconcile", "require-completion", "stop"])
+    parser.add_argument("--input", action="append", help="Absolute path to a JSON record")
+    parser.add_argument("--inventory", action="append",
+                        help="Absolute path to the project inventory, required for reconcile only")
+    parser.add_argument("--inventory-sha256", action="append",
+                        help="Separately approved SHA-256 of that file, required for reconcile only")
+    try:
+        args = parser.parse_args(argv)
+        if args.operation == "stop":
+            try:
+                if args.input or args.inventory or args.inventory_sha256:
+                    raise Refusal("Stop uses project settings.")
+                result = stop(parse_json(sys.stdin.read()))
+            except Exception:
+                result = _stop_hold("The Stop event or configuration is invalid; reconcile setup before retrying.")
+            print(json.dumps(result))
+            return 0
+        selection = _inventory_selection(args)
+        if args.operation == "require-completion":
+            if selection is None:
+                raise Refusal("Required completion needs both independent inventory settings.")
+            selected_input = _single(args.input, "--input") if args.input else string(environ.get(_INPUT))
+            result = completion_decision(selected_input, *selection)
+            print(json.dumps(result, indent=2))
+            return 3 if result.get("error") == "internal_failure" else (2 if result.get("error") else
+                    (0 if result["decision"] == "allow" else 1))
+        if not args.input:
+            raise Refusal("Supply --input.")
+        if selection is not None:
+            return _print_completion(reconcile(_single(args.input, "--input"), *selection))
+    except Refusal as error:
+        result = {"error": "invalid_input", "reason": str(error)}
+        if "args" in locals() and args.operation == "require-completion":
+            result.update(decision="hold", status="unavailable")
+        print(json.dumps(result))
+        return 2
+    try:
+        value = parse_json(receipt(args.input[-1]))
+        if args.operation == "completion":
+            return _print_completion(completion(value))
+        root(value)
     except (Refusal, OSError, ValueError, TypeError):
         print(json.dumps({"error": "invalid_input"})); return 2
     try:

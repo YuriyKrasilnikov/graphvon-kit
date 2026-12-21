@@ -10,6 +10,7 @@ interpreter to exercise the installed implementation.
 from contextlib import redirect_stderr, redirect_stdout
 from copy import deepcopy
 from dataclasses import asdict
+import hashlib
 import io
 import json
 import os
@@ -461,20 +462,30 @@ class BindingTests(LocalFixture):
 
 @unittest.skipUnless(os.name == "posix", "The supported patch profile is POSIX.")
 class HookTests(LocalFixture):
-    def invoke(self, command, *, basis=None, resolution_error=None, event_changes=None):
+    def setUp(self):
+        super().setUp()
+        self.decision = self.directory / "decision.json"
+        self.command = native_patch("*** Update File: sample.txt\n@@\n-before\n+after")
+        self.enterContext(patch.dict(os.environ, {"GRAPHVON_CONTEXT": str(self.locator)}, clear=True))
+        self.enterContext(patch("graphvon.installation._run", return_value=str(self.root) + "\n"))
+        self.enterContext(patch.object(hook, "check_checkout"))
+        # Project-method activation is exercised with real profiles separately.
+        self.project_action = self.enterContext(patch.object(
+            hook, "check_edit", return_value={"status": "inactive", "problems": []},
+        ))
+
+    def invoke(self, command, *, basis=None, resolution_error=None, event_changes=None, on_read=None):
         event = {
             "hook_event_name": "PreToolUse", "tool_name": "apply_patch",
             "cwd": str(self.root), "tool_input": {"command": command},
         }
         event.update(event_changes or {})
-        installed = Installation(self.locator, context_from_dict(self.record), None)
         stdout, stderr = io.StringIO(), io.StringIO()
-        with patch.object(hook, "resolve_installation", return_value=installed,
+        with patch.object(hook, "resolve_installation", wraps=resolve_installation,
                           side_effect=resolution_error) as resolve, \
-                patch.object(hook, "check_checkout"), \
                 patch("graphvon.patches._checkout", return_value=(self.root, self.root / ".git")), \
                 patch("graphvon.sources.observe_basis",
-                      return_value=basis or synthetic_basis()) as observe, \
+                      return_value=basis or synthetic_basis(), side_effect=on_read) as observe, \
                 patch("sys.stdin", io.StringIO(json.dumps(event))), \
                 redirect_stdout(stdout), redirect_stderr(stderr):
             code = hook.main([])
@@ -487,12 +498,158 @@ class HookTests(LocalFixture):
         self.assertEqual(decision["permissionDecision"], "deny")
         self.assertTrue(decision["permissionDecisionReason"])
         self.assertNotIn(str(self.directory), json.dumps(output))
+        self.assertNotIn("Task authority", json.dumps(output))
+        self.assertNotIn("worker-1", json.dumps(output))
+
+    def bind(self, data):
+        self.decision.write_bytes(data)
+        self.record["admission"].update(reference=str(self.decision), sha256=hashlib.sha256(data).hexdigest())
+        self.locator.write_text(json.dumps(self.record), encoding="utf-8")
+
+    def admit(self, **changes):
+        os.environ["GRAPHVON_COORDINATOR_ADMISSION"] = str(self.decision)
+        value = dict(self.record, decision="admit", worker="worker-1", basis="Task authority")
+        del value["admission"]
+        self.bind(json.dumps(value | changes).encode())
+
+    def worker_patch(self, **kwargs):
+        return self.invoke(self.command, event_changes={"session_id": "worker-1"}, **kwargs)[0]
+
+    def test_coordinator_handoff_and_patch_require_current_implementation(self):
+        self.admit()
+        with patch("graphvon.sources.observe_basis", return_value=synthetic_basis()):
+            self.assertEqual(hook.verify_assignment(self.root, "worker-1"),
+                             Installation(self.locator, context_from_dict(self.record), None))
+        self.assertEqual(self.worker_patch(), {})
+        changed = synthetic_basis()
+        changed["proposal"]["content_sha256"] = "e" * 64
+        self.assert_denied(self.worker_patch(basis=changed))
+        self.assert_denied(self.invoke(native_patch("*** Delete File: sample.txt"),
+                                       event_changes={"session_id": "worker-1"})[0])
+        self.record["implementation"]["review"]["reference"] = "other-review"
+        self.locator.write_text(json.dumps(self.record), encoding="utf-8")
+        self.assert_denied(self.worker_patch())
+
+    def test_preparation_requires_its_own_decision_without_implementation_evidence(self):
+        self.record = synthetic_context(self.root, "preparation")
+        self.admit(implementation=synthetic_context(self.root)["implementation"])
+        self.assert_denied(self.worker_patch())
+        self.admit()
+        self.assertEqual(self.worker_patch(on_read=AssertionError("Unexpected source read")), {})
+        self.assertEqual(self.sample.read_text(), "before\n")
+
+    def test_missing_session_is_refused_only_when_selected(self):
+        self.admit()
+        for event in ({}, {"session_id": ""}, {"session_id": 1}, {"session_id": "reviewer"}):
+            with self.subTest(event=event):
+                output, _, reads = self.invoke(self.command, event_changes=event)
+                self.assert_denied(output)
+                self.assertIn("coordinator", output["hookSpecificOutput"]["permissionDecisionReason"])
+                self.assertEqual(reads, 0)
+        del os.environ["GRAPHVON_COORDINATOR_ADMISSION"]
+        self.assertEqual(self.invoke(self.command)[0], {})
+        with self.assertRaises(Refusal):
+            hook.verify_assignment(self.root, "worker-1")
+
+    def test_matching_digest_cannot_validate_a_nondecision_or_different_assignment(self):
+        for change in (
+            {"decision": "write"}, {"decision": "revoked"}, {"decision": True}, {"approved": True},
+            {"basis": " "}, {"basis": 1}, {"worker": True}, {"owner": "other"},
+            {"generation": "old"}, {"root": str(self.directory)}, {"effect": "different"},
+            {"repository": self.record["repository"] | {"remote": "other"}},
+            {"grants": [{"operation": "update", "path": "sample.txt", "replace_existing": 0}]},
+        ):
+            with self.subTest(change=change):
+                self.admit(**change)
+                self.assert_denied(self.worker_patch())
+        self.admit()
+        self.decision.write_bytes(self.decision.read_bytes() + b"\n")
+        self.assert_denied(self.worker_patch())
+        self.bind(b'{"decision":"hold",' + self.decision.read_bytes()[1:])
+        self.assert_denied(self.worker_patch())
+
+    def test_complete_substitute_context_and_self_selected_decision_are_refused(self):
+        self.admit()
+        grants = (Grant("update", "sample.txt"), Grant("add", "extra.txt"))
+        self.record["grants"] = [asdict(grant) for grant in grants]
+        scope = scope_digest("implementation", self.record["effect"], grants)
+        self.record["admission"]["scope_sha256"] = scope
+        self.record["implementation"]["review"]["scope_sha256"] = scope
+        self.locator.write_text(json.dumps(self.record), encoding="utf-8")
+        self.assertEqual(load_context(self.locator).grants, grants)
+        self.assert_denied(self.worker_patch())
+        selected = self.decision
+        self.decision = self.directory / "substitute.json"
+        self.admit()
+        os.environ["GRAPHVON_COORDINATOR_ADMISSION"] = str(selected)
+        self.assert_denied(self.worker_patch())
+
+    def test_missing_invalid_and_special_decision_sources_do_not_fall_back(self):
+        self.admit()
+        for path in ("", "relative.json", str(self.locator)):
+            with patch.dict(os.environ, {"GRAPHVON_COORDINATOR_ADMISSION": path}):
+                self.assert_denied(self.worker_patch())
+        self.decision.unlink()
+        self.assert_denied(self.worker_patch())
+        with self.assertRaises(Refusal):
+            hook.verify_assignment(self.root, "worker-1")
+        os.mkfifo(self.decision)
+        self.assert_denied(self.worker_patch())
+        self.decision = self.root / "inside.json"
+        self.admit()
+        self.assert_denied(self.worker_patch())
+
+    def test_binding_is_rechecked_after_live_source_observation(self):
+        for change in ("withdraw", "review", "reassign"):
+            def during_read(*args):
+                if change == "withdraw":
+                    self.decision.unlink()
+                elif change == "review":
+                    self.record["implementation"]["review"]["reference"] = "other-review"
+                    self.locator.write_text(json.dumps(self.record), encoding="utf-8")
+                else:
+                    self.record["generation"] = "next"
+                    self.admit()
+                return synthetic_basis()
+
+            with self.subTest(change=change):
+                self.admit()
+                output, _, reads = self.invoke(self.command, event_changes={"session_id": "worker-1"},
+                                               on_read=during_read)
+                self.assertEqual(reads, 1)
+                self.assert_denied(output)
+        self.assertEqual(self.sample.read_text(), "before\n")
 
     def test_valid_patch_uses_current_basis_without_applying_the_edit(self):
         output, _, observations = self.invoke(native_patch(
             "*** Update File: sample.txt\n@@\n-before\n+after"))
         self.assertEqual(output, {})
         self.assertEqual(observations, 1)
+        self.assertEqual(self.sample.read_text(), "before\n")
+
+    def test_project_authority_is_additional_to_the_current_assignment(self):
+        self.project_action.return_value = {"status": "held", "problems": ["Current project authority is unavailable."]}
+        self.assert_denied(self.invoke(self.command)[0])
+        self.assertEqual(self.sample.read_text(), "before\n")
+        self.project_action.return_value = {"status": "checked", "problems": []}
+        self.assertEqual(self.invoke(self.command)[0], {})
+        changed = synthetic_basis()
+        changed["issue"]["content_sha256"] = "e" * 64
+        self.assert_denied(self.invoke(self.command, basis=changed)[0])
+
+    def test_admission_withdrawn_during_project_check_is_still_refused(self):
+        self.admit()
+
+        def withdraw(*args):
+            self.decision.unlink()
+            return {"status": "checked", "problems": []}
+
+        self.project_action.side_effect = withdraw
+        self.assert_denied(self.worker_patch())
+        self.project_action.side_effect = None
+        self.project_action.return_value = {"status": "checked", "problems": []}
+        self.admit()
+        self.assertEqual(self.worker_patch(), {})
         self.assertEqual(self.sample.read_text(), "before\n")
 
     def test_out_of_scope_patch_returns_explicit_denial_before_source_reads(self):

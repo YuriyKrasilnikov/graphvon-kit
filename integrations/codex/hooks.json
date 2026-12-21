@@ -11,6 +11,17 @@
           }
         ]
       }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "@GRAPHVON_PYTHON@ -I -B -m graphvon.evidence_check stop",
+            "timeout": 10
+          }
+        ]
+      }
     ]
   }
 }

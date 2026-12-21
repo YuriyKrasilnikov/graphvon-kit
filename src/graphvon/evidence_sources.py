@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 
 from .contracts import Refusal, parse_json
 from .draft_contracts import parse_draft, parse_draft_project, parse_issue, scan_markdown, subjects
 from .draft_sources import observe
-from .evidence_contracts import fields, identity, string
+from .evidence_contracts import completion_policy, fields, identity, string
 from .issue_check import SourceReader, read_text
 from .issue_contracts import text_digest
 
@@ -20,6 +24,95 @@ def receipt(path: str) -> str:
     if not Path(path).is_absolute():
         raise Refusal("An absolute receipt location is required.")
     return read_text(Path(path))
+
+
+def _file_version(role: str, location: str) -> tuple[int, ...]:
+    try:
+        path = Path(string(location))
+        if not path.is_absolute() or ".." in path.parts or str(path.resolve(strict=True)) != location:
+            raise Refusal("Unresolved path.")
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise Refusal("Linked or special file.")
+    except (Refusal, OSError, ValueError, RuntimeError):
+        raise Refusal(f"Use an existing absolute {role} file without links or path aliases.") from None
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def _read_input(role: str, location: str) -> str:
+    try:
+        return receipt(location)
+    except (Refusal, OSError, ValueError):
+        raise Refusal(f"Cannot read the {role} as UTF-8.") from None
+
+
+@dataclass(frozen=True)
+class ReconciliationInputs:
+    submission: dict
+    inventory: dict
+    submission_sha256: str
+    inventory_sha256: str
+
+
+@contextmanager
+def reconciliation_inputs(submission: str, inventory: str, inventory_sha256: str) -> Iterator[ReconciliationInputs]:
+    """Check both selected files across the assessment, without claiming a lock."""
+    if not isinstance(inventory_sha256, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", inventory_sha256):
+        raise Refusal("Supply the approved inventory SHA-256 as 64 hexadecimal digits.")
+    paths = {"submission": submission, "inventory": inventory}
+    versions = {role: _file_version(role, path) for role, path in paths.items()}
+    if versions["submission"][:2] == versions["inventory"][:2]:
+        raise Refusal("The submission and inventory must be separate files.")
+
+    texts = {role: _read_input(role, path) for role, path in paths.items()}
+    # receipt preserves newlines. Hash the exact UTF-8 inputs used for parsing.
+    inventory_digest = text_digest(texts["inventory"])
+    if inventory_digest != inventory_sha256.lower():
+        raise Refusal("The inventory does not match the approved SHA-256.")
+    records = {}
+    for role, text in texts.items():
+        try:
+            records[role] = parse_json(text)
+        except Refusal:
+            raise Refusal(f"Invalid JSON or duplicate keys in the {role}.") from None
+
+    yield ReconciliationInputs(
+        submission=records["submission"], inventory=records["inventory"],
+        submission_sha256=text_digest(texts["submission"]), inventory_sha256=inventory_digest,
+    )
+
+    for role, path in paths.items():
+        if _read_input(role, path) != texts[role]:
+            raise Refusal(f"The {role} changed during reconciliation.")
+    for role, path in paths.items():
+        if _file_version(role, path) != versions[role]:
+            raise Refusal(f"The {role} changed during reconciliation.")
+
+
+@contextmanager
+def completion_sources(delivery: dict, reserved: tuple[str, ...]) -> Iterator[dict]:
+    """Read project inputs independently, and recheck them before a decision.
+
+    No network, source execution, writes or persistent cache is involved. The
+    before/after observations detect changes; they do not lock other writers.
+    """
+    refs = {"policy": delivery["policy"], "acceptance": delivery["acceptance"],
+            **{"source:" + key: ref for key, ref in delivery["sources"].items()}}
+    versions = {key: _file_version("completion source", ref["path"]) for key, ref in refs.items()}
+    occupied = {_file_version("completion input", path)[:2] for path in reserved}
+    identities = [version[:2] for version in versions.values()]
+    if len(set(identities)) != len(identities) or occupied.intersection(identities):
+        raise Refusal("Completion sources, policy, acceptance and submission must be separate files.")
+    texts = {key: _read_input("completion source", ref["path"]) for key, ref in refs.items()}
+    matches = {key: text_digest(text) == refs[key]["sha256"] for key, text in texts.items()}
+    # Do not interpret replaced or stale authority as current instructions.
+    policy = completion_policy(parse_json(texts["policy"])) if matches["policy"] else None
+    acceptance = parse_json(texts["acceptance"]) if matches["acceptance"] else None
+    yield {"matches": matches, "policy": policy, "acceptance": acceptance}
+    for key, ref in refs.items():
+        if (_read_input("completion source", ref["path"]) != texts[key]
+                or _file_version("completion source", ref["path"]) != versions[key]):
+            raise Refusal("A completion source changed during reconciliation.")
 
 
 def historical(upstream: dict, reader=receipt) -> dict:

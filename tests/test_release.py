@@ -11,19 +11,24 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tarfile
 import tempfile
+import textwrap
 import tomllib
 import unittest
 from unittest.mock import patch
+from urllib.parse import unquote, urlsplit
 import warnings
 import zipfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
+SOURCE_ROOT = Path(os.environ.get("GRAPHVON_TEST_SOURCE_ROOT", str(ROOT))).resolve()
 spec = importlib.util.spec_from_file_location("release_build", ROOT / "release/build.py")
 release = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(release)
@@ -106,6 +111,21 @@ def edited_wheel(original, name, *, remove=False, duplicate=False, extra=False):
 
 
 class NoticeTests(unittest.TestCase):
+    def test_version_and_seven_companion_groups_keep_historical_inventory(self):
+        configuration = (ROOT / "pyproject.toml").read_bytes()
+        release.check_build_configuration(configuration)
+        current = tomllib.loads(configuration.decode())["project"]["version"]
+        self.assertEqual(set(release.COMPONENTS),
+                         {"guides", "method", "adopt", "documentation", "templates", "git", "codex"})
+        self.assertEqual(release.COMPONENTS["guides"], ("README.md", "release/README.md"))
+        for version in ("0.2.0", "0.3.0", "0.4.0"):
+            release.check_build_configuration(configuration.replace(
+                f'version = "{current}"'.encode(), f'version = "{version}"'.encode(), 1))
+        for version in ("", "0.4", "04.0.0", "0.4.0/local"):
+            with self.subTest(version=version), self.assertRaisesRegex(ValueError, "version"):
+                release.check_build_configuration(configuration.replace(
+                    f'version = "{current}"'.encode(), f'version = "{version}"'.encode(), 1))
+
     def test_separate_applicability_for_every_component(self):
         selected = release.select_notices(NOTICES)
         self.assertEqual(selected["python"], ["src/graphvon/LICENSE"])
@@ -126,6 +146,104 @@ class NoticeTests(unittest.TestCase):
                      "method=LICENSE", "guides=./LICENSE"):
             with self.subTest(invalid=item), self.assertRaises(ValueError):
                 release.select_notices([*NOTICES, item])
+
+
+class DocumentationTests(unittest.TestCase):
+    """Check real documents; GRAPHVON_TEST_SOURCE_ROOT selects an integrated tree."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix="graphvon-pages-")
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.pages = self.root / "pages"
+        source = Path(os.environ.get("GRAPHVON_TEST_SOURCE_ROOT", str(ROOT)))
+        configuration = (source / "pyproject.toml").read_bytes()
+        (self.root / "pyproject.toml").write_bytes(configuration)
+        self.version = tomllib.loads(configuration.decode())["project"]["version"]
+        for relative in ("guide/installation.md", "guide/maintenance.md", "releases/first-release.md",
+                         "releases/active-projects.md"):
+            target = self.pages / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes((source / "docs" / relative).read_bytes())
+        self.current = self.pages / "releases/active-projects.md"
+        index = (source / "docs/site/index.md").read_text()
+        (self.pages / "index.md").write_text(index.replace("](../", "]("))
+        self.readme = self.root / "README.md"
+        self.readme.write_bytes((source / "README.md").read_bytes())
+        self.archive_guide = self.root / "release/README.md"
+        self.archive_guide.parent.mkdir()
+        self.archive_guide.write_bytes((source / "release/README.md").read_bytes())
+        workflow = (ROOT / ".github/workflows/documentation.yml").read_text()
+        marker = '          python3 -I -B - "$RUNNER_TEMP/pages" <<\'PY\'\n'
+        self.script = textwrap.dedent(workflow.split(marker, 1)[1].split("          PY", 1)[0])
+
+    def check(self, error=None):
+        result = subprocess.run([sys.executable, "-I", "-B", "-", str(self.pages)],
+                                input=self.script, cwd=self.root, text=True,
+                                capture_output=True, timeout=20)
+        if error is None:
+            self.assertEqual(result.returncode, 0, result.stderr)
+        else:
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(error, result.stderr)
+
+    def test_candidate_and_historical_pages_need_no_unpublished_tag_link(self):
+        self.assertNotIn(f"/releases/tag/v{self.version}", self.current.read_text())
+        self.check()
+
+    def test_current_notes_and_landing_heading_must_match_metadata(self):
+        original = self.current.read_text()
+        self.current.write_text(original.replace(f"# Graphvon {self.version}", "# Graphvon 9.9.9", 1))
+        self.check("release notes for the package version")
+        self.current.write_text(original)
+        index = self.pages / "index.md"
+        index.write_text(index.read_text().replace(f"# Graphvon {self.version}", "# Graphvon 9.9.9", 1)
+                         + f"\nGraphvon {self.version}\n")
+        self.check("heading must identify")
+
+    def test_readme_candidate_assets_and_navigation_are_checked(self):
+        original = self.readme.read_text()
+        bootstrap = "release/README.md#bootstrap-an-exact-preview-with-standard-tools"
+        for target in ("docs/releases/active-projects.md", "release/README.md#missing"):
+            self.readme.write_text(original.replace(bootstrap, target))
+            self.check("bootstrap navigation")
+        self.readme.write_text(original)
+        archive = self.archive_guide.read_text()
+        for old, new in ((f"version={self.version}", "version=9.9.9"),
+                         ('--pattern "graphvon-$version.tar.sha256"', '--pattern "wrong.sha256"')):
+            with self.subTest(asset=old):
+                self.archive_guide.write_text(archive.replace(old, new))
+                self.check("exact preview version and archive asset patterns")
+        self.archive_guide.write_text(archive)
+        for target in ("9.9.9", "0.3.0"):
+            self.readme.write_text(original + "\nGraphvon 0.3.0 remains historical.\n"
+                                   + f"[Graphvon {self.version}](https://github.com/YuriyKrasilnikov/graphvon-kit/releases/tag/v{target})\n")
+            self.check("Release link and named version disagree")
+
+    def test_missing_page_cannot_be_hidden_by_valid_navigation_labels(self):
+        self.current.write_text(self.current.read_text() + "\n[More](missing.md)\n")
+        self.check("Broken local navigation")
+
+    def test_installation_title_punctuation_preserves_exact_current_version(self):
+        install = self.pages / "guide/installation.md"
+        original = install.read_text()
+        _, body = original.split("\n", 1)
+        for separator in (" ", ": "):
+            install.write_text(f"# Install Graphvon{separator}{self.version} preview candidate\n" + body)
+            self.check()
+        install.write_text("# Install Graphvon: 9.9.9 preview candidate\n" + body)
+        self.check("heading must identify")
+        for suffix in (".1", "rc1"):
+            install.write_text(f"# Install Graphvon: {self.version}{suffix} preview candidate\n" + body)
+            self.check("versioned Graphvon heading")
+
+    def test_historical_manual_identity_cannot_follow_the_candidate_version(self):
+        install = self.pages / "guide/installation.md"
+        original = install.read_text()
+        historical = re.search(r"## Original (\d+\.\d+\.\d+) manual installation", original)[1]
+        self.assertNotEqual(historical, self.version)
+        install.write_text(original.replace(f"version `{historical}`", f"version `{self.version}`"))
+        self.check("Check the manifest and installed version")
 
 
 class ReleaseTests(unittest.TestCase):
@@ -274,7 +392,10 @@ class ReleaseTests(unittest.TestCase):
             return output.getvalue(), errors.getvalue()
 
     def test_interruption_requires_a_fresh_directory_for_a_complete_pair(self):
-        with tempfile.TemporaryDirectory() as temporary:
+        # Keep the simulated source and output as siblings even when TMPDIR
+        # is inside the developer checkout. The real source guard stays active.
+        with (tempfile.TemporaryDirectory() as temporary,
+              patch.object(release, "ROOT", Path(temporary) / "source")):
             output = Path(temporary) / "interrupted"
             archive = output / f"graphvon-{self.source.project['version']}.tar"
             checksum = archive.with_suffix(".tar.sha256")
@@ -309,7 +430,8 @@ class ReleaseTests(unittest.TestCase):
             self.command("verify", fresh / archive.name, "--sha256", "0" * 64, error="SHA-256 mismatch")
 
     def test_checksum_conflict_and_incomplete_or_mismatched_receipts(self):
-        with tempfile.TemporaryDirectory() as temporary:
+        with (tempfile.TemporaryDirectory() as temporary,
+              patch.object(release, "ROOT", Path(temporary) / "source")):
             output = Path(temporary) / "delivery"
             archive = output / f"graphvon-{self.source.project['version']}.tar"
             checksum = archive.with_suffix(".tar.sha256")
@@ -334,6 +456,9 @@ class ReleaseTests(unittest.TestCase):
             self.command("build", "--out-dir", output, error="new output directory")
             self.assertFalse(archive.exists())
             self.assertEqual(checksum.read_bytes(), f"{'0' * 64}  {archive.name}\n".encode())
+
+    def test_build_refuses_output_inside_the_selected_checkout(self):
+        self.command("build", "--out-dir", release.ROOT / "candidate", error="outside the checkout")
 
     def test_complete_archive_and_wheel_match_selected_sources(self):
         release.verify(self.source, self.archive, digest(self.archive))
@@ -382,6 +507,49 @@ class ReleaseTests(unittest.TestCase):
             if not description.endswith("\n"):
                 description += "\n"
             self.assertEqual(metadata.get_payload(decode=True), description.encode())
+
+    def test_recipient_readme_links_exist_in_the_physical_two_guide_archive(self):
+        notices = release.select_notices(NOTICES)
+        inputs = set(release.WHEEL_INPUTS) | release.companion_paths(notices)
+        files = {name: (SOURCE_ROOT / name).read_bytes() for name in inputs}
+        identity = digest(json.dumps({name: digest(data) for name, data in sorted(files.items())}).encode())
+        source = release.Source(identity, files, notices)
+        wheel = release.build_wheel(source, offline=True)
+        packed = release.pack(release.inventory(source, wheel))
+        with tempfile.TemporaryDirectory(prefix="graphvon-offline-guides-") as temporary:
+            work = Path(temporary)
+            tar_path = work / f"graphvon-{source.project['version']}.tar"
+            tar_path.write_bytes(packed)
+            release.verify(source, tar_path.read_bytes(), digest(packed))
+            bundle = work / "bundle"
+            bundle.mkdir()
+            with tarfile.open(tar_path) as archive:
+                archive.extractall(bundle, filter="data")
+            manifest = json.loads((bundle / "manifest.json").read_bytes())
+            self.assertEqual(manifest["components"]["guides"], ["README.md", "release/README.md"])
+            self.assertEqual(manifest["notices"]["guides"], ["LICENSE"])
+            paths = {row["path"] for row in manifest["files"]}
+            self.assertEqual(paths, (DATA - {"docs/method/NOTICE"}) | {source.wheel})
+            readme = bundle / "README.md"
+            self.assertEqual(readme.read_bytes(), files["README.md"])
+            recipient, separator, _ = readme.read_text().partition("\n## Build the wheel from a source checkout\n")
+            self.assertTrue(separator, "Keep an explicit boundary before development-only instructions.")
+            prose = re.sub(r"^```[^\n]*\n.*?^```[ \t]*$", "", recipient,
+                           flags=re.MULTILINE | re.DOTALL)
+            reached = set()
+            for link in re.findall(r"(?<![!\\])\[[^\]\n]+\]\(([^)\n]+)\)", prose):
+                destination = urlsplit(link)
+                if destination.scheme or destination.netloc or not destination.path:
+                    continue
+                target = (bundle / unquote(destination.path)).resolve()
+                relative = os.path.relpath(target, bundle)
+                with self.subTest(link=link):
+                    self.assertTrue(target.is_relative_to(bundle), link)
+                    self.assertTrue(target.is_file(), f"Missing recipient destination: {link}")
+                    self.assertIn(relative, paths)
+                    reached.add(relative)
+            self.assertIn("release/README.md", reached)
+            self.assertIn("docs/method/README.md", reached)
 
     def test_release_requires_identical_mit_terms_after_scope(self):
         notice = self.source.files["LICENSE"]

@@ -7,6 +7,7 @@ It does not install a package, launch a client or establish release evidence.
 import base64
 import errno
 import hashlib
+from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -15,6 +16,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tarfile
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -132,7 +134,9 @@ def tree(root):
             for path in root.rglob("*")}
 
 
-class AdoptionTests(unittest.TestCase):
+class AdoptionFixture(unittest.TestCase):
+    real_git_provider = False
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -141,7 +145,9 @@ class AdoptionTests(unittest.TestCase):
         self.root.mkdir()
         self.environment = {k: v for k, v in os.environ.items()
                             if not k.startswith(("GIT_", "GRAPHVON_", "PYTHON"))}
+        # An empty fixture must not discover a repository containing TMPDIR.
         self.environment.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
+                                GIT_CEILING_DIRECTORIES=str(self.base),
                                 HOME=str(self.base), CODEX_HOME=str(self.base / "client"),
                                 PYTHONPATH=str(self.base / "other"))
         self.git("init", "-q")
@@ -178,6 +184,9 @@ class AdoptionTests(unittest.TestCase):
         write(self.package / "ai_docs.py", CLIENT_PROVIDER)
         for name in ("draft_contracts", "issue_contracts", "sources", "installation", "hook", "patches"):
             write(self.package / (name + ".py"), "# provider dependency\n")
+        if self.real_git_provider:
+            for name in adopt.CLIENT_MODULES:
+                shutil.copyfile(Path(adopt.__file__).with_name(name), self.package / name)
         write(site / "graphvon-0.2.0.dist-info/METADATA", "Name: graphvon\nVersion: 0.2.0\n")
         with ZipFile(self.bundle / self.wheel, "w") as archive:
             for path in site.rglob("*"):
@@ -200,7 +209,7 @@ class AdoptionTests(unittest.TestCase):
         write(self.bundle / "integrations/codex/hooks.json", json.dumps(self.definition))
         self.inventory()
 
-    def inventory(self, revision="a"):
+    def inventory(self, revision="a", version="0.2.0"):
         files = [{"path": str(p.relative_to(self.bundle)), "sha256": sha(p),
                   "mode": stat.S_IMODE(p.stat().st_mode)} for p in sorted(self.bundle.rglob("*"))
                  if p.is_file() and p.name != "manifest.json"]
@@ -215,14 +224,14 @@ class AdoptionTests(unittest.TestCase):
         }
         notices = {key: ["LICENSE"] for key in components}
         notices["python"] = ["src/graphvon/LICENSE"]
-        manifest = {"format": 1, "version": "0.2.0", "wheel": self.wheel,
+        manifest = {"format": 1, "version": version, "wheel": self.wheel,
                     "components": components, "notices": notices,
                     "revision": revision * 40, "files": files}
         write(self.bundle / "manifest.json", json.dumps(manifest))
 
-    def run_process(self, command, *, status=0, cwd=None, data=None):
+    def run_process(self, command, *, status=0, cwd=None, data=None, timeout=90):
         result = subprocess.run(command, env=self.environment, cwd=cwd or self.root,
-                                input=data, capture_output=True, text=True, timeout=90)
+                                input=data, capture_output=True, text=True, timeout=timeout)
         self.assertEqual(result.returncode, status, result.stderr + result.stdout)
         return result
 
@@ -248,12 +257,737 @@ class AdoptionTests(unittest.TestCase):
     def small_profile(self, *, codex=False):
         write(self.selection, json.dumps({"version": 1, "templates": {}, "skills": {}, "codex": codex}))
 
+    def supply_completion(self, *, fixture_handler=True):
+        self.definition = json.loads((Path(__file__).resolve().parents[1]
+                                      / "integrations/codex/hooks.json").read_text())
+        write(self.bundle / "integrations/codex/hooks.json", json.dumps(self.definition))
+        if fixture_handler:
+            for name in adopt.COMPLETION_MODULES - adopt.CLIENT_MODULES:
+                write(self.package / name, "# Optional fixture dependency.\n")
+            write(self.package / "evidence_check.py", '''
+import json, os, sys
+from . import evidence_contracts, evidence_sources, draft_sources, issue_check
+assert sys.flags.isolated and sys.flags.dont_write_bytecode
+print(json.dumps({"event": sys.argv[1], "configured": bool(os.environ.get("GRAPHVON_COMPLETION_INPUT"))}))
+''')
+        with ZipFile(self.bundle / self.wheel, "w") as archive:
+            for path in [*self.package.glob("*.py"),
+                         *self.package.parent.glob("graphvon-*.dist-info/METADATA")]:
+                archive.write(path, path.relative_to(self.package.parent))
+        self.inventory()
+
     def select_materials(self, **inputs):
         write(self.selection, json.dumps({
             "version": 1, "templates": {"task": ".graphvon/templates/task.md",
                                          "guide": ".graphvon/templates/guide.md"},
             "skills": {}, "handlers": {}, "codex": False, **inputs,
         }))
+
+
+class AdoptionTests(AdoptionFixture):
+    def test_provider_decode_reuse_keeps_fresh_wheel_and_installed_observations(self):
+        from collections import Counter
+
+        bundle = adopt.Bundle(self.bundle)
+        runtime = adopt.Runtime("0.2.0", self.package, self.python)
+        reads = []
+        read_member = ZipFile.read
+
+        def observe(archive, name, *args, **kwargs):
+            reads.append(name)
+            return read_member(archive, name, *args, **kwargs)
+
+        with patch.object(ZipFile, "read", observe):
+            expected = bundle.providers(runtime)
+        self.assertTrue(adopt.CLIENT_MODULES <= expected.keys())
+        counts = Counter(reads)
+        self.assertEqual(counts["graphvon-0.2.0.dist-info/METADATA"], 1)
+        self.assertTrue(all(counts["graphvon/" + name] == 1 for name in expected))
+        paths = []
+        read_bytes = Path.read_bytes
+
+        def installed(path):
+            paths.append(path)
+            return read_bytes(path)
+
+        with patch.object(bundle, "source", wraps=bundle.source) as wheel, patch.object(Path, "read_bytes", installed):
+            self.assertEqual(bundle.providers(runtime), expected)
+            wheel.assert_called_once_with(bundle.wheel)
+        self.assertTrue({self.package / name for name in expected} <= set(paths))
+        info = self.package.parent / "graphvon-0.2.0.dist-info/METADATA"
+        self.assertIn(info, paths)
+        module = self.package / "git_docs.py"
+        content = module.read_bytes()
+        write(module, content + b"\n# Changed installed provider\n")
+        self.assertNotIn(module.name, bundle.providers(runtime))
+        write(module, content, 0o640)
+        self.assertNotEqual(bundle.providers(runtime)[module.name], expected[module.name])
+        module.chmod(0o644)
+        saved = module.rename(self.base / "saved-provider")
+        module.symlink_to(saved)
+        self.assertNotIn(module.name, bundle.providers(runtime))
+        module.unlink()
+        saved.rename(module)
+        metadata = info.read_bytes()
+        write(info, b"Name: graphvon\nVersion: 9.0.0\n")
+        self.assertEqual(bundle.providers(runtime), {})
+        write(info, metadata)
+        wheel_path = self.bundle / self.wheel
+        original = adoption_state.read(wheel_path)
+        write(wheel_path, original.data + b"changed wheel", original.mode)
+        with self.assertRaisesRegex(adopt.Refusal, "supplier"):
+            bundle.providers(runtime)
+        write(wheel_path, original.data, original.mode)
+        wheel_path.chmod(0o600 if original.mode != 0o600 else 0o644)
+        with self.assertRaisesRegex(adopt.Refusal, "supplier"):
+            bundle.providers(runtime)
+        wheel_path.chmod(original.mode)
+        self.assertEqual(bundle.providers(runtime), expected)
+        self.small_profile(codex=False)
+        self.change()
+        before = tree(self.root)
+        module.unlink()
+        verified = self.cli("verify", status=1)
+        self.assertIn("profile", verified["gaps"])
+        self.assertEqual(tree(self.root), before)
+
+    def test_confirmed_project_material_roles_survive_omitted_explicit_maps(self):
+        templates = {key: ".graphvon/" + path for key, path in adopt.TEMPLATES.items()}
+        retained = {"template:task": self.root / templates["task"],
+                    "skill:graphvon-adopt": self.root / adopt.SKILLS["graphvon-adopt"]}
+        for path in retained.values():
+            write(path, "Project-owned practice retained across releases.\n", 0o640)
+        write(self.selection, json.dumps({"version": 1, "templates": templates, "skills": adopt.SKILLS}))
+        self.change()
+        write(self.selection, json.dumps({"version": 1}))
+        verified = self.cli("verify")
+        self.assertEqual(verified["status"], "prepared")
+        for key in retained:
+            self.assertEqual(verified["items"][key]["owner"], "project")
+            self.assertEqual(verified["items"][key]["action"], "unchanged")
+        self.assertIsNotNone(verified["client"])
+        original = tree(self.root)
+        self.assertEqual(set(self.change()["results"].values()), {"unchanged"})
+        self.assertEqual(tree(self.root), original)
+
+        self.enterContext(patch.dict(os.environ, self.environment, clear=True))
+        state = self.state / "state.json"
+        saved = state.read_bytes()
+        key = "template:task"
+        changes = {
+            "target": ".graphvon/templates/unrelated.md", "source": "templates/guide.md",
+            "version": "9.0.0", "revision": "d" * 40, "release": "d" * 64,
+            "supplied": {"sha256": "d" * 64, "mode": 0o644}, "choice": "d" * 64,
+            "dependencies": {"license": "d" * 64},
+        }
+        for field, value in [*changes.items(), ("unrecorded", None), ("unrelated role", None)]:
+            with self.subTest(field=field):
+                data = json.loads(saved)
+                if field in changes:
+                    data["items"][key][field] = value
+                else:
+                    entry = data["items"].pop(key)
+                    if field == "unrelated role":
+                        data["items"]["template:unrelated"] = entry
+                data.pop("sha256")
+                write(state, adopt.canonical_json({**data, "sha256": adopt.content_digest(data)}), 0o600)
+                before = tree(self.root)
+                plan = self.registration_plan()
+                self.assertTrue(plan.items[key].reason)
+                self.assertEqual(plan.change("apply", plan.plan_id, [key])["status"], "incomplete")
+                self.assertEqual(tree(self.root), before)
+        write(state, saved, 0o600)
+        task = retained[key]
+        content = task.read_bytes()
+        write(task, b"Unconfirmed changed content\n", 0o640)
+        plan = self.registration_plan()
+        self.assertTrue(plan.items[key].reason)
+        before = tree(self.root)
+        self.assertEqual(plan.change("apply", plan.plan_id, [key])["status"], "incomplete")
+        self.assertEqual(tree(self.root), before)
+        write(task, content, 0o640)
+        owned = self.root / templates["guide"]
+        replacement = write(self.base / "replacement", owned.read_bytes(), owned.stat().st_mode & 0o777)
+        replacement.replace(owned)
+        plan = self.registration_plan()
+        self.assertIn("confirm the current file instance", plan.items["template:guide"].reason)
+        before = tree(self.root)
+        self.assertEqual(plan.change("apply", plan.plan_id, ["template:guide"])["status"], "incomplete")
+        self.assertEqual(tree(self.root), before)
+
+    @unittest.skipUnless(os.environ.get("GRAPHVON_TEST_030_ARCHIVE"), "Supply the verified 0.3.0 tar")
+    def test_full_default_030_transfer_keeps_confirmed_project_roles_and_client(self):
+        from importlib import metadata
+
+        checkout = Path(__file__).resolve().parents[1]
+        # An optional integrated source input is read-only. Build disposable
+        # installations from it with this checkout's adoption implementation.
+        source = Path(os.environ.get("GRAPHVON_TEST_PARTNER_SOURCE", checkout))
+        for module in (source / "src/graphvon").glob("*.py"):
+            selected = checkout / "src/graphvon" / module.name if module.name in {"adopt.py", "inspection.py"} else module
+            write(self.package / module.name, selected.read_bytes())
+        manifest = json.loads((self.bundle / "manifest.json").read_bytes())
+        for entry in manifest["files"]:
+            name = entry["path"]
+            if name == self.wheel:
+                continue
+            selected = checkout if name == "integrations/codex/hooks.json" else source
+            write(self.bundle / name, (selected / name).read_bytes(), entry["mode"])
+        write(self.package / "LICENSE", self.python_notice.read_bytes())
+        info = self.package.parent / "graphvon-0.2.0.dist-info"
+        info.rename(self.package.parent / "graphvon-0.4.0.dist-info")
+        write(self.package.parent / "graphvon-0.4.0.dist-info/METADATA",
+              "Metadata-Version: 2.1\nName: graphvon\nVersion: 0.4.0\n")
+        (self.bundle / self.wheel).unlink()
+        self.wheel = "graphvon-0.4.0-py3-none-any.whl"
+        with ZipFile(self.bundle / self.wheel, "w") as wheel:
+            for member in [*self.package.glob("*.py"), self.package / "LICENSE",
+                           self.package.parent / "graphvon-0.4.0.dist-info/METADATA"]:
+                wheel.write(member, member.relative_to(self.package.parent))
+        self.inventory("b", "0.4.0")
+
+        data = Path(os.environ["GRAPHVON_TEST_030_ARCHIVE"]).read_bytes()
+        self.assertEqual(hashlib.sha256(data).hexdigest(),
+                         "7ef9caccc9c3114a0ead64c335ccd43cf8c1ef5d5baa5169008c2aa6d2752876")
+        original_bundle = self.base / "original-bundle"
+        with tarfile.open(fileobj=BytesIO(data), mode="r:") as archive:
+            manifest = json.loads(archive.extractfile("manifest.json").read())
+            for entry in [*manifest["files"], {"path": "manifest.json", "mode": 0o644}]:
+                name = adopt.relative(entry["path"])
+                write(original_bundle / name, archive.extractfile(name).read(), entry["mode"])
+        original_env = self.base / "original-environment"
+        venv.EnvBuilder(symlinks=True, with_pip=False).create(original_env)
+        original_python = original_env / "bin/python"
+        original_site = Path(self.run_process([original_python, "-I", "-B", "-c",
+            "import sysconfig; print(sysconfig.get_path('purelib'))"]).stdout.strip())
+        with ZipFile(original_bundle / manifest["wheel"]) as wheel:
+            for name in wheel.namelist():
+                if not name.endswith("/"):
+                    write(original_site / adopt.relative(name), wheel.read(name))
+        shutil.copytree(Path(yaml.__file__).parent, original_site / "yaml",
+                        ignore=shutil.ignore_patterns("__pycache__"))
+        yaml_info = next(p for p in metadata.files("PyYAML")
+                         if p.name == "METADATA" and p.parent.name.endswith(".dist-info")).locate().parent
+        for site in (original_site, self.package.parent):
+            shutil.copytree(yaml_info, site / yaml_info.name)
+        shared_env = self.base / "shared-executor"
+        shutil.copytree(Path(self.python).parent.parent, shared_env, symlinks=True)
+        shared_python = shared_env / "bin/python"
+        write(self.selection, json.dumps({"version": 1, "codex": True}))
+
+        def adopt_cli(operation, *args, original=False, returned=False, status=0):
+            python = original_python if original else self.python
+            bundle = original_bundle if original or returned else self.bundle
+            flags = [] if original else ["--shared-python", shared_python]
+            if returned:
+                flags += ["--material-python", original_python, "--client-bundle", self.bundle]
+            result = self.run_process([python, "-I", "-B", "-m", "graphvon.adopt", operation,
+                "--bundle", bundle, "--profile", self.selection, "--codex-settings", self.settings,
+                *flags, *args], status=status)
+            return json.loads(result.stderr if status == 2 else result.stdout)
+
+        def transfer(operation="preview", *args, reverse=False):
+            flags = ["--reverse"] if reverse else []
+            result = self.run_process([self.python, "-I", "-B", "-m", "graphvon.transition", operation,
+                "--from-python", original_python, "--from-bundle", original_bundle,
+                "--bundle", self.bundle, "--profile", self.selection, "--codex-settings", self.settings,
+                "--shared-python", shared_python, *flags, *args], timeout=300)
+            return json.loads(result.stdout)
+
+        action = {"scope": "project", "operation": "project-action",
+                  "authority": str(self.base / "authority.json"), "authority_sha256": "a" * 64}
+        write(self.selection, json.dumps({"version": 1, "handlers": {}, "codex": False,
+                                          "pre_action": {"send": action}}))
+        before = tree(self.root)
+        refused = adopt_cli("apply", "--plan", "f" * 64, status=2)
+        self.assertIn("effective profile", refused["reason"])
+        self.assertEqual(tree(self.root), before)
+        write(self.selection, json.dumps({"version": 1, "handlers": {}, "codex": False}))
+        self.assertNotIn("profile", adopt_cli("plan")["items"])
+        write(self.selection, json.dumps({"version": 1, "codex": False, "pre_action": {"edit": action}}))
+        editing = adopt_cli("plan")
+        self.assertEqual(editing["items"]["profile"]["reason"], "")
+        self.assertNotIn("codex", editing["items"])
+        self.assertEqual(tree(self.root), before)
+        write(self.selection, json.dumps({"version": 1, "codex": True}))
+        first = adopt_cli("plan", original=True)
+        adopt_cli("apply", "--plan", first["plan_id"], "--coordinated", original=True)
+        self.assertEqual(adopt_cli("verify", original=True)["status"], "prepared")
+        materials = {key: self.root / row["target"] for key, row in first["items"].items()
+                     if key.startswith(("template:", "skill:"))}
+        self.git("add", "--", ".graphvon/templates", ".agents/skills")
+        neighbor = self.base / "neighbor"
+        self.git("worktree", "add", "--orphan", str(neighbor))
+        independent = write(neighbor / "local.md", "Independent work\n")
+        preserved = {path: adoption_state.read(path) for path in [*materials.values(), independent, self.selection]}
+        index = (self.root / ".git/index").read_bytes()
+        for reverse in (False, True):
+            preview = transfer(reverse=reverse)
+            self.assertEqual(preview["status"], "ready")
+            applied = transfer(preview["operation"], "--plan", preview["plan_id"], "--coordinated", reverse=reverse)
+            self.assertEqual(applied["status"], "done", applied)
+            current = adopt_cli("verify", returned=reverse)
+            self.assertEqual(current["status"], "prepared")
+            self.assertTrue(current["same_release"])
+            self.assertEqual(current["gaps"], {})
+            for key, path in materials.items():
+                self.assertEqual((current["items"][key]["owner"], current["items"][key]["action"]),
+                                 ("project", "unchanged"))
+                self.assertTrue(adoption_state.same_file(adoption_state.read(path), preserved[path]))
+            self.assertEqual((self.root / ".git/index").read_bytes(), index)
+            self.assertEqual({path: adoption_state.read(path) for path in preserved}, preserved)
+            registered = json.loads(self.client.read_bytes())["hooks"]
+            self.assertEqual(set(registered), {"PreToolUse", "Stop"})
+            command = shlex.split(registered["PreToolUse"][0]["hooks"][0]["command"])
+            self.assertEqual(command[0], self.python)
+            proposal = {"hook_event_name": "PreToolUse", "tool_name": "apply_patch", "cwd": str(self.root),
+                        "tool_input": {"command": "*** Begin Patch\n*** Delete File: .graphvon/method.toml\n*** End Patch\n"}}
+            before = self.method.read_bytes()
+            response = json.loads(self.run_process(command, data=json.dumps(proposal)).stdout)
+            self.assertEqual(response["hookSpecificOutput"]["permissionDecision"], "deny")
+            self.assertEqual(self.method.read_bytes(), before)
+            repeated = transfer(reverse=reverse)
+            state = adoption_state.read(self.state / "state.json")
+            self.assertEqual(transfer(repeated["operation"], "--plan", repeated["plan_id"],
+                                     "--coordinated", reverse=reverse)["status"], "unchanged")
+            self.assertTrue(adoption_state.same_file(adoption_state.read(self.state / "state.json"), state))
+            again = adopt_cli("plan", returned=reverse)
+            result = adopt_cli("apply", "--plan", again["plan_id"], "--coordinated", "--shared-owner", returned=reverse)
+            self.assertEqual(set(result["results"].values()), {"unchanged"})
+            self.assertTrue(adoption_state.same_file(adoption_state.read(self.state / "state.json"), state))
+        replacement = write(self.base / "unconfirmed-client", self.client.read_bytes(), 0o600)
+        replacement.replace(self.client)
+        held = adopt_cli("verify", returned=True, status=1)
+        self.assertIn("confirm the current file instance", held["gaps"]["codex"])
+        self.assertEqual((self.root / ".git/index").read_bytes(), index)
+
+    def retained_client(self):
+        original = self.bundle, self.package, self.python, self.wheel, self.definition
+        environment = self.base / "retained-client"
+        shutil.copytree(Path(self.python).parent.parent, environment, symlinks=True)
+        try:
+            self.package = environment / self.package.relative_to(Path(self.python).parent.parent)
+            self.python = str(environment / "bin/python")
+            self.bundle = self.base / "client-bundle"
+            shutil.copytree(original[0], self.bundle)
+            for name in adopt.CLIENT_MODULES:
+                shutil.copyfile(Path(adopt.__file__).with_name(name), self.package / name)
+            metadata = self.package.parent / "graphvon-0.2.0.dist-info"
+            metadata.rename(self.package.parent / "graphvon-0.4.0.dist-info")
+            write(self.package.parent / "graphvon-0.4.0.dist-info/METADATA",
+                  "Name: graphvon\nVersion: 0.4.0\n")
+            (self.bundle / self.wheel).unlink()
+            self.wheel = "graphvon-0.4.0-py3-none-any.whl"
+            self.supply_completion()
+            self.inventory("b", "0.4.0")
+            return self.bundle, adopt.Runtime("0.4.0", self.package, self.python)
+        finally:
+            self.bundle, self.package, self.python, self.wheel, self.definition = original
+
+    def exercise_mixed_client(self, bundle, runtime):
+        self.small_profile(codex=True)
+        independent = {"hooks": [{"type": "command", "command": "project-completion"}]}
+        original = adoption_state.read(write(self.client, json.dumps({
+            "hooks": {"Stop": [independent]}, "project_setting": True,
+        }), 0o640))
+        material = adopt.Runtime(adopt.Bundle(self.bundle).version, self.package, self.python)
+
+        def cli(operation, *arguments, status=0):
+            command = [runtime.python, "-I", "-B", "-m", "graphvon.adopt", operation,
+                       "--bundle", str(self.bundle), "--material-python", self.python,
+                       "--client-bundle", str(bundle), "--profile", str(self.selection),
+                       "--codex-settings", str(self.settings), *arguments]
+            result = self.run_process(command, status=status)
+            return json.loads(result.stderr if status == 2 else result.stdout)
+
+        preview = cli("plan")
+        self.assertTrue(preview["same_release"])
+        self.assertEqual(preview["client_release"]["version"], runtime.version)
+        result = cli("apply", "--plan", preview["plan_id"], "--coordinated")
+        self.assertEqual(result["status"], "done", result)
+        installed = json.loads(self.client.read_bytes())
+        self.assertEqual(installed["hooks"]["Stop"][0], independent)
+        for event in ("PreToolUse", "Stop"):
+            command = shlex.split(installed["hooks"][event][-1]["hooks"][0]["command"])
+            self.assertEqual(command[0], runtime.python)
+            if event == "PreToolUse":
+                proposal = {"hook_event_name": "PreToolUse", "tool_name": "apply_patch", "cwd": str(self.root),
+                            "tool_input": {"command": "*** Begin Patch\n*** Delete File: .graphvon/method.toml\n*** End Patch\n"}}
+                before = self.method.read_bytes()
+                response = json.loads(self.run_process(command, data=json.dumps(proposal)).stdout)
+                self.assertEqual(response["hookSpecificOutput"]["permissionDecision"], "deny")
+                self.assertEqual(self.method.read_bytes(), before)
+            else:
+                self.assertFalse(json.loads(self.run_process(command).stdout)["configured"])
+        with patch.dict(os.environ, self.environment, clear=True):
+            from graphvon.inspection import inspect_checkout
+
+            current = adopt.Plan(self.root, self.bundle, material, self.selection, codex_settings=self.settings,
+                                 client_bundle=bundle, client_runtime=runtime)
+            self.assertEqual(current.journal.entries["codex"].version, runtime.version)
+            self.assertEqual(current.journal.entries["profile"].version, material.version)
+            self.assertTrue(current.same_release)
+            self.assertEqual(current.verify()["status"], "prepared")
+            observed = inspect_checkout(self.root, runtime, codex_settings=self.settings)
+            self.assertEqual(observed["status"], "stable")
+            self.assertTrue(all(event["provider"]["version"] == material.version
+                                for event in observed["git"].values()))
+            registered = observed["codex"]["registrations"]
+            owned = [row for row in registered if row["ownership"] == "graphvon"]
+            self.assertEqual({row["event"] for row in owned}, {"PreToolUse", "Stop"})
+            self.assertTrue(all(row["provider"]["version"] == runtime.version for row in owned))
+            self.assertEqual(sum(row["ownership"] == "project" for row in registered), 1)
+            legacy = adopt.Plan(self.root, self.bundle, material, self.selection, codex_settings=self.settings)
+            self.assertFalse(legacy.same_release)
+            before = tree(self.root)
+            result = legacy.change("remove", legacy.removal_id, coordinated=True)
+            self.assertIn("release", result["blocked"])
+            self.assertEqual(tree(self.root), before)
+        self.assertEqual(cli("verify")["status"], "prepared")
+        preview = cli("plan")
+        before = tree(self.root)
+        repeated = cli("apply", "--plan", preview["plan_id"], "--coordinated")
+        self.assertEqual(set(repeated["results"].values()), {"unchanged"})
+        self.assertEqual(tree(self.root), before)
+        with patch.dict(os.environ, self.environment, clear=True):
+            current = adopt.Plan(self.root, self.bundle, material, self.selection, codex_settings=self.settings,
+                                 client_bundle=bundle, client_runtime=runtime)
+            dependency = runtime.package / "issue_check.py"
+            content = dependency.read_bytes()
+            dependency.unlink()
+            result = current.change("remove", current.removal_id, coordinated=True)
+            self.assertIn("codex", result["blocked"])
+            self.assertEqual(tree(self.root), before)
+            write(dependency, content)
+        result = cli("remove", "--plan", cli("plan")["removal_id"], "--coordinated")
+        self.assertEqual(result["status"], "done", result)
+        self.assertEqual(adoption_state.read(self.client), original)
+        self.assertFalse(self.profile.exists())
+        self.assertFalse((self.state / "state.json").exists())
+
+    def test_mixed_client_release_verifies_repeats_and_restores_independent_settings(self):
+        self.exercise_mixed_client(*self.retained_client())
+
+    def test_revalidation_observes_all_inputs_without_rebuilding_or_changing_the_plan(self):
+        self.small_profile(codex=True)
+        self.enterContext(patch.dict(os.environ, self.environment, clear=True))
+        plan = self.registration_plan()
+        original = plan.preview()
+        before = tree(self.root)
+        with patch.object(adopt.Plan, "__init__", side_effect=AssertionError("Projection rebuilt")):
+            self.assertEqual(plan.revalidate(), plan.plan_id)
+        self.assertEqual(plan.preview(), original)
+        self.assertEqual(tree(self.root), before)
+        changes = {
+            self.settings: json.dumps({**self.reviews, "settings": {}}).encode(),
+            self.selection: json.dumps({"version": 1, "templates": {}, "skills": {}, "codex": False}).encode(),
+            self.bundle / "docs/method/base.toml": METHOD + b"\n# Changed supplier\n",
+            self.package / "ai_docs.py": b"# Changed installed provider\n",
+        }
+        for path, changed in changes.items():
+            with self.subTest(path=path.name):
+                content = path.read_bytes()
+                write(path, changed)
+                with self.assertRaises(adopt.Refusal):
+                    plan.revalidate()
+                self.assertEqual(tree(self.root), before)
+                write(path, content)
+        self.git("config", "core.hooksPath", "owner-hooks")
+        with self.assertRaises(adopt.Refusal):
+            plan.revalidate()
+        self.git("config", "--unset", "core.hooksPath")
+        self.assertEqual(plan.revalidate(), self.registration_plan().plan_id)
+        result = plan.change("apply", plan.plan_id, coordinated=True)
+        self.assertEqual(result["status"], "done", result)
+        with self.assertRaises(adopt.Refusal):
+            plan.revalidate()
+        fresh = self.registration_plan()
+        self.assertEqual(fresh.revalidate(), fresh.plan_id)
+        self.assertEqual(fresh.verify()["status"], "prepared")
+
+    @unittest.skipUnless(os.environ.get("GRAPHVON_TEST_030_ARCHIVE"), "Supply the verified 0.3.0 tar")
+    def test_original_030_material_with_retained_client_can_verify_and_withdraw(self):
+        client = self.retained_client()
+        data = Path(os.environ["GRAPHVON_TEST_030_ARCHIVE"]).read_bytes()
+        self.assertEqual(hashlib.sha256(data).hexdigest(),
+                         "7ef9caccc9c3114a0ead64c335ccd43cf8c1ef5d5baa5169008c2aa6d2752876")
+        self.bundle = self.base / "original-material"
+        with tarfile.open(fileobj=BytesIO(data), mode="r:") as archive:
+            manifest = json.loads(archive.extractfile("manifest.json").read())
+            for entry in [*manifest["files"], {"path": "manifest.json", "mode": 0o644}]:
+                name = adopt.relative(entry["path"])
+                write(self.bundle / name, archive.extractfile(name).read(), entry["mode"])
+        with ZipFile(self.bundle / manifest["wheel"]) as wheel:
+            for name in wheel.namelist():
+                if ((name.startswith("graphvon/") and name.endswith(".py"))
+                        or name.endswith(".dist-info/METADATA")):
+                    write(self.package.parent / adopt.relative(name), wheel.read(name))
+        shutil.rmtree(self.package.parent / "graphvon-0.2.0.dist-info")
+        self.exercise_mixed_client(*client)
+
+    @unittest.skipUnless(os.environ.get("GRAPHVON_TEST_030_ARCHIVE"), "Supply the verified 0.3.0 tar")
+    def test_original_release_definition_and_wheel_keep_the_legacy_dependency_boundary(self):
+        data = Path(os.environ["GRAPHVON_TEST_030_ARCHIVE"]).read_bytes()
+        self.assertEqual(hashlib.sha256(data).hexdigest(),
+                         "7ef9caccc9c3114a0ead64c335ccd43cf8c1ef5d5baa5169008c2aa6d2752876")
+        with tarfile.open(fileobj=BytesIO(data), mode="r:") as archive:
+            definition = adoption_state.File(archive.extractfile("integrations/codex/hooks.json").read(), 0o644)
+            manifest = json.loads(archive.extractfile("manifest.json").read())
+            with ZipFile(BytesIO(archive.extractfile(manifest["wheel"]).read())) as wheel:
+                modules = {name.removeprefix("graphvon/") for name in wheel.namelist()
+                           if name.startswith("graphvon/")}
+        rendered = adopt._json(adopt._client(definition, None, self.python))
+        self.assertEqual(set(rendered["hooks"]), {"PreToolUse"})
+        self.assertEqual(adopt._required("codex", definition), adopt.CLIENT_MODULES)
+        self.assertTrue(adopt._required("codex", definition) <= modules)
+        self.assertNotIn("evidence_check.py", adopt.GIT_MODULES)
+
+    def test_optional_completion_preserves_independent_events_and_restores_settings(self):
+        self.supply_completion()
+        self.small_profile(codex=True)
+        independent = {"hooks": [{"type": "command", "command": "project-completion"}]}
+        original = adoption_state.read(write(self.client, json.dumps({
+            "hooks": {"Stop": [independent], "SessionStart": []}, "project_setting": True,
+        }), 0o640))
+        self.change()
+        installed = json.loads(self.client.read_bytes())
+        self.assertEqual(installed["hooks"]["Stop"][0], independent)
+        self.assertTrue(installed["project_setting"])
+        command = shlex.split(installed["hooks"]["Stop"][1]["hooks"][0]["command"])
+        self.assertEqual(command, [self.python, "-I", "-B", "-m", "graphvon.evidence_check", "stop"])
+        self.assertEqual(json.loads(self.run_process(command).stdout), {"event": "stop", "configured": False})
+        self.environment["GRAPHVON_COMPLETION_INPUT"] = str(self.base / "completion.json")
+        self.assertTrue(json.loads(self.run_process(command).stdout)["configured"])
+        before = tree(self.root)
+        self.assertEqual(set(self.change()["results"].values()), {"unchanged"})
+        self.assertEqual(tree(self.root), before)
+        self.change("remove")
+        self.assertEqual(adoption_state.read(self.client), original)
+
+    def test_completion_reuses_user_patch_and_installs_only_the_missing_event(self):
+        self.supply_completion()
+        profile = self.prepare_registration()
+        supplied = adoption_state.read(self.bundle / "integrations/codex/hooks.json")
+        rendered = adopt._json(adopt._client(supplied, None, self.python))
+        group = rendered["hooks"]["PreToolUse"][0]
+        original = adoption_state.read(write(self.user_hooks, json.dumps({"hooks": {"PreToolUse": [group]}})))
+        self.reviews["reviewed"] = [{"source": "user", "profile": profile,
+                                     "definition": group, "role": "equivalent"}]
+        write(self.settings, json.dumps(self.reviews))
+        self.change("apply", "codex")
+        self.assertEqual(set(json.loads(self.client.read_bytes())["hooks"]), {"Stop"})
+        events = self.cli("verify")["client"]["events"]
+        self.assertEqual(events["PreToolUse"]["source"], "user")
+        self.assertEqual(events["Stop"]["source"], "project")
+        self.assertEqual(self.change("apply", "codex")["results"]["codex"], "unchanged")
+        self.change("remove")
+        self.assertFalse(self.client.exists())
+        self.assertEqual(adoption_state.read(self.user_hooks), original)
+
+    def test_completion_reuses_existing_stop_and_refuses_duplicates_before_effect(self):
+        self.supply_completion()
+        self.prepare_registration()
+        supplied = adoption_state.read(self.bundle / "integrations/codex/hooks.json")
+        stop = adopt._json(adopt._client(supplied, None, self.python))["hooks"]["Stop"]
+        original = adoption_state.read(write(self.user_hooks, json.dumps({"hooks": {"Stop": stop}})))
+        write(self.client, original.data)
+        plan = self.registration_plan()
+        before = tree(self.root)
+        result = plan.change("apply", plan.plan_id, ["codex"], coordinated=True)
+        self.assertIn("duplicate", result["blocked"]["codex"])
+        self.assertEqual(tree(self.root), before)
+        self.client.unlink()
+        self.change("apply", "codex")
+        self.assertEqual(set(json.loads(self.client.read_bytes())["hooks"]), {"PreToolUse"})
+        self.assertEqual(self.cli("verify")["client"]["events"]["Stop"]["source"], "user")
+        self.change("remove")
+        self.assertEqual(adoption_state.read(self.user_hooks), original)
+
+    def test_completion_retains_a_reviewed_external_stop_binding(self):
+        self.supply_completion()
+        profile = self.prepare_registration()
+        stop = {"hooks": [{"type": "command", "command": "project-completion"}]}
+        original = adoption_state.read(write(self.user_hooks, json.dumps({"hooks": {"Stop": [stop]}})))
+        self.reviews["reviewed"] = [{"source": "user", "profile": profile,
+                                     "definition": stop, "role": "equivalent"}]
+        write(self.settings, json.dumps(self.reviews))
+        self.change("apply", "codex")
+        self.assertNotIn("Stop", json.loads(self.client.read_bytes())["hooks"])
+        self.assertEqual(self.cli("verify")["client"]["events"]["Stop"]["action"], "reuse")
+        self.change("remove")
+        self.assertEqual(adoption_state.read(self.user_hooks), original)
+
+    def test_completion_dependency_loss_after_intent_blocks_registration_before_effect(self):
+        self.supply_completion()
+        self.prepare_registration()
+        preview = self.cli("plan")
+        script = '''
+from pathlib import Path
+import sys
+from graphvon import adopt, adoption_state
+save = adoption_state.Journal.save
+def intervene(journal):
+    save(journal)
+    if "codex" in journal.entries:
+        Path(adopt.__file__).with_name("issue_check.py").unlink(missing_ok=True)
+adoption_state.Journal.save = intervene
+sys.exit(adopt.main())
+'''
+        result = self.run_process([self.python, "-I", "-B", "-c", script, "apply",
+                                   "--bundle", str(self.bundle), "--profile", str(self.selection),
+                                   "--codex-settings", str(self.settings), "--plan", preview["plan_id"],
+                                   "--only", "codex"], status=1)
+        self.assertIn("codex", json.loads(result.stdout)["blocked"])
+        self.assertFalse(self.client.exists())
+
+    def test_completion_dependencies_are_optional_for_legacy_but_required_before_registration(self):
+        self.small_profile(codex=True)
+        supplied = adoption_state.read(self.bundle / "integrations/codex/hooks.json")
+        self.assertEqual(adopt._required("codex", supplied), adopt.CLIENT_MODULES)
+        self.assertFalse((self.package / "evidence_sources.py").exists())
+        self.assertFalse(self.cli("plan")["items"]["codex"]["reason"])
+        self.supply_completion()
+        self.prepare_registration()
+        for name in sorted(adopt.COMPLETION_MODULES - adopt.CLIENT_MODULES):
+            with self.subTest(name=name):
+                path = self.package / name
+                content = path.read_bytes()
+                path.unlink()
+                plan = self.registration_plan()
+                self.assertIn(name, plan.items["codex"].reason)
+                result = plan.change("apply", plan.plan_id, ["codex"])
+                self.assertIn("codex", result["blocked"])
+                self.assertFalse(self.client.exists())
+                write(path, content)
+        self.change("apply", "codex")
+
+    def test_invalid_completion_definition_holds_only_the_client_item(self):
+        self.supply_completion()
+        self.small_profile(codex=True)
+        self.definition["hooks"]["Stop"][0]["hooks"][0]["command"] = "unsupported-handler"
+        write(self.bundle / "integrations/codex/hooks.json", json.dumps(self.definition))
+        self.inventory()
+        preview = self.cli("plan")
+        self.assertIn("Unsupported client definition", preview["items"]["codex"]["reason"])
+        result = self.change(status=1)
+        self.assertEqual(set(result["blocked"]), {"codex"})
+        self.assertTrue(self.profile.is_file())
+        self.assertFalse(self.client.exists())
+
+    def test_pre_action_selection_uses_provider_validation_and_preserves_the_mapping(self):
+        binding = {"edit": {"scope": "project", "operation": "project-edit",
+                             "authority": str(self.base / "authority.json"), "authority_sha256": "a" * 64}}
+        self.small_profile()
+        data = json.loads(self.selection.read_bytes())
+        write(self.selection, json.dumps({**data, "pre_action": binding}))
+        with patch.object(adopt, "_git_provider") as provider:
+            selection = adopt.Selection.load(self.selection, None)
+            provider.return_value.validate_pre_action.assert_called_once_with(binding)
+            self.assertEqual(selection.pre_action, binding)
+            provider.return_value.validate_pre_action.side_effect = adopt.Refusal("Invalid authority")
+            with self.assertRaisesRegex(adopt.Refusal, "Invalid authority"):
+                adopt.Selection.load(self.selection, None)
+        write(self.selection, json.dumps(data))
+        with patch.object(adopt, "_git_provider", side_effect=AssertionError("optional validator loaded")):
+            self.assertIsNone(adopt.Selection.load(self.selection, None).pre_action)
+        self.enterContext(patch.dict(os.environ, self.environment, clear=True))
+        plan = self.registration_plan()
+        plan.selection = adopt.Selection(**{**plan.selection.__dict__, "pre_action": binding})
+        projected = adopt._json(plan._projection([plan.items[event] for event in adoption_state.EVENTS]))
+        self.assertEqual(projected["pre_action"], binding)
+
+    def test_pre_action_requires_a_profile_but_not_managed_client_registration(self):
+        self.enterContext(patch.dict(os.environ, self.environment, clear=True))
+        action = {"scope": "project", "operation": "chosen-action",
+                  "authority": str(self.base / "authority.json"), "authority_sha256": "a" * 64}
+        materials = {"version": 1, "handlers": {}, "codex": False, "templates": {}, "skills": {}}
+        before = tree(self.root)
+        provider = adopt._git_provider()
+        with patch.object(provider, "validate_pre_action", create=True) as validate:
+            for event in ("edit", "pre-commit", "commit-msg", "send", "integrate"):
+                with self.subTest(event=event):
+                    write(self.selection, json.dumps({**materials, "pre_action": {event: action}}))
+                    with self.assertRaisesRegex(adopt.Refusal, "effective profile"):
+                        self.registration_plan()
+                    validate.assert_called_with({event: action})
+                    self.assertEqual(tree(self.root), before)
+            write(self.selection, json.dumps({**materials, "pre_action": {}}))
+            self.assertNotIn("profile", self.registration_plan().items)
+            write(self.selection, json.dumps({"version": 1, "codex": False, "pre_action": {"edit": action}}))
+            selected = self.registration_plan()
+            self.assertFalse(selected.items["profile"].reason)
+            self.assertEqual(adopt._json(selected.items["profile"].proposed)["pre_action"], {"edit": action})
+            self.assertNotIn("codex", selected.items)
+        write(self.selection, json.dumps(materials))
+        with patch.object(adopt, "_git_provider", side_effect=AssertionError("Materials need no Git provider")):
+            prepared = self.registration_plan()
+        self.assertNotIn("profile", prepared.items)
+        self.assertEqual(prepared.change("apply", prepared.plan_id)["status"], "done")
+
+    def test_loaded_yaml_dependency_loss_is_not_hidden_by_import_cache(self):
+        script = '''
+from pathlib import Path
+import yaml.loader
+from graphvon.adopt import _git_provider, Refusal
+Path(yaml.loader.__file__).unlink()
+try:
+    _git_provider()
+except Refusal as error:
+    print(error)
+else:
+    raise AssertionError("missing loaded dependency accepted")
+'''
+        self.assertIn("PyYAML", self.run_process([self.python, "-I", "-B", "-c", script]).stdout)
+
+    def test_shared_launcher_cannot_depend_on_local_environment_links(self):
+        runtime = adopt.Runtime("0.2.0", self.package, self.python)
+        launcher = self.base / "shared/bin/python"
+        launcher.parent.mkdir(parents=True)
+        launcher.symlink_to(self.python)
+        self.assertEqual(launcher.resolve(), Path(self.python).resolve())
+        with patch.object(adopt.subprocess, "run") as probe:
+            with self.assertRaisesRegex(adopt.Refusal, "separate shared environment"):
+                runtime.shared_executor(launcher, (self.root,))
+            probe.assert_not_called()
+
+    def test_shared_launcher_rejects_intermediate_worktree_and_installer_aliases_before_probe(self):
+        runtime = adopt.Runtime("0.2.0", self.package, self.python)
+        binary = Path(self.python).resolve()
+        launcher = self.base / "shared/bin/python"
+        launcher.parent.mkdir(parents=True)
+        alias = self.base / "managed"
+        launcher.symlink_to(alias / binary.name)
+        for owner in (self.root, Path(self.python).parent.parent):
+            with self.subTest(owner=owner), patch.object(adopt.subprocess, "run") as probe:
+                redirect = owner / "upstream"
+                redirect.symlink_to(binary.parent, target_is_directory=True)
+                alias.symlink_to(redirect, target_is_directory=True)
+                self.assertEqual(launcher.resolve(), binary)
+                with self.assertRaisesRegex(adopt.Refusal, "separate shared environment"):
+                    runtime.shared_executor(launcher, (self.root,))
+                probe.assert_not_called()
+                alias.unlink()
+
+    def test_shared_slots_require_opt_in_and_a_capable_provider(self):
+        self.small_profile()
+        linked = self.base / "linked"
+        self.git("worktree", "add", "--orphan", "-q", str(linked))
+        config = sha(self.root / ".git/config")
+        for root in (self.root, linked):
+            preview = self.cli("plan", cwd=root)
+            self.assertTrue(preview["shared_hooks"])
+            for event in adoption_state.EVENTS:
+                self.assertEqual(preview["items"][event]["action"], "unsupported")
+            # The minimal fixture provider only understands checkout-local transitions.
+            args = ("--shared-python", self.python)
+            preview = self.cli("plan", *args, cwd=root)
+            self.assertIn("shared Git support", preview["items"]["profile"]["reason"])
+            outcome = self.cli("apply", *args, "--plan", preview["plan_id"], "--coordinated",
+                               "--shared-owner", cwd=root, status=1)
+            self.assertFalse(outcome["results"])
+            self.assertFalse((root / ".graphvon").exists())
+        self.assertEqual(sha(self.root / ".git/config"), config)
+        self.assertFalse(any((self.hooks / event).exists() for event in adoption_state.EVENTS))
 
     def test_template_withdrawal_follows_the_recorded_profile(self):
         key = "template:task"

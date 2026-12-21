@@ -1,6 +1,7 @@
 """Recovery checks use only temporary checkout and state locations."""
 
 import errno
+from dataclasses import replace
 import json
 from multiprocessing import Pipe
 import os
@@ -327,6 +328,133 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(state.read(self.target), self.value)
         self.assertEqual(path.read_bytes(), before)
 
+    def test_version_two_record_does_not_claim_existing_private_directories(self):
+        path = self.journal().path
+        path.parent.mkdir(mode=0o700, parents=True)
+        before = [folder.stat() for folder in (path.parent, path.parent.parent)]
+        self.install()
+        self.assertEqual(json.loads(path.read_bytes())["version"], 2)
+        self.remove()
+        self.assertFalse(path.exists())
+        journal = self.journal()
+        self.assertFalse(journal.cleanup_pending)
+        self.assertEqual(state.read(self.target), self.original)
+        for folder, info in zip((path.parent, path.parent.parent), before):
+            self.assertTrue(os.path.samestat(info, folder.stat()))
+            self.assertEqual(journal.retained()[journal.location(folder)]["owner"], "unresolved")
+
+    def test_private_hook_observation_preserves_existing_journal_and_first_identity(self):
+        self.install()
+        journal = self.journal()
+        hooks = self.git_dir / "hooks"
+        hooks.mkdir(mode=0o700)
+        saved = state.read(journal.path)
+        self.assertNotIn("Git hooks", journal.retained())
+        journal.observe_private_hooks()
+        self.assertEqual(journal.retained()["Git hooks"]["owner"], "unresolved")
+        self.assertEqual(journal.entries["codex"].previous(), self.original)
+        journal.check_current()
+
+        hooks.rename(self.git_dir / "previous-hooks")
+        hooks.mkdir(mode=0o700)
+        journal.observe_private_hooks()
+        with self.assertRaisesRegex(state.StorageError, "Private directory changed"):
+            journal.check_current()
+        self.assertTrue(state.same_file(saved, state.read(journal.path)))
+        self.assertTrue(hooks.is_dir())
+
+    def test_missing_birth_preserves_private_directories_across_restarts(self):
+        with patch.object(state, "_birth", return_value=None):
+            self.install()
+            self.remove()
+        journal = self.journal()
+        self.assertFalse(journal.cleanup_pending)
+        self.assertEqual(set(journal.retained()), {"Git graphvon", "Git graphvon/adoption"})
+        self.assertTrue(all(item["owner"] == "unresolved" for item in journal.retained().values()))
+
+    def test_old_version_two_birth_alone_cannot_prove_directory_permissions(self):
+        folder = self.root / "forms"
+        folder.mkdir()
+        birth = state._directory_birth(folder)
+        if birth is None:
+            self.skipTest("Requires a directory birth time")
+        journal = self.journal()
+        journal.directories["forms"] = birth
+        journal.save()
+        self.assertEqual(json.loads(journal.path.read_bytes())["version"], 2)
+        with state.writer(self.git_dir) as locked:
+            kept = self.journal().prune(locked, lambda: None)
+        self.assertEqual(kept["Project forms"]["owner"], "unresolved")
+        self.assertTrue(folder.is_dir())
+
+    def test_cancelled_preparation_releases_only_an_unpublished_open_file(self):
+        full = OSError(errno.ENOSPC, "full")
+
+        def stop(stream, value):
+            stream.write(value.data[:3])
+            raise full
+
+        def cancel():
+            raise KeyboardInterrupt
+
+        before = state.read(self.target)
+        with named_only():
+            with patch.object(state, "_write", stop), self.assertRaisesRegex(Refusal, "preparation") as error:
+                state._change(self.target, before, self.value)
+            self.assertIs(error.exception.__cause__, full)
+            with self.assertRaises(KeyboardInterrupt):
+                state._change(self.target, before, self.value, recheck=cancel)
+        self.assertTrue(state.same_file(before, state.read(self.target)))
+        self.assertFalse(list(self.root.rglob(".adopt-*")))
+
+    def test_buffered_partial_write_is_flushed_before_inspecting_its_stamp(self):
+        fdopen = os.fdopen
+
+        def buffered(fd, mode, **options):
+            if mode == "w+b":
+                options["buffering"] = 8192
+            return fdopen(fd, mode, **options)
+
+        def stop(stream, value):
+            stream.write(value.data[:3])
+            self.assertEqual(os.fstat(stream.fileno()).st_size, 0)
+            raise OSError(errno.ENOSPC, "full")
+
+        before = state.read(self.target)
+        with (patch.object(os, "fdopen", buffered), patch.object(state, "_write", stop),
+              self.assertRaisesRegex(state.StorageError, "preparation") as error):
+            state._change(self.target, before, self.value)
+        self.assertEqual(error.exception.__cause__.errno, errno.ENOSPC)
+        self.assertTrue(state.same_file(before, state.read(self.target)))
+        self.assertFalse(list(self.root.rglob(".adopt-*")))
+
+    def test_truncated_partial_write_is_not_mistaken_for_our_output(self):
+        def truncate(stream, value):
+            stream.write(value.data[:4])
+            staged, = self.target.parent.glob(".adopt-*")
+            os.truncate(staged, 2)
+            raise OSError(errno.ENOSPC, "full")
+
+        with patch.object(state, "_write", truncate), self.assertRaisesRegex(Refusal, "staging conflict"):
+            state._change(self.target, state.read(self.target), self.value)
+        staged, = self.target.parent.glob(".adopt-*")
+        self.assertEqual(staged.read_bytes(), self.value.data[:2])
+        self.assertEqual(state.read(self.target), self.original)
+
+    def test_changed_staging_file_survives_cancellation(self):
+        def edit():
+            staged, = self.target.parent.glob(".adopt-*")
+            staged.write_bytes(b"local edit")
+            raise InterruptedError
+
+        with named_only(), self.assertRaisesRegex(Refusal, "staging conflict"):
+            state._change(self.target, state.read(self.target), self.value, recheck=edit)
+        staged, = self.target.parent.glob(".adopt-*")
+        self.assertEqual(staged.read_bytes(), b"local edit")
+        with self.assertRaisesRegex(Refusal, "10 bytes"):
+            state.inspect_destination(self.target, "Settings")
+        self.assertEqual(state.read(self.target), self.original)
+
     def test_rename_does_not_release_a_reoccupied_source_name(self):
         replace = os.replace
         reused = []
@@ -436,6 +564,96 @@ class RecoveryTests(unittest.TestCase):
             (local, other, "conflicting changes"), (None, other, "conflicting changes"),
         ):
             self.assertEqual(state.comparison(base, changed, proposed), expected)
+
+
+class SharedHandoffTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        self.common = self.root / ".git"
+        self.common.mkdir()
+        self.local = state.Journal(self.root, self.common)
+        self.local.observe_private_hooks()
+        self.executor = "e" * 64
+        profile = state.File(b'{"selected": true}\n', 0o600)
+        entry = state.Entry("graphvon/adoption/profile.json", "graphvon", "manifest.json",
+                            "1.0.0", "a" * 40, "b" * 64, "c" * 64,
+                            {"shared_git": self.executor}, None, profile.identity(), profile.identity())
+        self.local.install("profile", self.common / entry.target, entry, profile, lambda: None)
+        self.hooks = {}
+        for event in state.EVENTS:
+            value = state.File(b"#!/bin/sh\nexit 1\n", 0o755)
+            entry = state.Entry("hooks/" + event, "graphvon", "integrations/git/" + event,
+                                "1.0.0", "a" * 40, "b" * 64, self.executor, {}, None,
+                                value.identity(), value.identity())
+            self.local.install(event, self.common / entry.target, entry, value, lambda: None)
+            self.hooks[event] = entry
+        self.local.release_change = {"files": {event: [entry.prepared, entry.published]
+                                               for event, entry in self.hooks.items()}}
+        self.local.save()
+        self.original = state.read(self.local.path)
+        self.local.entries = {"profile": self.local.entries["profile"]}
+        binding = state.SharedPair.dependency(self.local)
+        self.hooks = {event: replace(entry, dependencies=binding.copy())
+                      for event, entry in self.hooks.items()}
+        self.pair = state.SharedPair(self.common)
+
+    def inherit(self):
+        self.pair.inherit(self.local, self.hooks, recheck=self.local.check_current)
+
+    def test_inheritance_preserves_local_reservation_and_is_repeatable(self):
+        self.inherit()
+        self.assertTrue(state.same_file(self.original, state.read(self.local.path)))
+        self.assertTrue(self.pair.selected(self.local))
+        saved = state.read(self.pair.path)
+        self.inherit()
+        self.assertTrue(state.same_file(saved, state.read(self.pair.path)))
+        # A fresh reader cannot treat the unfinished local handoff as settled.
+        with self.assertRaisesRegex(Refusal, "Release change pending"):
+            state.Journal(self.root, self.common)
+
+    def test_inheritance_requires_both_publication_receipts(self):
+        del self.local.release_change["files"]["commit-msg"]
+        with self.assertRaisesRegex(Refusal, "publication evidence"):
+            self.inherit()
+        self.assertFalse(self.pair.path.exists())
+
+    def test_identical_replacement_is_not_claimed(self):
+        path = self.common / "hooks/pre-commit"
+        duplicate = path.with_suffix(".replacement")
+        shutil.copyfile(path, duplicate)
+        duplicate.chmod(0o755)
+        duplicate.replace(path)
+        before = state.read(path)
+        with self.assertRaisesRegex(Refusal, "publication evidence"):
+            self.inherit()
+        self.assertTrue(state.same_file(before, state.read(path)))
+
+    def test_membership_replacement_retains_neighbor_and_retries(self):
+        self.inherit()
+        previous = self.pair.dependency(self.local)
+        neighbor = {"1" * 64: "3" * 64, "2" * 64: "3" * 64}
+        for entry in self.pair.entries.values():
+            entry.dependencies.update(neighbor)
+        self.pair.save()
+        self.local.entries["profile"] = replace(self.local.entries["profile"], choice="d" * 64)
+        changed = self.pair.dependency(self.local)
+        for _ in range(2):
+            self.pair.replace_selection(self.local, previous, recheck=self.local.check_current)
+            self.assertEqual(self.pair.members, {**neighbor, **changed})
+        self.assertTrue(state.same_file(self.original, state.read(self.local.path)))
+
+    def test_membership_replacement_refuses_a_competing_claim(self):
+        self.inherit()
+        previous = self.pair.dependency(self.local)
+        for entry in self.pair.entries.values():
+            entry.dependencies = dict.fromkeys(previous, "f" * 64)
+        self.pair.save()
+        saved = state.read(self.pair.path)
+        with self.assertRaisesRegex(Refusal, "outside the pending release"):
+            self.pair.replace_selection(self.local, previous, recheck=self.local.check_current)
+        self.assertTrue(state.same_file(saved, state.read(self.pair.path)))
 
 
 class RegistrationRecoveryTests(unittest.TestCase):

@@ -15,7 +15,7 @@ import uuid
 
 from .contracts import Refusal, parse_json
 from .issue_contracts import obj, text
-from .push_check import InvalidInput, Unsupported, check_push, git, identity, policy_from_bytes, profile, read_ordinary
+from .push_check import InvalidInput, Unsupported, check_push, git, identity, policy_from_bytes, profile, read_ordinary, updates_from_bytes
 
 
 def sha(data: bytes) -> str:
@@ -202,11 +202,41 @@ def lifecycle(operation: str, request: dict) -> dict:
     return {"status": "active", "installation_id": expected}
 
 
+def _linked_pre_push(root: Path, gitdir: Path, common: Path, update_stream: bytes) -> dict:
+    """Check this checkout's send selection without inheriting another owner's policy."""
+    from .git_docs import action_subject, check_action, read_action_profile
+
+    selected = read_action_profile(root)
+    subject = action_subject(root, "send", {"updates": update_stream.hex()})
+    result = check_action(root, "send", subject)
+    unselected = result["status"] == "inactive" and (selected is None or "send" not in selected.get("pre_action", {}))
+    if not unselected and result["status"] != "checked":
+        raise Refusal("Current project send authority or required material is unavailable.")
+
+    if not unselected:
+        width = profile(root, gitdir, common)
+        for _, new, remote, _ in updates_from_bytes(update_stream, width):
+            if new == b"0" * width:
+                continue
+            revision = new.decode("ascii")
+            kind = git(root, "cat-file", "-t", revision).strip()
+            if remote.startswith(b"refs/heads/") and kind != b"commit":
+                raise Refusal("Branch target is not a commit.")
+            if remote.startswith(b"refs/tags/"):
+                # The supported send profile permits tags that ultimately name commits.
+                git(root, "rev-parse", "--verify", "--end-of-options", revision + "^{commit}")
+            if check_action(root, "send", subject, revision=revision)["status"] != "checked":
+                raise Refusal("Current project send authority or required material is unavailable.")
+    if read_action_profile(root) != selected:
+        raise Refusal("Project send selection changed during the check.")
+    return {"status": "not_adopted" if unselected else "checked", "invocation": "installed", "installation_verified": False}
+
+
 def installed_pre_push(installation_id: str, adopted_root: str, adopted_git_directory: str, adopted_common_directory: str,
                        binding_path: str, launcher_path: str, remote_name: str, remote_location: str, update_stream: bytes) -> dict:
     root, gitdir, common = identity(Path.cwd())
     if str(common) == adopted_common_directory and str(gitdir) != adopted_git_directory:
-        return {"status": "not_adopted", "invocation": "installed", "installation_verified": False}
+        return _linked_pre_push(root, gitdir, common, update_stream)
     if str(root) != adopted_root or str(gitdir) != adopted_git_directory or str(common) != adopted_common_directory: raise Refusal("Checkout identity differs.")
     binding_file, hook = _path(binding_path), _path(launcher_path)
     binding = _load(binding_file); _owned(binding, root, gitdir, common, binding_file, hook, installation_id)
@@ -225,7 +255,8 @@ def main(argv=None) -> int:
         if len(args) != 9 or args[0] != "--installed": raise Refusal("Invalid installed invocation.")
         result = installed_pre_push(*args[1:], sys.stdin.buffer.read())
         print(json.dumps(result, ensure_ascii=False))
-        return 1 if result["status"] == "literal_found" else 0
+        if result["status"] == "literal_found": return 1
+        return 0 if result["status"] in {"checked", "not_adopted"} else 2
     except InvalidInput:
         print(json.dumps({"status": "invalid_input", "invocation": "installed", "installation_verified": False}))
         return 2

@@ -4,13 +4,33 @@ Graphvon helps a team turn a request into a task, choose checks and leave a resu
 
 ## Installation
 
-To install Graphvon 0.3.0, use only a verified release record for `v0.3.0` supplied separately by the maintainer. Obtain the two assets it identifies, `graphvon-0.3.0.tar` and `graphvon-0.3.0.tar.sha256`. If the record or either asset is unavailable, stop before installing. A source snapshot lacks the built wheel.
+Use the [Graphvon 0.4.0 release record](https://github.com/YuriyKrasilnikov/graphvon-kit/releases/tag/v0.4.0) for the copyable starter command and the verified installation archive. In a Linux Git checkout with Python 3.11 or later, uv and authenticated GitHub CLI read access, run the command from that record. Review the project plan before typing `apply`. For an offline installation use the verified archive and its enclosed guide. If the record or required assets are unavailable, stop before installing. GitHub source snapshots do not contain the built wheel.
 
-Follow the [archive guide](release/README.md) with the record's full source revision and SHA-256 values. Check the companion and tar before extraction, then the manifest, files, notices and `graphvon-0.3.0-py3-none-any.whl` before installing in a fresh environment. Stop on any mismatch or missing input. The tar contains everything specific to Graphvon for this route.
+**Graphvon 0.4.0 preview.** Use the approved `graphvon-0.4.0.tar` and `graphvon-0.4.0.tar.sha256` handoff and [verify its inputs](release/README.md#bootstrap-an-exact-preview-with-standard-tools). The shipped guide describes [transfer interfaces](release/README.md#check-transfer-interfaces-together) and their limits.
 
-Use a local Linux Git project, Bash, tar, sha256sum, cmp, uv and Python 3.11 or later. Use the Codex CLI for client checks. Both the project and Git directory need reliable file identity, locking, sync, replacement and exclusive hard links. Where unnamed creation is unavailable, setup can stage a named file in the destination directory.
+Before the first offline use, follow [Save the REST release record](release/README.md#save-the-rest-release-record): save the full `gh api` response at a fresh absolute path in the initial download directory, or retain the separately approved private candidate record in that format. `gh release view --json` is display-only and cannot supply `--record`. Check the exact tag, draft/preview flags, release identity and **Verified inputs** there.
 
-From the Git root, even before the first commit, use the archive guide's absolute paths for `python` and `bundle`.
+After verification, set `wheel` to the trusted launcher's absolute wheel path, keep `record` as that saved REST file, set `supply` to its local archive and dependency supply, and `python_executable` to the chosen Python. From the receiving Git root, the short route is:
+
+```bash
+UV_FIND_LINKS="$supply" UV_NO_INDEX=1 \
+  uv tool run --offline --no-config --no-python-downloads \
+    --python "$python_executable" --from "$wheel" \
+    graphvon-obtain --preview 0.4.0 --starter \
+    --record "$record" --offline "$supply" --apply
+```
+
+Omit `--apply` to preview; approve the complete plan before applying. No Graphvon checkout or global command installation is needed. The candidate's `--starter` selects the method, Git pair, skills and templates. Codex remains a separate reviewed activation. `--git` is minimal and omits skills and templates; `--profile` preserves the project's own selection. The first Git check can ask you to review and stage the selected materials. Repeat the check on your actual index. Follow the shipped guide to [launch the trusted wheel](release/README.md#launch-the-trusted-wheel-without-a-global-installation) and [review and run the first check](release/README.md#review-and-run-the-first-check), including a refused Git check and valid retry.
+
+Keep three identities separate: the installed command (`entry`), the project's selected release and interpreter, and the requested target. Installing a newer command leaves project selections unchanged. Request a preview by exact version; an empty stable channel never selects one. Do not use the old 0.3.0 wheel to run a command it does not contain.
+
+For the previous manual route, the public [Graphvon 0.2.0 installation preview](https://github.com/YuriyKrasilnikov/graphvon-kit/releases/tag/v0.2.0) remains historical. Download `graphvon-0.2.0.tar` and `graphvon-0.2.0.tar.sha256` for that version. The tar contains the wheel and companion files. GitHub's source snapshots lack the built wheel.
+
+Use **Verified inputs** on that release and follow its archive guide (`release/README.md` in the tar). Check the archive SHA-256 before unpacking, then the manifest version, source revision and wheel SHA-256 before installing. Stop on any mismatch. Install the named wheel in a fresh environment. No Graphvon checkout or contributor setup is needed.
+
+Use a local Linux Git project, Bash, tar, sha256sum, uv and Python 3.11 or later. Use the Codex CLI for the client checks. The original 0.2.0 route requires `O_TMPFILE` and `linkat` through `/proc/self/fd` on both the project and Git directory filesystems. Check a candidate's own archive guide for its storage requirements.
+
+Preview the setup from your Git root, even before the first commit. Use the archive guide's absolute paths for `python` and `bundle`.
 
 ```bash
 "$python" -I -B -m graphvon.adopt plan --bundle "$bundle"
@@ -18,13 +38,11 @@ From the Git root, even before the first commit, use the archive guide's absolut
 
 Expect no project changes. This read-only preview omits the Codex settings inventory and cannot confirm filesystem support for writes. Leave shared hook slots with their owner. Follow the guide to review the configured plan and prerequisites.
 
-Pause other writers through final preview, change and inspection. Only then confirm settings replacement or withdrawal with `--coordinated`. Use the current `plan_id` for approved items and a fresh `removal_id` for withdrawal. Keep the bundle, inputs and version 2 journal. After interruption, inspect the file instance and recovery record before retrying. Equal bytes alone cannot establish ownership.
+Before setup, coordinate with other editors so their writes cannot overlap yours. Matching bytes alone do not prove ownership. Hold removal if ownership is uncertain. Apply only approved items with the current `plan_id`. Keep the bundle and inputs for recovery.
 
 **First guide copy.** On a fresh setup, get approval for both the notice and the template before using `--only license --only template:guide`. If only the template is approved, stop. A later copy can omit `--only license` when a fresh preview shows the notice already bound and unchanged.
 
 The Python package and the Graphvon material in all seven companion groups share the MIT terms in `LICENSE`. Keep the copyright and permission notice in `.graphvon/GRAPHVON-LICENSE` with copies or substantial portions, including adaptations. Your project and third-party dependencies keep their own licenses.
-
-**Earlier installation.** The public [Graphvon 0.2.0 installation preview](https://github.com/YuriyKrasilnikov/graphvon-kit/releases/tag/v0.2.0) still requires `O_TMPFILE` and `linkat` via `/proc/self/fd` on both destinations. Use its own **Verified inputs**, tar, checksum and enclosed guide. Keep the original environment and version 1 journal together. The current installer reads that journal for comparison only. Use a separate clean checkout for a new setup.
 
 ### Did the check run?
 
@@ -34,91 +52,100 @@ The Python package and the Graphvon material in all seven companion groups share
 
 Try `$graphvon-adopt Help me tell whether a check ran`. Use `$graphvon-documentation` to trace the answer to the instructions a teammate will follow. Compare working and disconnected checks in a disposable copy.
 
-## Development only
+### Choose the project's practice and retain the handoff
 
-### Build the wheel from a source checkout
+Use the project's current requirements, decisions and working checks. The [method starter](docs/method/README.md) offers proposals; copying it selects no practice. Resolve the selected skill and each form by their actual role and path, invoke the skill explicitly and check its result on the task. A first local task needs no remote or Issue unless the project requires one.
 
-The remaining sections concern Graphvon development in a full source checkout. A build from changed sources needs its own checks and digests. The release record identifies one revision and pair of assets.
+Keep the verified archive, manifest, dependency supply, original selection, method decisions and recovery records available to their consumers. Follow the shipped guide to [resume an interruption](release/README.md#resume-interrupted-preparation-or-switching), [switch and return](release/README.md#switch-the-pinned-git-pair-and-return) or [withdraw a selection](release/README.md#withdraw-the-entrys-selection). Shared or active consumers need the applicable [coordinated transfer procedure](release/README.md#check-transfer-interfaces-together) and their own checks; a private-pair example does not qualify them. A missing record is a recovery problem, never permission to adopt unknown files.
+
+Before claiming completion, compare the original outcome and intended recipient with independently recovered current obligations. The coordinator checks every criterion, including already closed Issues; personal acceptance applies only when requested and does not replace that check. Use the [completion procedure](docs/method/README.md#finish-each-issue-and-account-for-branches), retain each open action and distinguish a comparison report from an enforced refusal before action.
+
+Before actual delivery, call `require-completion --input …` with version 2 delivery inputs, an independent current inventory and its approved digest. It requires current requirement sources, policy and coordinator acceptance for every criterion. A legacy `completion` report's success is insufficient. Verify that the calling path honors a hold before effect. Stop can request continuation after a first message is already visible; it cannot retract that message. The archive guide covers manual adoption, group transfer and the current `--global-tool` CLI. Their presence does not qualify combined support; global-tool selection remains separate from each project's pin.
+
+## Obtain a release for Git checks
+
+This preview supplies the installed `graphvon-obtain` command alongside the five existing commands. Install a separately verified wheel using the archive guide, then open a fresh shell and check which `graphvon-obtain` it resolves. Its operational work uses its own interpreter with `-I -B`. Use a trusted Python startup environment, as in the launcher checks in the archive guide. No source checkout or manual interpreter selection is needed for the installed command.
+
+The example selects the published 0.3.0 preview for a new checkout. From the receiving Git root, with the prerequisites above, Git supporting `git hook run`, authenticated GitHub CLI read access and free default hook slots, run
+
+```bash
+graphvon-obtain --preview 0.3.0 --git --apply
+```
+
+The entry reads the release's **Verified inputs**, checks the downloads and prepares a private uv environment for this checkout. Keep the uv cache outside the project, its Git directory and the installation. Inspect the loaded version, method, notice, Git pair, profile and recovery effects. Type `apply` only after approval of the full plan. Omit `--apply` for a preview without project changes.
+
+The report distinguishes `entry` (the launcher installation), `project`, and the selected `release` and `python`. A newer global command leaves each project's pin unchanged. The source entry remains available: set `source` to a separately verified extracted distribution outside the project and substitute `python3 -I -B "$source/src/graphvon/obtain.py"` for `graphvon-obtain`. See “Start without installing Graphvon” in this revision's `release/README.md` for the existing source route. If you already selected 0.2.0, keep that choice for repeat checks.
+
+`--apply` installs the pair only on first setup. An existing setup must match its original checkout, Git directory and verified installation. Preserve an incomplete setup for recovery. A new repository at a reused path gets a separate environment.
+
+The first `pre-commit` checks the real index. The entry stages nothing. If the prepared pair blocks because the new method is missing from the index, review and stage only the approved method and notice. Run `git hook run pre-commit` from the same Git root and look for `graphvon pre-commit: passed`.
+
+To recheck the installation and run the hook from a fresh shell, repeat the installed command above. An unchanged installation needs no release lookup or uv cache. See “Obtain a verified release” in this revision's `release/README.md` for trusted entry selection, offline use and recovery.
+
+The published 0.2.0 client supports setup and repeat checks. For removal or restoration, keep its private installation and follow “Use the original 0.2.0 client” in this revision's `release/README.md`.
+
+For the 0.3.0 example, replace `--apply` with `--withdraw`. Review project handoffs, deletions and the size and owner of this checkout's private installation. Keep required checks working and stop other users and writers before any coordinated removal. After confirmed manual removal, review `--rebind` with the original release record to reuse an intact installation. Follow “Withdraw the entry's selection” in `release/README.md` before approving either operation.
+
+### Switch a pinned checkout
+
+Use the verified newer `graphvon-obtain` from the same Git root. This retained example covers an original published 0.3.0 pin with a settled version 2 adoption, one worktree, the supplied pair in private default hook slots and the unchanged project selection. Both installations need compatible materials and the same base Python. The newer transition client runs both directions and validates both Git providers; the original wheel stays intact. For manual 0.3.0, shared-pair or active-client cases, use the current coordinated interfaces in the archive guide and qualify the actual combination. The published 0.2.0 journal, configured slots and foreign handlers retain their own maintenance constraints.
+
+For a compatible stable target, set `target` to its exact version. Compare metadata first if needed. For the switch, pause other writers, Git events and users of both installations through verification. Run the commands separately.
+
+```bash
+graphvon-obtain --check-update --stable "$target"
+graphvon-obtain --switch --stable "$target" --coordinated
+```
+
+Use `--preview VERSION` for an exact preview. To work offline, add `--record "$record" --offline "$supply"` with the trusted target record and local assets described in “Obtain a verified release” in `release/README.md`. The switch uses the saved selection. Review both release identities, the interpreter paths, retained files and proposed effects. Type `switch` to approve that plan or press Enter to cancel. Omitting `--coordinated` gives a preview only. A preview or cancellation discards a new, unchanged preparation if no consumer has claimed it.
+
+`switched` records the selected release and bindings; `events: not observed` leaves execution outstanding. In a fresh shell, use a reviewed index and an approved message file at the absolute path `message`. The following keeps the saved project selection and runs only the supplied pair through Git.
+
+```bash
+graphvon-obtain --check-git --stable "$target" --message "$message"
+```
+
+The check stays local and stages or commits nothing. It reports each event's fresh decision and compares it with `passed` by default. In a disposable copy, exercise a valid example, a rule violation and a corrected example for both events. For deliberate violations, add `--expect-pre-commit blocked --expect-commit-msg blocked`; use `warning` when the project rule calls for it. A missing subject or required heading in readable input can establish an expected rule outcome. Unreadable messages or selected staged documents leave events unconfirmed, even under warning rules. Missing or inactive handlers, wrong bindings, setup errors and execution failures also cannot establish an observation. An expected rule refusal leaves the release selected. An interrupted check must repeat both events.
+
+To return to the original preview, use its trusted record. After completion, check both events again.
+
+```bash
+graphvon-obtain --switch --preview 0.3.0 --record "$previous_record" --coordinated
+graphvon-obtain --check-git --preview 0.3.0 --message "$message"
+```
+
+Each retained version reuses its own bundle, pin and environment without a new download. The newer executor also handles return and a later forward switch. Withdrawal covers only the selected installation. Preserve other consumers and their inputs.
+
+If interrupted, keep events paused and wait for the writer to stop. Keep the journal, both installations, the checkout's `.switch` receipt and its `.versions` directory together. Retry `--switch` with the same exact target and record. Review the fresh plan before approving completion of preparation, remaining effects or confirmation of an already published release. Finish a pending switch before requesting a return.
+
+The receipt identifies the exact `choice.json` in `.versions`. A newly published choice also identifies its preceding receipt so an interruption between writes can be recognized. If the choice is stale or missing after activation, even after returning to the initial release, restore the matching evidence with its owner. Preserve changed files and unresolved staging names for reconciliation. Never infer the active release from the two pins alone.
+
+Preparation before the first receipt uses creation identity and a private directory attribute; this needs filesystem support for directory birth identity and user extended attributes. A retry reuses an unsealed bundle only after comparing its entire tree with the trusted archive. Successful installation records its verified seal before returning, allowing automatic retry immediately afterwards if unchanged. A handled dependency failure removes an unused preparation only when its contents are proven unchanged. Unknown, additional or changed contents are retained. If a `venv` lacks completion evidence, its owner can preserve it outside the preparation after checking consumers, then retry with a fresh environment. Keep the outer preparation directory and its evidence in place. Unknown directories without creation evidence require owner reconciliation. Cancellation and error cleanup never delete unconfirmed nested content.
+
+Rejected release contents, including a conflicting wheel checksum, also release an unchanged unused preparation so the prior pin remains usable. Pin records are fully written and verified before publication. Retry the same approved target after interruption; preserve any unknown partial record or named staging remnant for owner reconciliation.
+
+For an interrupted withdrawal, repeat `--withdraw` with the same release, channel and selection. The receipt can identify the last step even after the verified empty installation directory has been removed. Check the displayed directory and removal plan, then repeat with `--coordinated` and type `finish` only after confirming that other users and writers have stopped. A missing directory alone cannot authorize removal. Leave any replacement directory intact for its owner.
+
+## Checkout inspection
+
+This preview adds `inspect`. The published 0.2.0 preview uses the earlier `plan` and `verify` commands. Check the actual build even if both installations report 0.2.0.
+
+From the receiving Git root, use a healthy candidate environment. The original bundle and interpreter can be missing.
+
+```bash
+"$candidate_env/bin/python" -I -B -m graphvon.adopt inspect
+```
+
+Keep this local report private. Compare `inspector.python` with the `provider.python` for each recognized Git hook. An inactive checkout can still depend on a shared interpreter to report inactivity. Check `profile.inputs` for missing or changed method inputs. A stable reading can show missing dependencies or unknown ownership. Check actual invocation separately.
+
+## Build the wheel from a source checkout
+
+This contributor procedure builds a development candidate. Even with the same version number, a build from changed sources needs its own checks and digests. The published preview remains tied to the revision and assets on its release page.
 
 Use a clean Graphvon checkout at the intended revision. The build definition is `pyproject.toml` and the runtime is under `src/graphvon`. Package metadata declares Python 3.11 or later and PyYAML `>=6.0.3,<7`. Record the interpreter, build backend and resolved dependencies actually used. A successful build on one interpreter does not establish the whole declared version range.
 
-Use absolute paths for the installed interpreter (`python_executable`), an output directory outside the checkout (`artifact_dir`) and a new isolated environment (`candidate_env`). Run from the intended checkout.
+From that clean source checkout, use a new output directory outside the checkout. Supply the seven companion notices explicitly. Compare the resulting archive with the digest in the release record.
 
 ```bash
-uv build --no-config --no-python-downloads --python "$python_executable" --wheel --out-dir "$artifact_dir"
-uv venv --no-config --no-python-downloads --python "$python_executable" "$candidate_env"
+python3 -I -B release/build.py --notice guides=LICENSE --notice method=LICENSE --notice adopt=LICENSE --notice documentation=LICENSE --notice templates=LICENSE --notice git=LICENSE --notice codex=LICENSE build --out-dir ../graphvon-preview-build
 ```
-
-Set `wheel` to the exact wheel produced by that build, then install it into the isolated environment.
-
-```bash
-uv pip install --no-config --no-python-downloads --python "$candidate_env/bin/python" "$wheel"
-```
-
-These commands may resolve build and runtime dependencies. Use the applicable dependency source. When the required inputs are available locally, `--offline` disables network access. Retain the source revision, wheel digest, dependency versions and build conditions. The package version alone does not identify those inputs. Do not substitute an editable installation or `PYTHONPATH=src` when checking the installed artifact.
-
-Check all five launchers. Each starts Python again, so isolate its imports even when using an absolute path.
-
-```bash
-for name in graphvon-preflight graphvon-issue graphvon-draft graphvon-evidence graphvon-push
-do
-    env -u PYTHONHOME -u PYTHONPATH PYTHONNOUSERSITE=1 PYTHONSAFEPATH=1 \
-        PYTHONDONTWRITEBYTECODE=1 "$candidate_env/bin/$name" --help
-done
-```
-
-Confirm that imports and command resolution use that environment. Perform the relevant interface and assignment checks. For the native patch route, confirm trust separately and observe a permitted operation, an explicit refusal of an out-of-scope operation and continued read access. A missing or failed hook can let a write proceed.
-
-Keep all five commands together when replacing an installation. Preserve the working installation until the candidate has been qualified for its intended use. Settle affected work and identify the consumers that share the installation. Run the following only for an authorized user-level installation of the qualified wheel.
-
-```bash
-uv tool install --no-config --no-python-downloads --python "$python_executable" "$wheel"
-```
-
-If replacing an existing Graphvon tool, use `--force` only after that replacement is admitted. Verify all five resolved command targets and the installed package after the operation. The shell and Codex can use different paths. Preserve a known usable wheel and its dependency conditions. Rehearse restoring and reselecting it in an isolated environment. Inspect an uncertain installation result before retrying. A package replacement does not renew an assignment or install a shared skill.
-
-### Contributing to Graphvon
-
-In the development checkout follow the project workflow. Use **Issues → New issue → Change request** to describe an observable outcome. Open a linked Draft pull request with a plan before editing product files. If the branch needs a commit to make the comparison available, a planning-only commit is an option.
-
-### Private context and source observation
-
-For Graphvon development, use the sources matching the installed artifact. Under `src/graphvon/`, `contracts.py` defines the version-1 data contract and validation, `sources.py` loads records and `installation.py` handles checkout registration. A record describes an existing admission. Parsing it cannot grant authority, establish review quality or independence, or lock the checkout.
-
-An authorized coordinator prepares the private context from the actual admitted effect and current evidence. Validate the complete record with the installed `graphvon.sources.load_context` API. Preparation and implementation have different prerequisites in the canonical parser. A product edit requires implementation evidence. Keep actual records, working notes and evidence locators outside project publication, with access appropriate to their contents. The examples below are synthetic.
-
-For registered operation, the private user configuration is `$XDG_CONFIG_HOME/graphvon/config.toml`, or `~/.config/graphvon/config.toml` when `XDG_CONFIG_HOME` is unset or empty. A nonempty `XDG_CONFIG_HOME` must be absolute. This example illustrates the format and grants no assignment or permission.
-
-```toml
-version = 1
-
-[projects."/srv/example/checkout"]
-context = "/srv/example/private/context.json"
-working_record = "/srv/example/private/work-record.md"
-```
-
-Use the exact resolved Git checkout root and actual private absolute locators when registering an admitted checkout. Preserve other registrations. Lookup never searches parent directories. Linked worktrees need their own exact registration. A present `GRAPHVON_CONTEXT` is an explicit absolute-path override. An invalid override blocks resolution without falling back to registration. An override does not supply the registered working-record locator. Registration lets the client locate the context. It cannot validate the basis for the work or renew a completed assignment.
-
-To read the current sources, use the checked `candidate_env` above. Set `repository` to the authorized GitHub `owner/name` and `issue_number` and `pull_number` to the intended existing objects.
-
-```bash
-env -u PYTHONHOME -u PYTHONPATH PYTHONNOUSERSITE=1 PYTHONSAFEPATH=1 \
-    PYTHONDONTWRITEBYTECODE=1 "$candidate_env/bin/graphvon-preflight" snapshot \
-    --repository "$repository" --issue "$issue_number" --pull "$pull_number"
-```
-
-This command uses authenticated `gh` read access to observe the repository, Issue, pull request and supported discussion collections. Retain a successful complete observation with the actual assessment basis. Failed or incomplete reads leave the current state unknown. The command cannot assess the change or issue an assignment. A description or discussion can change at the same Git commit. Compare current sources and reconcile the affected admission.
-
-For the actual context shape, follow `context_from_dict`, `scope_digest` and the typed records in `contracts.py`. Avoid maintaining a second schema in local examples. To check a private record without importing from the working directory, set `graphvon_python` to the installed interpreter and `context_file` to the private absolute record path.
-
-```bash
-"$graphvon_python" -I -B - "$context_file" <<'PY'
-from pathlib import Path
-import sys
-from graphvon.sources import load_context
-load_context(Path(sys.argv[1]))
-print("Context structure validated. Authority still requires its actual source.")
-PY
-```
-
-After setup, verify the actual trusted hook and selected assignment in the intended Codex session. The presence of a `session-start` command or a skill file does not register a SessionStart hook, load private working notes or prove automatic skill selection. Use the development checkout’s procedure for assessment, resumption and retirement. Hold the assignment while the required context, source basis or control is unresolved. Authorized reading can continue.

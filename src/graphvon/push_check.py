@@ -258,11 +258,26 @@ def check_push(root: Path, policy: dict, stream: bytes) -> dict:
                         old.update(_walk(objects, [prior], set(), False))
                     except Refusal: pass
         _walk(objects, roots, old, True)
+        from .git_docs import check_action
+
+        subject = push_subject(root, policy, stream)
+        for revision in roots or [None]:
+            result = check_action(root, "send", subject,
+                                  revision=revision.decode("ascii") if revision is not None else None)
+            if result["status"] == "held":
+                raise Refusal("Current project send authority or required material is unavailable.")
         return {"status": "checked", "invocation": "standalone", "installation_verified": False}
     except Found as found:
         return {"status": "literal_found", "category": found.category,
                 "invocation": "standalone", "installation_verified": False}
     finally: objects.close()
+
+
+def push_subject(root: Path, policy: dict, stream: bytes) -> str:
+    """Identify the outgoing updates under the existing all-destinations policy."""
+    from .git_docs import action_subject
+
+    return action_subject(root, "send", {"policy": policy, "updates": stream.hex()})
 
 
 class SafeParser(argparse.ArgumentParser):
