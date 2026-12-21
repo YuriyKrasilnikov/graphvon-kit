@@ -1,5 +1,6 @@
 # Graphvon 0.4.0 preview
 
+
 Use the [Graphvon 0.4.0 release record](https://github.com/YuriyKrasilnikov/graphvon-kit/releases/tag/v0.4.0) for the copyable starter command and the verified installation archive. In a Linux Git checkout with Python 3.11 or later, uv and authenticated GitHub CLI read access, run the command from that record. Review the project plan before typing `apply`. For an offline installation use the verified archive and its enclosed guide. If the record or required assets are unavailable, stop before installing. GitHub source snapshots do not contain the built wheel.
 
 Graphvon helps a team turn a request into a task, choose project checks and leave a result another contributor can verify.
