@@ -1,1 +1,2 @@
 This sample is outside the package and site.
+Verify the current change independently of earlier checks.
