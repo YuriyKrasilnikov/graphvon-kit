@@ -1,15 +1,9 @@
-name: Documentation
+name: Kit verification
 
 on:
   pull_request:
-    paths:
-      - 'README.md'
-      - 'pyproject.toml'
-      - 'release/README.md'
-      - 'docs/guide/**'
-      - 'docs/releases/**'
-      - 'docs/site/**'
-      - '.github/workflows/documentation.yml'
+    branches: [main]
+    types: [opened, reopened, synchronize, edited, ready_for_review]
 
 permissions:
   contents: read
@@ -17,32 +11,61 @@ permissions:
 jobs:
   pages-source:
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 5
+    outputs:
+      decision: ${{ steps.pages-result.outputs.decision }}
     steps:
-      - name: Read the package metadata, README and pages at the event revision
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14.4'
+      - name: Identify documentation changes on the proposed merge
+        id: selection
         shell: bash
         env:
-          GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          mkdir -p docs/site docs/guide docs/releases release
-          for file in README.md pyproject.toml release/README.md docs/site/index.md docs/releases/first-release.md \
-                      docs/releases/active-projects.md \
-                      docs/guide/installation.md docs/guide/maintenance.md; do
-            gh api --method GET -H 'Accept: application/vnd.github.raw+json' \
-              "repos/$GITHUB_REPOSITORY/contents/$file?ref=$GITHUB_SHA" > "$file"
-          done
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^1)" = "$BASE_SHA"
+          test "$(git rev-parse HEAD^2)" = "$HEAD_SHA"
+          python3 -I -B - <<'PY'
+          import os
+          import subprocess
+          diff = subprocess.check_output([
+              "git", "diff", "--name-only", "--no-renames", "-z",
+              os.environ["BASE_SHA"], os.environ["GITHUB_SHA"], "--",
+          ])
+          exact = {b"README.md", b"pyproject.toml", b"release/README.md",
+                   b".github/workflows/documentation.yml"}
+          prefixes = (b"docs/guide/", b"docs/releases/", b"docs/site/")
+          required = any(p in exact or p.startswith(prefixes) for p in diff.split(b"\0"))
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              print("required=" + str(required).lower(), file=out)
+          PY
 
       - name: Assemble the Markdown source for GitHub Pages
+        id: assemble
+        if: steps.selection.outputs.required == 'true'
         shell: bash
         run: |
           site="$RUNNER_TEMP/pages"
           mkdir -p "$site/guide" "$site/releases"
           cp docs/guide/installation.md docs/guide/maintenance.md "$site/guide/"
-          cp docs/releases/first-release.md docs/releases/active-projects.md "$site/releases/"
+          cp docs/releases/first-release.md docs/releases/active-projects.md \
+            docs/releases/installation-preview.md "$site/releases/"
+          test -s "$site/releases/installation-preview.md"
+          cmp docs/releases/installation-preview.md "$site/releases/installation-preview.md"
           # Only the landing page changes depth. Keep project-relative links.
           sed 's#](\.\./#](#g' docs/site/index.md > "$site/index.md"
 
       - name: Check navigation, release identity and worked examples
+        id: navigation
+        if: steps.selection.outputs.required == 'true'
         shell: bash
         run: |
           python3 -I -B - "$RUNNER_TEMP/pages" <<'PY'
@@ -239,3 +262,79 @@ jobs:
                   raise SystemExit(f"Hook invocation confirmed? Expected '{expected}' for {example}.")
           print(f"Checked the assembled Markdown for Graphvon {version}.")
           PY
+
+      - name: Record why the documentation result applies
+        id: pages-result
+        env:
+          REQUIRED: ${{ steps.selection.outputs.required }}
+          ASSEMBLED: ${{ steps.assemble.outcome }}
+          CHECKED: ${{ steps.navigation.outcome }}
+        run: |
+          case "$REQUIRED/$ASSEMBLED/$CHECKED" in
+            true/success/success) echo "decision=verified" >> "$GITHUB_OUTPUT" ;;
+            false/skipped/skipped)
+              echo "No documentation inputs changed in the proposed merge."
+              echo "decision=unaffected" >> "$GITHUB_OUTPUT" ;;
+            *) exit 1 ;;
+          esac
+
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      revision: ${{ steps.verify.outputs.revision }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14.4'
+      - name: Install build dependencies
+        run: python3 -m pip install 'uv==0.12.8' 'PyYAML==6.0.4'
+      - name: Reproduce the package and test the release contracts
+        id: verify
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          notices=(
+            --notice guides=LICENSE --notice method=LICENSE --notice adopt=LICENSE
+            --notice documentation=LICENSE --notice templates=LICENSE
+            --notice git=LICENSE --notice codex=LICENSE
+          )
+          constraints="$RUNNER_TEMP/build-constraints.txt"
+          printf '%s\n' 'setuptools==84.2.1' > "$constraints"
+          export UV_CACHE_DIR="$RUNNER_TEMP/uv-cache"
+          for build in first second; do
+            python3 -I -B release/build.py "${notices[@]}" build \
+              --build-constraints "$constraints" --out-dir "$RUNNER_TEMP/$build"
+          done
+          version=$(python3 -I -B -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+          archive="graphvon-$version.tar"
+          cmp "$RUNNER_TEMP/first/$archive" "$RUNNER_TEMP/second/$archive"
+          cmp "$RUNNER_TEMP/first/$archive.sha256" "$RUNNER_TEMP/second/$archive.sha256"
+          read -r digest filename < "$RUNNER_TEMP/first/$archive.sha256"
+          python3 -I -B release/build.py "${notices[@]}" verify \
+            "$RUNNER_TEMP/first/$archive" --sha256 "$digest" --require-pair
+          python3 -I -B tests/test_release.py
+          echo "revision=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+
+  required:
+    name: Graphvon kit required
+    if: ${{ always() }}
+    needs: [pages-source, package]
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Require the applicable results for this revision
+        env:
+          PAGES_RESULT: ${{ needs.pages-source.result }}
+          DECISION: ${{ needs.pages-source.outputs.decision }}
+          PACKAGE_RESULT: ${{ needs.package.result }}
+          REVISION: ${{ needs.package.outputs.revision }}
+        run: |
+          test "$PAGES_RESULT" = success
+          test "$DECISION" = verified || test "$DECISION" = unaffected
+          test "$PACKAGE_RESULT" = success
+          test "$REVISION" = "$GITHUB_SHA"
