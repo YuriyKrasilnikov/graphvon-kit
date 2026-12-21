@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   pages-source:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
       decision: ${{ steps.pages-result.outputs.decision }}
@@ -279,7 +279,7 @@ jobs:
           esac
 
   package:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     outputs:
       revision: ${{ steps.verify.outputs.revision }}
