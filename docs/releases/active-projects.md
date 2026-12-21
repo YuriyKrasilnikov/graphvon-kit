@@ -1,4 +1,4 @@
-# Graphvon 0.4.0 release notes
+# Graphvon 0.0.0 release notes
 
 **Preview for active Git projects.**
 
