@@ -1,4 +1,4 @@
-"""Exercise the direct archive with an offline uv build and controlled components.
+"""Check the direct release archive with an offline uv build and controlled components.
 
 Run with the chosen Python and -I -B. The uv cache must contain the build backend.
 These checks do not install a package or qualify the real companion components.
