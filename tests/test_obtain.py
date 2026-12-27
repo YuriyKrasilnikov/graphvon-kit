@@ -71,20 +71,22 @@ class DirectObservationTests(unittest.TestCase):
         self.observer.return_value = {"checked": True}
 
     def installation(self, version):
-        from graphvon.transition import DIRECT_040, DIRECT_041
+        from graphvon.transition import DIRECT_040, DIRECT_041, DIRECT_050
 
         self.kit.version = version
-        self.kit.sha = {"0.3.0": obtain._MATERIAL_MANIFEST, "0.4.0": DIRECT_040, "0.4.1": DIRECT_041}[version]
+        self.kit.sha = {"0.3.0": obtain._MATERIAL_MANIFEST, "0.4.0": DIRECT_040, "0.4.1": DIRECT_041,
+                        "0.5.0": DIRECT_050}[version]
         archive = {"0.3.0": "7ef9caccc9c3114a0ead64c335ccd43cf8c1ef5d5baa5169008c2aa6d2752876",
                    "0.4.0": "fe63c529b7d90540cfe1713ec066c09be4e6cc8299ca3d090e4288a4b7bf4c6f",
-                   "0.4.1": "91700cc24ee57ef85dcf50f3435adb31038d03ca6ae5a5e6d90834619628617b"}[version]
+                   "0.4.1": "91700cc24ee57ef85dcf50f3435adb31038d03ca6ae5a5e6d90834619628617b",
+                   "0.5.0": "ebed3b5f44ee390a65adaef9970789134cd62aa83e24a9291fe2ee6c6953cf83"}[version]
         release = replace(obtain.Release.select(record(version), version, True),
                           archive_sha256=archive, wheel_sha256=obtain.digest(b"wheel"))
         return obtain.Installation(self.root, release, "", -1,
                                    {"bundle": str(self.bundle), "python": str(self.root / "venv/bin/python")})
 
     def test_archive_identity_is_checked_for_each_original_release_before_provider_use(self):
-        for version in ("0.3.0", "0.4.0", "0.4.1"):
+        for version in ("0.3.0", "0.4.0", "0.4.1", "0.5.0"):
             with self.subTest(version=version):
                 installed = self.installation(version)
                 self.assertTrue(installed.observation())
@@ -95,6 +97,13 @@ class DirectObservationTests(unittest.TestCase):
                     changed.observation()
                 self.observer.assert_not_called()
                 self.assertEqual(snapshot(self.root), before)
+
+    def test_050_rejects_unpublished_manifest_before_provider_use(self):
+        installed = self.installation("0.5.0")
+        self.kit.sha = "0" * 64
+        with self.assertRaisesRegex(Refusal, "matching published"):
+            installed.observation()
+        self.observer.assert_not_called()
 
     def test_041_keeps_original_selection_and_manifest_bound(self):
         installed = self.installation("0.4.1")

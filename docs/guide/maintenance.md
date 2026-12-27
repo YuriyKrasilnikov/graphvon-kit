@@ -1,24 +1,28 @@
-# Maintain Graphvon 0.5.0 preview
+# Maintain Graphvon 0.5.1 preview
+
+<a id="maintain-graphvon-050-preview"></a>
 
 <a id="maintain-graphvon-041-preview"></a>
 
-Open the [Graphvon 0.5.0 release record](https://github.com/YuriyKrasilnikov/graphvon-kit/releases/tag/v0.5.0). Stop if the preview or its required files are unavailable. For a first installation, use Bash at the root of a Linux Git checkout with one worktree and free default hook slots. Have Python 3.11 or later, uv, sha256sum, Git with `git hook run`, authenticated GitHub CLI read access and an approved PyYAML source ready.
+Open the [Graphvon 0.5.1 release record](https://github.com/YuriyKrasilnikov/graphvon-kit/releases/tag/v0.5.1). Stop if the preview or its required files are unavailable. For a first installation, use Bash at the root of a Linux Git checkout with one worktree and free default hook slots. Have Python 3.11 or later, uv, sha256sum, Git with `git hook run`, authenticated GitHub CLI read access and an approved PyYAML source ready.
 
-For a new checkout use the starter command in that record. Check that it verifies the wheel against **Wheel SHA-256** before launch and selects `--preview 0.5.0 --starter`. Review the files, method and hooks before typing `apply`. Press Enter to stop. For offline setup save the full response from `gh api repos/YuriyKrasilnikov/graphvon-kit/releases/tags/v0.5.0` at a fresh absolute path, verify the installation tar against **Archive SHA-256** before extracting it and check its full **Source revision** and wheel digest. Stop on any mismatch. GitHub source snapshots omit the built wheel.
+For a new checkout use the starter command in that record. Check that it verifies the wheel against **Wheel SHA-256** before launch and selects `--preview 0.5.1 --starter`. Review the files, method and hooks before typing `apply`. Press Enter to stop. For offline setup save the full response from `gh api repos/YuriyKrasilnikov/graphvon-kit/releases/tags/v0.5.1` at a fresh absolute path, verify the installation tar against **Archive SHA-256** before extracting it and check its full **Source revision** and wheel digest. Stop on any mismatch. GitHub source snapshots omit the built wheel.
 
-Use the [0.5.0 release notes](../releases/active-projects.md) to distinguish intended release behavior from qualified operations. [Install from verified inputs](installation.md#start-the-050-preview-without-a-source-checkout) and keep each older archive's own guide. The original 0.2.0 routes below remain applicable to that installation.
+Use the [0.5.1 release notes](../releases/active-projects.md) to distinguish intended release behavior from qualified operations. [Install from verified inputs](installation.md#start-the-051-preview-without-a-source-checkout) and keep each older archive's own guide. The original 0.2.0 routes below remain applicable to that installation.
 
 <a id="operate-and-return-from-the-041-preview"></a>
 
-## Operate and return from the 0.5.0 preview
+<a id="operate-and-return-from-the-050-preview"></a>
+
+## Operate and return from the 0.5.1 preview
 
 Recover the actual installation handoff before changing anything: entry version, project-selected release, proposed target, archive and wheel identities, original profile, method decisions, dependencies, bindings and unresolved observations. Inspect the current files and surviving journal. A missing pin, matching bytes or an empty directory alone does not establish ownership. Preserve project edits, independently owned checks and every unsettled recovery input.
 
 For the [source-free route](installation.md#short-source-free-starter), retain the trusted launcher wheel and target record independently. Repeat the original exact target and selection: `--starter` includes Git checks, skills and templates, `--git` is minimal, and `--profile` uses project-owned choices. Codex activation remains a separate reviewed action. `--global-tool` changes the user-level command through uv; it is separate from project setup and leaves project pins independently selected. A clean repeat must not be treated as evidence that every global replacement or shared transition is qualified.
 
-The existing private-pair commands below describe their own supported conditions. For manual 0.3.0, 0.4.0 or 0.4.1 installations, shared worktrees and active clients, verify the matching CLI, consumers and effective checks together before switching. A newer global command does not itself migrate those consumers. Keep the original client usable while an affected transition is pending.
+The existing private-pair commands below describe their own supported conditions. For manual 0.3.0, 0.4.0, 0.4.1 or 0.5.0 installations, shared worktrees and active clients, verify the matching CLI, consumers and effective checks together before switching. A newer global command does not itself migrate those consumers. Keep the original client usable while an affected transition is pending.
 
-The archive guide records the 0.5.0 entry interfaces: manual `--switch` with `--from-bundle`, `--from-python`, `--from-record` and the full profile; group transfer with the profile and applicable `--codex-settings`; initial shared setup with `--shared-python`; and the current separate `--global-tool` operation. The newer direct transition executor retains `preview`, `apply`, `resume` and `--reverse`. A common executor may remain on a different version from a local selection; qualify that combination before relying on the `--shared-python` transfer parameter. Use historical examples only with the versions and recovery inputs they describe.
+The archive guide records the 0.5.1 entry interfaces: manual `--switch` with `--from-bundle`, `--from-python`, `--from-record` and the full profile; group transfer with the profile and applicable `--codex-settings`; initial shared setup with `--shared-python`; and the current separate `--global-tool` operation. The newer direct transition executor retains `preview`, `apply`, `resume` and `--reverse`. A common executor may remain on a different version from a local selection; qualify that combination before relying on the `--shared-python` transfer parameter. Use historical examples only with the versions and recovery inputs they describe.
 
 | Stage | Required observation before continuing |
 | --- | --- |
@@ -38,15 +42,19 @@ Before the actual delivery effect, run `require-completion --input …` with ver
 
 In an earlier disposable native-client trial, the installed Stop handler requested one continuation and then stopped after a second incomplete response. The first message reached the transport and the task remained unaccepted. This observation does not qualify every client or replace the explicit check before delivery.
 
-## Update a project to 0.5.0
+<a id="update-a-project-to-050"></a>
 
-Keep the original checkout, release record, interpreter, bundle, profile, decisions and recovery journal. Keep both installations and dependency supplies through the return test. Use the verified 0.5.0 launcher in the original Git root. For a settled selection managed by `graphvon-obtain` with one worktree and the supplied Git pair, preview with `graphvon-obtain --switch --preview 0.5.0`. Updating the global tool alone leaves project versions unchanged.
+## Update a project to 0.5.1
 
-For a compatible manual 0.4.1, 0.4.0 or 0.3.0 installation with the supplied pair and a settled version 2 journal, add `--from-bundle "$prior_bundle" --from-python "$prior_python" --from-record "$previous_record" --profile "$profile"` with the original absolute paths and full selection. For active clients and shared hooks, review the additional inventory and executor inputs in **Check transfer interfaces together** in the 0.5.0 archive guide. Use the original 0.2.0 guide for 0.2.0.
+For 0.5.0, use the verified 0.5.1 launcher with the authentic original kit. Updating the launcher alone leaves project selections unchanged. The separate `--recover` command applies only to direct 0.4.0 and 0.4.1 installations.
 
-Check the proposed source, destination and affected consumers. Pause writers and dependent events before repeating the reviewed command with `--coordinated`. After a switch, check the interpreter, index and actual client registrations. With the supplied local pair, run `graphvon-obtain --check-git --preview 0.5.0 --message "$message"` using an approved message file at an absolute path. Inspect both decisions and test a refusal and corrected retry in a disposable checkout.
+Keep the original checkout, release record, interpreter, bundle, profile, decisions and recovery journal. Keep both installations and dependency supplies through the return test. Use the verified 0.5.1 launcher in the original Git root. For a settled 0.3.0, 0.4.0, 0.4.1 or 0.5.0 selection managed by `graphvon-obtain` with one worktree and the supplied Git pair, preview with `graphvon-obtain --switch --preview 0.5.1`.
 
-Finish any pending switch before returning. With the same launcher, preview the saved selection using its exact earlier version and record, for example `graphvon-obtain --switch --preview 0.4.1 --record "$previous_record"`. Review again before adding `--coordinated`, then repeat the checks. Earlier releases cannot read new project roles or a partial event selection. Keep the original compatible profile for the round trip.
+For a compatible manual 0.5.0, 0.4.1, 0.4.0 or 0.3.0 installation with the supplied pair and a settled version 2 journal, add `--from-bundle "$prior_bundle" --from-python "$prior_python" --from-record "$previous_record" --profile "$profile"` with the original absolute paths and full selection. For active clients and shared hooks, review the additional inventory and executor inputs in **Check transfer interfaces together** in the 0.5.1 archive guide. Use the original 0.2.0 guide for 0.2.0.
+
+Check the proposed source, destination and affected consumers. Pause writers and dependent events before repeating the reviewed command with `--coordinated`. After a switch, check the interpreter, index and actual client registrations. With the supplied local pair, run `graphvon-obtain --check-git --preview 0.5.1 --message "$message"` using an approved message file at an absolute path. Inspect both decisions and test a refusal and corrected retry in a disposable checkout.
+
+Finish any pending switch before returning. With the same launcher, preview the saved selection using its exact earlier version and record, for example `graphvon-obtain --switch --preview 0.4.1 --record "$previous_record"`. Review again before adding `--coordinated`, then repeat the checks. The 0.3.0 and 0.4.x releases cannot read new project roles or a partial event selection. Keep the original compatible profile for the round trip.
 
 ## Original 0.2.0 installation identity
 
@@ -75,7 +83,7 @@ Before changing anything, coordinate with other editors to prevent overlapping w
 
 For a checkout set up with `graphvon.obtain`, return to the same Git root. If the verified pair blocked only because required files were missing from the index, review and stage just the approved paths. Run `git hook run pre-commit` directly. Check the exit status and the selected handler's decision. A warning needs review. An inactive or silent handler leaves the check unconfirmed even on exit zero.
 
-To recheck the installation and both bindings from a fresh shell, use the verified installed 0.5.0 entry and trusted launcher environment from [installation](installation.md). For the retained minimal 0.3.0 `--git` example, repeat
+To recheck the installation and both bindings from a fresh shell, use the verified installed 0.5.1 entry and trusted launcher environment from [installation](installation.md). For the retained minimal 0.3.0 `--git` example, repeat
 
 ```bash
 graphvon-obtain --preview 0.3.0 --git --apply
@@ -153,7 +161,7 @@ If the checkout has no pin, check the Git root and inspect any earlier adoption 
 
 ### Withdraw the entry's selection
 
-The published 0.2.0 client omits the removal order and file identities needed by `--withdraw` and `--rebind`. Keep the pin and private installation. Use its own `venv/bin/python -I -B -m graphvon.adopt` with that directory's `bundle` and `selection.json`. Follow “Use the original 0.2.0 client” in the 0.5.0 archive's `release/README.md` for coordinated manual removal or restoration. Preserve required checks and verify the result before resuming work.
+The published 0.2.0 client omits the removal order and file identities needed by `--withdraw` and `--rebind`. Keep the pin and private installation. Use its own `venv/bin/python -I -B -m graphvon.adopt` with that directory's `bundle` and `selection.json`. Follow “Use the original 0.2.0 client” in the 0.5.1 archive's `release/README.md` for coordinated manual removal or restoration. Preserve required checks and verify the result before resuming work.
 
 For the published 0.3.0 starter, inspect the effects from the original Git root using a trusted launcher outside the selected installation. Keep the original version choice and profile.
 
@@ -219,7 +227,7 @@ Preserve tighter permissions. Setup can reuse byte-identical project copies of a
 
 ## Switch versions or return to a previous selection
 
-**Transition procedure for direct installations.** Pinned entry users can use the procedure above. The published 0.2.0 preview has a different recovery contract. Verify both installations separately and rehearse both directions in a disposable project. Normally both kits must supply matching transition clients. For the verified original 0.3.0, 0.4.0 and 0.4.1 kits, use the 0.5.0 transition client for both directions. Keep the original paths and use the `--reverse` commands below to return. Ordinary adoption keeps a different release in comparison mode.
+**Transition procedure for direct installations.** Pinned entry users can use the procedure above. The published 0.2.0 preview has a different recovery contract. Verify both installations separately and rehearse both directions in a disposable project. Normally both kits must supply matching transition clients. For the verified original 0.3.0, 0.4.0, 0.4.1 and 0.5.0 kits, use the 0.5.1 transition client for both directions. Keep the original paths and use the `--reverse` commands below to return. Ordinary adoption keeps a different release in comparison mode.
 
 Each environment needs exactly one installed Graphvon distribution matching its kit. If a competing version appears, preserve the current selection and recovery journal. Restore the affected environment from its verified kit and obtain a fresh preview before continuing in either direction.
 
@@ -255,9 +263,9 @@ After `done` or `unchanged`, check the destination in a fresh shell.
 
 Compare any gaps with the deliberate omissions. Read the adapted forms and decisions, invoke the selected skills and repeat allowed and refused examples for each active event. Check a neighboring checkout with its own client. With matching transition clients, exchange the two environment and bundle pairs after completion, rebuild the array and repeat preview, approval, application and verification to return. A return preserves files handed to the project. It cannot reinstate a former deletion claim.
 
-**Original 0.3.0 kit.** The exact published kit has a version 2 journal and no transition command. Keep it in `prior_venv` and `prior_bundle`. Use the verified newer client for every transition command, preserving the method, decisions, selection and ownership evidence. Material-only transfer still requires no Git or Codex controls and permits linked worktrees. The retained private-pair example below uses one worktree with the complete supplied private pair and no client registrations. It replaces only those two handlers and their generated profile, validating both providers in their own environments. For shared setups or active clients, use the [coordinated procedure](#operate-and-return-from-the-050-preview) and the archive guide's applicable shared-executor and client-inventory inputs instead. Check every affected consumer afterwards. In the private-pair example, check that project files stay in place, review adapted forms and skills retained as project content, and stop if replacement or a shared claim exceeds that plan.
+**Original 0.3.0 kit.** The exact published kit has a version 2 journal and no transition command. Keep it in `prior_venv` and `prior_bundle`. Use the verified newer client for every transition command, preserving the method, decisions, selection and ownership evidence. Material-only transfer still requires no Git or Codex controls and permits linked worktrees. The retained private-pair example below uses one worktree with the complete supplied private pair and no client registrations. It replaces only those two handlers and their generated profile, validating both providers in their own environments. For shared setups or active clients, use the [coordinated procedure](#operate-and-return-from-the-051-preview) and the archive guide's applicable shared-executor and client-inventory inputs instead. Check every affected consumer afterwards. In the private-pair example, check that project files stay in place, review adapted forms and skills retained as project content, and stop if replacement or a shared claim exceeds that plan.
 
-To return to the original 0.3.0, 0.4.0 or 0.4.1 kit, keep the same paths and `pair` and preview the opposite direction.
+To return to the original 0.3.0, 0.4.0, 0.4.1 or 0.5.0 kit, keep the same paths and `pair` and preview the opposite direction.
 
 ```bash
 "$venv/bin/python" -I -B -m graphvon.transition preview "${pair[@]}" --reverse
@@ -301,7 +309,7 @@ For partial removal, repeat `--only` for each approved key, detaching consumers 
 
 **Check the archive revision first.** The published 0.2.0 preview can leave empty `graphvon/adoption` and `graphvon` directories under the Git directory. Leave them in place until the checkout owner can establish their origin and remaining uses. The following cleanup behavior belongs to the preview; confirm its actual version and digest. Use each installation’s own interpreter, inputs and archive guide.
 
-For 0.5.0, review `retained` in a fresh `plan` alongside each item’s owner, `local_bytes`, `withdrawal.consumers` and the `unmapped` list. Compare the journal’s `recorded_targets` with the current mappings. If a guide still uses the file originally supplied for a task, restore the guide’s mapping and withdraw its binding first. Omitting the guide from the selection leaves its claim in force.
+For 0.5.1, review `retained` in a fresh `plan` alongside each item’s owner, `local_bytes`, `withdrawal.consumers` and the `unmapped` list. Compare the journal’s `recorded_targets` with the current mappings. If a guide still uses the file originally supplied for a task, restore the guide’s mapping and withdraw its binding first. Omitting the guide from the selection leaves its claim in force.
 
 Keep the journal and prior settings while any binding or recovery step remains. Stop competing writers and settle active users of the affected paths before approving `remove --coordinated` with the current `removal_id`. Keep that window through readback.
 
@@ -318,9 +326,54 @@ Verify restored settings and independent hooks. The report measures individual i
 3. Confirm the handoff or retention of the project file before saving the approved revision. Update the selection's `method` and affected `sources` paths, revisions and SHA-256 values. Preview again and check the owner, decisions and dependencies. Obtain fresh approval and apply with the new `plan_id`.
 4. Run `verify`. Check the effective method against the approved bytes and any generated `method_sha256`. Recheck affected practices with current evidence, invoke the selected skills and repeat the allowed and refused events after confirming activation. Resume only the work those results support.
 
+## Finish shared Git withdrawal
+
+Graphvon 0.5.1 fixes a problem when the last worktree stops using shared Git hooks. If the checkout and the shared interpreter used different Graphvon versions, removal could delete both hooks and then stop with the local profile still installed.
+
+If removal left the profile but both hooks are missing, pause commits across the affected worktrees. A remaining profile cannot enforce those checks. Keep the original checkout, interpreters, profile and journal.
+
+For a 0.4.1 or 0.5.0 checkout using an earlier shared interpreter, use the procedure below for **full removal only**. Do not add `--only`.
+
+- **Both hooks still installed.** Use the verified 0.5.1 client from the start. It checks the recorded executor when retiring the last selection, even when the executor and local versions differ.
+- **Removal already interrupted.** If both hooks and the common record are gone but the local profile remains, use the same original inputs to finish the withdrawal. Stop if the plan cannot confirm them.
+
+Keep the verified 0.5.1 maintenance environment separate from both old installations. At the original Git root, set these absolute paths.
+
+| Variable | Original input or tool |
+| --- | --- |
+| `venv` | The verified 0.5.1 maintenance environment |
+| `old_bundle` | The original checkout’s unpacked 0.4.1 or 0.5.0 bundle, verified against its own release record |
+| `old_python` | That local installation’s original `bin/python`, compatible with the maintenance operation |
+| `shared_python` | The recorded common interpreter, for example the original 0.4.0 `bin/python` |
+| `profile` | The original full selection file |
+| `codex_settings` | The original settings inventory when the selection includes Codex |
+
+Confirm the operating user and both owners. Inventory the registered worktrees, their active consumers and the effective Git hook paths. Compare the checkout’s `graphvon/adoption/state.json` and `profile.json` under its Git directory with the common `graphvon-shared/pair/state.json` and both hook slots. In the interrupted last removal, the common record and both hooks may already be absent. Preserve the surviving evidence. Do not edit the journal, replace an interpreter or recreate missing hooks by hand.
+
+Use the original inputs with 0.5.1. Omit the `--codex-settings` line if the selection excludes Codex. Leave out `--client-bundle`. Keep all original flags for both the plan and the full removal.
+
+```bash
+original=(
+  --bundle "$old_bundle"
+  --material-python "$old_python"
+  --shared-python "$shared_python"
+  --profile "$profile"
+  --codex-settings "$codex_settings"
+)
+"$venv/bin/python" -I -B -m graphvon.adopt plan "${original[@]}"
+```
+
+Check the planned removals, retained files and client changes. Stop for any conflict, unknown owner, changed input or unexpected deletion. Full removal can delete untracked supplied materials. Agree on a maintenance window with every affected owner. Pause writers, Git events and worktree changes across the group before writing. Repeat the plan, review all effects and approve the fresh `removal_id`.
+
+For approved full removal, repeat that invocation with `remove` in place of `plan` and append `--plan "$removal_id" --coordinated --shared-owner` using the freshly approved ID. See **Finish shared Git withdrawal** in the 0.5.1 archive guide for the full command.
+
+Check the result against the files. For full removal require `done`, no remaining local bindings and no local profile or adoption journal. If another selection remains, confirm both hooks and the common record survive and exercise both events there. After the final selection, verify both slots are free and the common record is gone. Check retained project materials, unrelated hooks and actual client settings.
+
+A direct version switch involving three distinct releases is unsupported. For a new shared setup, activate 0.5.1 separately with an independent common interpreter running the same version. Before resuming work, verify the selected Git and client checks with an allowed case, a refusal and a corrected retry.
+
 ## Linked worktrees in the preview
 
-This procedure applies only to the 0.5.0 `--shared-python` selection. Keep the published 0.2.0 recovery procedure separate. Use the verified 0.5.0 installation, original selection, trusted common interpreter and any required client inventory from [installation](installation.md). Pause other writers, commits and worktree changes across the repository.
+The following setup examples use the 0.5.1 `--shared-python` selection. For interrupted removal with older materials, use **Finish shared Git withdrawal** above. Keep the published 0.2.0 recovery procedure separate. Use the verified 0.5.1 installation, original selection, trusted common interpreter and any required client inventory from [installation](installation.md). Pause other writers, commits and worktree changes across the repository.
 
 From each affected root inspect `git rev-parse --git-common-dir`, the two effective hook paths and the checkout's private profile and journal. The common directory holds `graphvon-shared/pair/state.json` while the pair is managed. Preserve both private parent directories, their permissions and any other contents. The main checkout's `graphvon/adoption` records can be retired while a linked checkout still needs the common record. For a selection with the client deferred, preview as follows.
 
@@ -361,7 +414,7 @@ Compare the staged change and commit explanation with the original plan. In the 
 
 ## Checkout inspection
 
-Graphvon 0.5.0 can inspect a checkout offline from a second, healthy installation. The published 0.2.0 preview lacks this operation. Keep using its own release instructions for changes. In a fresh shell, set `project` to the receiving Git root and `venv` to the healthy 0.5.0 installation's absolute environment path. Keep the original environment path for maintenance.
+Graphvon 0.5.1 can inspect a checkout offline from a second, healthy installation. The published 0.2.0 preview lacks this operation. Keep using its own release instructions for changes. In a fresh shell, set `project` to the receiving Git root and `venv` to the healthy 0.5.1 installation's absolute environment path. Keep the original environment path for maintenance.
 
 ```bash
 cd "$project" || exit 1
@@ -402,7 +455,7 @@ until the change is approved.
 ## Review a direct 0.4.0 or 0.4.1 installation in place
 
 Keep the original checkout, version 2 recovery record, distribution and
-environment. Use an independently verified 0.5.0 entry with a compatible
+environment. Use an independently verified 0.5.1 entry with a compatible
 Python interpreter. For a settled, single-checkout installation with the
 supplied local Git pair, run `graphvon-obtain --recover --from-bundle "$prior_bundle" --from-python "$prior_python" --profile "$profile"` at the original Git root. Include
 `--codex-settings "$settings"` for a selected client. Review the proposed

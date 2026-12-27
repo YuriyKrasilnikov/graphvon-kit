@@ -8,7 +8,7 @@ indicated operation (apply or resume) with --plan ID --coordinated only after
 approval and while other writers and Git events are paused. Keep both
 installations available.
 Reverse an ordinary switch by exchanging the installations and previewing again.
-For the published 0.3.0, 0.4.0 and 0.4.1 kits, keep the newer client and
+For the published 0.3.0, 0.4.0, 0.4.1 and 0.5.0 kits, keep the newer client and
 add --reverse instead. On return to 0.3.0 registered client checks retain
 their newer verified release.
 Supply --codex-settings for an existing client and --shared-python for a common
@@ -66,6 +66,18 @@ DIRECT_040 = "e6aa9e7e6b7fa552ecf8804c50d81cf0909f408629389ab51bc35809a21c93a2"
 DIRECT_041 = "59345eaefd643454203a9001108efa1cc7a14b0da75ef625050f7dcdf9a0e512"
 _DIRECT_04 = {DIRECT_040: "0.4.0", DIRECT_041: "0.4.1"}
 _READERS_04 = _COMMON - {"adopt.py", "transition.py"}
+# This release already supports project roles. Keep it outside the older
+# selection restrictions and the independent in-place recovery contract.
+DIRECT_050 = "2ebdeaff7fb44c711a27552abc2204bb484b9c7f2f62b98e867281dd0421fa6d"
+
+
+def _reverse_transition(source: str, target: str) -> bool:
+    """Choose which checked installation must supply the transition client."""
+    if target == _MATERIAL_MANIFEST:
+        return True
+    if source == _MATERIAL_MANIFEST or source in _DIRECT_04:
+        return False
+    return target in _DIRECT_04 or (target == DIRECT_050 and source != DIRECT_050)
 
 
 def _node(path: Path) -> list[int]:
@@ -222,8 +234,12 @@ def _check_readers(source: Installation, target: Installation, before: dict, aft
     if _MATERIAL_MANIFEST in (before["manifest"], after["manifest"]):
         return  # The separate 0.3.0 material contract applies.
     required = _COMMON
-    if (before["manifest"] in _DIRECT_04) != (after["manifest"] in _DIRECT_04):
-        client = target if before["manifest"] in _DIRECT_04 else source
+    original, destination = before["manifest"], after["manifest"]
+    if _reverse_transition(original, destination) or _reverse_transition(destination, original):
+        client = source if _reverse_transition(original, destination) else target
+        if (DIRECT_050 in (original, destination) and original not in _DIRECT_04
+                and destination not in _DIRECT_04 and client.runtime.version != "0.5.1"):
+            raise Refusal("Use the verified 0.5.1 client for the published 0.5.0 installation.")
         if client.runtime != Runtime.selected():
             raise Refusal("Use the verified newer transition client in both directions.")
         required = _READERS_04
@@ -1338,8 +1354,8 @@ def main(argv: list[str] | None = None) -> int:
         before = Installation(source.folder, previous)
         after = Installation(args.bundle.absolute(), runtime)
         if args.reverse:
-            if source.sha != _MATERIAL_MANIFEST and source.sha not in _DIRECT_04:
-                raise Refusal("--reverse requires a reviewed 0.3.0, 0.4.0 or 0.4.1 kit.")
+            if source.sha not in {_MATERIAL_MANIFEST, *_DIRECT_04, DIRECT_050}:
+                raise Refusal("--reverse requires a reviewed 0.3.0, 0.4.0, 0.4.1 or 0.5.0 kit.")
             before, after = after, before
         if args.operation == "compare":
             result = compare(Path.cwd(), before, after, args.profile.absolute(),

@@ -2,13 +2,15 @@
 
 Graphvon helps a team turn a request into a task, choose checks and leave a result another contributor can verify. A new project can choose or adapt the starter practices. An established project can fill one gap and keep its working checks.
 
+Graphvon 0.5.1 fixes a problem when the last worktree stops using shared Git hooks. If the checkout and the shared interpreter used different Graphvon versions, removal could delete both hooks and then stop with the local profile still installed. If removal left the profile but both hooks are missing, pause commits across the affected worktrees. A remaining profile cannot enforce those checks. Keep the original checkout, interpreters, profile and journal. See [Finish shared Git withdrawal](release/README.md#finish-shared-git-withdrawal) before retrying.
+
 ## Installation
 
-Open the [Graphvon 0.5.0 release record](https://github.com/YuriyKrasilnikov/graphvon-kit/releases/tag/v0.5.0). Stop if the preview or its required files are unavailable. For a first installation, use Bash at the root of a Linux Git checkout with one worktree and free default hook slots. Have Python 3.11 or later, uv, sha256sum, Git with `git hook run`, authenticated GitHub CLI read access and an approved PyYAML source ready.
+Open the [Graphvon 0.5.1 release record](https://github.com/YuriyKrasilnikov/graphvon-kit/releases/tag/v0.5.1). Stop if the preview or its required files are unavailable. For a first installation, use Bash at the root of a Linux Git checkout with one worktree and free default hook slots. Have Python 3.11 or later, uv, sha256sum, Git with `git hook run`, authenticated GitHub CLI read access and an approved PyYAML source ready.
 
-For a new checkout use the starter command in that record. Check that it verifies the wheel against **Wheel SHA-256** before launch and selects `--preview 0.5.0 --starter`. Review the files, method and hooks before typing `apply`. Press Enter to stop. For offline setup save the full response from `gh api repos/YuriyKrasilnikov/graphvon-kit/releases/tags/v0.5.0` at a fresh absolute path, verify the installation tar against **Archive SHA-256** before extracting it and check its full **Source revision** and wheel digest. Stop on any mismatch. GitHub source snapshots omit the built wheel.
+For a new checkout use the starter command in that record. Check that it verifies the wheel against **Wheel SHA-256** before launch and selects `--preview 0.5.1 --starter`. Review the files, method and hooks before typing `apply`. Press Enter to stop. For offline setup save the full response from `gh api repos/YuriyKrasilnikov/graphvon-kit/releases/tags/v0.5.1` at a fresh absolute path, verify the installation tar against **Archive SHA-256** before extracting it and check its full **Source revision** and wheel digest. Stop on any mismatch. GitHub source snapshots omit the built wheel.
 
-**Graphvon 0.5.0 preview.** Download `graphvon-0.5.0.tar` and `graphvon-0.5.0.tar.sha256` from that release and [verify its inputs](release/README.md#bootstrap-an-exact-preview-with-standard-tools). The shipped guide describes [transfer interfaces](release/README.md#check-transfer-interfaces-together) and their limits.
+**Graphvon 0.5.1 preview.** Download `graphvon-0.5.1.tar` and `graphvon-0.5.1.tar.sha256` from that release and [verify its inputs](release/README.md#bootstrap-an-exact-preview-with-standard-tools). The shipped guide describes [transfer interfaces](release/README.md#check-transfer-interfaces-together) and their limits.
 
 Before the first offline use, follow [Save the REST release record](release/README.md#save-the-rest-release-record): save the full `gh api` response at a fresh absolute path in the initial download directory. `gh release view --json` is display-only and cannot supply `--record`. Check the exact tag, draft/preview flags, release identity and **Verified inputs** there.
 
@@ -18,11 +20,11 @@ After verification, set `wheel` to the trusted launcher's absolute wheel path, k
 UV_FIND_LINKS="$supply" UV_NO_INDEX=1 \
   uv tool run --offline --no-config --no-python-downloads \
     --python "$python_executable" --from "$wheel" \
-    graphvon-obtain --preview 0.5.0 --starter \
+    graphvon-obtain --preview 0.5.1 --starter \
     --record "$record" --offline "$supply" --apply
 ```
 
-Omit `--apply` to preview; approve the complete plan before applying. No Graphvon checkout or global command installation is needed. In 0.5.0, `--starter` selects the method, Git pair, skills and templates. Codex remains a separate reviewed activation. `--git` is minimal and omits skills and templates; `--profile` preserves the project's own selection. The first Git check can ask you to review and stage the selected materials. Repeat the check on your actual index. Follow the shipped guide to [launch the trusted wheel](release/README.md#launch-the-trusted-wheel-without-a-global-installation) and [review and run the first check](release/README.md#review-and-run-the-first-check), including a refused Git check and valid retry.
+Omit `--apply` to preview; approve the complete plan before applying. No Graphvon checkout or global command installation is needed. In 0.5.1, `--starter` selects the method, Git pair, skills and templates. Codex remains a separate reviewed activation. `--git` is minimal and omits skills and templates; `--profile` preserves the project's own selection. The first Git check can ask you to review and stage the selected materials. Repeat the check on your actual index. Follow the shipped guide to [launch the trusted wheel](release/README.md#launch-the-trusted-wheel-without-a-global-installation) and [review and run the first check](release/README.md#review-and-run-the-first-check), including a refused Git check and valid retry.
 
 Keep three identities separate: the installed command (`entry`), the project's selected release and interpreter, and the requested target. Installing a newer command leaves project selections unchanged. Request a preview by exact version; an empty stable channel never selects one. Do not use the old 0.3.0 wheel to run a command it does not contain.
 
@@ -31,7 +33,7 @@ Keep three identities separate: the installed command (`entry`), the project's s
 An analyst needs an older report to show the same currency in preview and export. If a planner drops the step that opens the old file, the team could finish every listed task and still miss the request.
 
 1. Open [Check priorities and learn from a missed case](docs/method/README.md#check-priorities-and-learn-from-a-missed-case) in the extracted archive. Copy the two examples into a private directory as `order.json` and `state.json`. Keep the owner's order separate from the plan.
-2. Use `graphvon-evidence` from a verified 0.5.0 environment. The starter leaves global commands unchanged. For a separate installation, use **Install and preview** in the archive guide and run its `bin/graphvon-evidence` by absolute path. From the example directory run the two commands below.
+2. Use `graphvon-evidence` from a verified 0.5.1 environment. The starter leaves global commands unchanged. For a separate installation, use **Install and preview** in the archive guide and run its `bin/graphvon-evidence` by absolute path. From the example directory run the two commands below.
 3. Save the first command's `basis` value. Expect the second to report `incomplete` with exit 1. Read the proposed work and independent review in `schedule`. In a trial copy, remove the `open` action from the plan alone. Repeat the second command and look for `missing_action` and an investigation in `learning.proposals`.
 4. Restore the plan and follow the guide's example with the original basis and both observations. Expect `complete` with exit 0. Invalid input gives exit 2. For real work, keep actual evidence and check the reviewer and recipient independently.
 
@@ -42,15 +44,19 @@ graphvon-evidence coordinate --order "$PWD/order.json" --state "$PWD/state.json"
 
 Repeat the second command after a change, a handoff or a refusal. Keep the original basis on old observations. The report uses supplied facts and estimates. It cannot monitor work, assign people, grant permission or establish delivery. An owner can accept a proposed check on a new revision, then verify it against the missed case and a working example. Keep the separate completion check.
 
-## Update a project to 0.5.0
+<a id="update-a-project-to-050"></a>
 
-Keep the original checkout, release record, interpreter, bundle, profile, decisions and recovery journal. Keep both installations and dependency supplies through the return test. Use the verified 0.5.0 launcher in the original Git root. For a settled selection managed by `graphvon-obtain` with one worktree and the supplied Git pair, preview with `graphvon-obtain --switch --preview 0.5.0`. Updating the global tool alone leaves project versions unchanged.
+## Update a project to 0.5.1
 
-For a compatible manual 0.4.1, 0.4.0 or 0.3.0 installation with the supplied pair and a settled version 2 journal, add `--from-bundle "$prior_bundle" --from-python "$prior_python" --from-record "$previous_record" --profile "$profile"` with the original absolute paths and full selection. For active clients and shared hooks, review the additional inventory and executor inputs in **Check transfer interfaces together** in the 0.5.0 archive guide. Use the original 0.2.0 guide for 0.2.0.
+For 0.5.0, use the verified 0.5.1 launcher with the authentic original kit. Updating the launcher alone leaves project selections unchanged. The separate `--recover` command applies only to direct 0.4.0 and 0.4.1 installations.
 
-Check the proposed source, destination and affected consumers. Pause writers and dependent events before repeating the reviewed command with `--coordinated`. After a switch, check the interpreter, index and actual client registrations. With the supplied local pair, run `graphvon-obtain --check-git --preview 0.5.0 --message "$message"` using an approved message file at an absolute path. Inspect both decisions and test a refusal and corrected retry in a disposable checkout.
+Keep the original checkout, release record, interpreter, bundle, profile, decisions and recovery journal. Keep both installations and dependency supplies through the return test. Use the verified 0.5.1 launcher in the original Git root. For a settled 0.3.0, 0.4.0, 0.4.1 or 0.5.0 selection managed by `graphvon-obtain` with one worktree and the supplied Git pair, preview with `graphvon-obtain --switch --preview 0.5.1`.
 
-Finish any pending switch before returning. With the same launcher, preview the saved selection using its exact earlier version and record, for example `graphvon-obtain --switch --preview 0.4.1 --record "$previous_record"`. Review again before adding `--coordinated`, then repeat the checks. Earlier releases cannot read new project roles or a partial event selection. Keep the original compatible profile for the round trip.
+For a compatible manual 0.5.0, 0.4.1, 0.4.0 or 0.3.0 installation with the supplied pair and a settled version 2 journal, add `--from-bundle "$prior_bundle" --from-python "$prior_python" --from-record "$previous_record" --profile "$profile"` with the original absolute paths and full selection. For active clients and shared hooks, review the additional inventory and executor inputs in **Check transfer interfaces together** in the 0.5.1 archive guide. Use the original 0.2.0 guide for 0.2.0.
+
+Check the proposed source, destination and affected consumers. Pause writers and dependent events before repeating the reviewed command with `--coordinated`. After a switch, check the interpreter, index and actual client registrations. With the supplied local pair, run `graphvon-obtain --check-git --preview 0.5.1 --message "$message"` using an approved message file at an absolute path. Inspect both decisions and test a refusal and corrected retry in a disposable checkout.
+
+Finish any pending switch before returning. With the same launcher, preview the saved selection using its exact earlier version and record, for example `graphvon-obtain --switch --preview 0.4.1 --record "$previous_record"`. Review again before adding `--coordinated`, then repeat the checks. The 0.3.0 and 0.4.x releases cannot read new project roles or a partial event selection. Keep the original compatible profile for the round trip.
 
 ## Historical 0.2.0 manual installation
 
@@ -94,7 +100,7 @@ Before actual delivery, call `require-completion --input …` with version 2 del
 
 ## Obtain a release for Git checks
 
-Graphvon 0.5.0 supplies the installed `graphvon-obtain` command alongside the five existing commands. Install a separately verified wheel using the archive guide, then open a fresh shell and check which `graphvon-obtain` it resolves. Its operational work uses its own interpreter with `-I -B`. Use a trusted Python startup environment, as in the launcher checks in the archive guide. No source checkout or manual interpreter selection is needed for the installed command.
+Graphvon 0.5.1 supplies the installed `graphvon-obtain` command alongside the five existing commands. Install a separately verified wheel using the archive guide, then open a fresh shell and check which `graphvon-obtain` it resolves. Its operational work uses its own interpreter with `-I -B`. Use a trusted Python startup environment, as in the launcher checks in the archive guide. No source checkout or manual interpreter selection is needed for the installed command.
 
 The example selects the published 0.3.0 preview for a new checkout. From the receiving Git root, with the prerequisites above, Git supporting `git hook run`, authenticated GitHub CLI read access and free default hook slots, run
 
@@ -158,9 +164,9 @@ For an interrupted withdrawal, repeat `--withdraw` with the same release, channe
 
 ## Checkout inspection
 
-Graphvon 0.5.0 includes `inspect`. The published 0.2.0 preview uses the earlier `plan` and `verify` commands. Check each interpreter and its installed version before inspection.
+Graphvon 0.5.1 includes `inspect`. The published 0.2.0 preview uses the earlier `plan` and `verify` commands. Check each interpreter and its installed version before inspection.
 
-From the receiving Git root, set `venv` to the absolute path of a healthy 0.5.0 environment. The original bundle and interpreter can be missing.
+From the receiving Git root, set `venv` to the absolute path of a healthy 0.5.1 environment. The original bundle and interpreter can be missing.
 
 ```bash
 "$venv/bin/python" -I -B -m graphvon.adopt inspect

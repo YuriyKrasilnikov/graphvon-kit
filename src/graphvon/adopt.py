@@ -51,6 +51,11 @@ For a new supplied pair in free default slots across registered worktrees, pass
 An existing pair keeps its recorded executor across compatible local releases.
 Preview runs that interpreter in isolated mode and checks the projected profile.
 Supply it on every retry.
+To withdraw an original shared 0.4.1 or 0.5.0 selection with the maintenance
+command, use plan with --bundle ORIGINAL --material-python ORIGINAL_PYTHON,
+--profile, --shared-python and the original --codex-settings if selected.
+Review original_withdrawal and use the same inputs for a full remove with
+--plan REMOVAL_ID --shared-owner --coordinated. This route cannot install.
 Changing the pair requires --shared-owner and --coordinated and approval
 of profile, pre-commit and commit-msg together.
 
@@ -1029,13 +1034,21 @@ class SharedSelection:
         self.local = local
         self.pair = SharedPair(checkout.common)
         self.executor, self.binding = runtime.shared_executor(python, checkout.roots)
-        self.inventory = self.inspect(bundle)
+        self.active = self.pair.selected(local)
+        # Remember the basis for this operation before either record disappears.
+        # An earlier withdrawal may have released the common pair first.
+        profile = local.entries.get("profile")
+        self.withdrawal_only = bool(
+            not self.pair.entries and profile and profile.phase in ("installed", "removing")
+            and profile.outcome(read(checkout.profile)) in ("installed", "pending removal", "removed")
+            and not GIT_MODULES <= bundle.providers(self.executor).keys()
+        )
+        self.inventory = self.inspect(bundle, withdrawing=self.withdrawal_only)
         # Every registered route now names the default common slots. Bind
         # their parent once, including absence, on journals that track it.
         observe_hooks = getattr(self.pair, "observe_private_hooks", None)
         if observe_hooks is not None:
             observe_hooks()
-        self.active = self.pair.selected(local)
         if self.pair.phase in PAIR_PHASES and not self.active:
             raise Refusal("Another checkout has an unfinished Git transition. Recover it there first.")
 
@@ -1073,12 +1086,15 @@ class SharedSelection:
                 raise Refusal("Resolve the existing or incomplete Git profile in its checkout first.")
         return tree.git_dir, identity, {}
 
-    def inspect(self, bundle: Bundle) -> str:
+    def inspect(self, bundle: Bundle, *, withdrawing: bool = False) -> str:
         pair, checkout = self.pair, self.checkout
         pair.check_current()
         self.local.check_current()
+        # A verified exit can reach empty slots with an older executor.
+        # Creating a pair still requires the selected release's providers.
+        exiting = withdrawing and (self.active or self.withdrawal_only)
         if (self.executor.git_identity() != self.binding
-                or (not pair.entries and not GIT_MODULES <= bundle.providers(self.executor).keys())):
+                or (not pair.entries and not exiting and not GIT_MODULES <= bundle.providers(self.executor).keys())):
             raise Refusal("Shared Git executor changed or incompatible. Keep the original release.")
         for event, entry in pair.entries.items():
             supplied = bundle.source(entry.source)
@@ -1116,8 +1132,8 @@ class SharedSelection:
         pair.check_slots()
         return content_digest(inventory)
 
-    def check(self, bundle: Bundle) -> None:
-        if self.inspect(bundle) != self.inventory:
+    def check(self, bundle: Bundle, *, withdrawing: bool = False) -> None:
+        if self.inspect(bundle, withdrawing=withdrawing) != self.inventory:
             raise Refusal("Worktree or neighbor binding changed. Review a fresh plan.")
 
 def _validate_executor_profile(executor: Runtime, profile: File, method: File) -> None:
@@ -1182,6 +1198,7 @@ class Plan:
         self.git_problem = ""
         self.shared: SharedSelection | None = None
         self.shared_problem = ""
+        self._shared_requested = shared_python is not None
         self.tracked = self.checkout.tracked([s.method, *s.templates.values(), *s.skills.values(), CODEX, NOTICE])
         self._prepare(self._item("license", NOTICE, "LICENSE"))
         self._prepare(self._item("method", s.method, BASE))
@@ -1717,6 +1734,10 @@ class Plan:
                       "recovery_sha256": pair.binding, "phase": pair.phase,
                       "cleanup_pending": not pair.entries and getattr(pair, "cleanup_pending", False),
                       "selections": len(pair.members) // 2, "selected_here": self.shared.active}
+            if getattr(self.shared, "withdrawal_only", False):
+                shared["withdrawal_only"] = True
+                effects.append("Only removal of the original shared selection is available. "
+                               "A new pair needs an executor from the selected release.")
         snapshot = {
             "checkout_id": content_digest([str(self.checkout.root), str(self.checkout.git_dir)]),
             "version": self.bundle.version, "revision": self.bundle.revision,
@@ -1863,7 +1884,7 @@ class Plan:
                          and self.component_bundle("codex") is not self.bundle else current)
         if group_check:
             # The group inspection includes fresh discovery of this checkout.
-            self.shared.check(current)
+            self.shared.check(current, withdrawing=removing)
         if not same_file(read(item.path), item.local):
             raise Refusal("The destination changed. Inspect the local edit.")
         if item.key not in (*EVENTS, "profile"):
@@ -2071,6 +2092,29 @@ class Plan:
                     raise Refusal("The Git pair requires verification before confirmation.")
             self.journal.finish_pair(removing=removing)
 
+    def _check_shared_withdrawal(self, approved: set[str]) -> None:
+        """Check the complete Git selection before releasing any client."""
+        profile = self.items["profile"]
+        if Selection.load(self.profile, self.method) != self.selection:
+            raise Refusal("Git selection changed. Review a fresh withdrawal plan.")
+        for key in GIT_GROUP:
+            item = self.items[key]
+            inspect_destination(item.path, self.journal.location(item.path))
+            if item.action == "unknown" or not same_file(read(item.path), item.local):
+                raise Refusal("Shared Git destination changed. Preserve the selection and plan again.")
+            if key in approved:
+                consumers, hold = self._consumers(item, self.selection)
+                if hold or set(consumers) - (approved & {"codex"}):
+                    raise Refusal(hold or "Withdraw the dependent client before releasing shared Git.")
+        if profile.record is None:
+            if profile.local is not None or self.shared.active or self.shared.withdrawal_only:
+                raise Refusal("Missing ownership record. Reconcile the local Git profile.")
+            return
+        if (profile.record.owner != "graphvon" or profile.removal() not in ("delete", "reconcile")
+                or not profile.matches_choice() or profile.record.supplied != identity(profile.supplied)):
+            raise Refusal("Restore the original profile, selection and Git slots before withdrawal.")
+        self._check_git_profile(profile, executor_observed=True)
+
     def _shared_group(self, removing: bool, approved: set[str], results: dict) -> None:
         """Publish a profile before joining. Release it only after verified withdrawal."""
         shared = self.shared
@@ -2081,13 +2125,8 @@ class Plan:
             inspect_destination(item.path, self.journal.location(item.path))
         if removing:
             if profile.record is None:
-                if profile.local is not None or shared.active:
-                    raise Refusal("Missing ownership record. Reconcile the local Git profile.")
                 results.update(dict.fromkeys(GIT_GROUP, "unmanaged"))
                 return
-            if (profile.removal() not in ("delete", "reconcile") or not profile.matches_choice()
-                    or any(hook.action == "unknown" for hook in hooks)):
-                raise Refusal("Restore the original profile, selection and Git slots before withdrawal.")
             self._guard(profile, True, approved)
         else:
             if profile.reason or any(hook.reason for hook in hooks):
@@ -2132,7 +2171,7 @@ class Plan:
                 self._check_activation()
             pair.confirm(self.journal, removing=removing)
 
-        shared.check(self._current_bundle())
+        shared.check(self._current_bundle(), withdrawing=removing)
         if pair.selected(self.journal) == removing:
             raise Refusal("Unconfirmed shared Git membership. Verify recovery before retry.")
         if removing:
@@ -2167,7 +2206,7 @@ class Plan:
             return result
 
     def _check_shared_exit(self) -> None:
-        self.shared.check(self._current_bundle())
+        self.shared.check(self._current_bundle(), withdrawing=True)
         self.journal.check_current()
         if self.shared.pair.selected(self.journal) or read(self.checkout.profile) is not None:
             raise Refusal("Unresolved Git selection. Keep this worktree in place.")
@@ -2253,20 +2292,27 @@ class Plan:
         with writer(self.checkout.git_dir) as locked:
             inspect_destination(self.journal.path, "Git recovery record state.json", journal=True)
             self.journal.check_current()
-            if approved.intersection((*GIT_GROUP, "codex")):
+            if self._shared_requested or approved.intersection((*GIT_GROUP, "codex")):
                 try:
                     if self.shared_problem:
                         raise Refusal(self.shared_problem)
                     if self.shared:
+                        if self.shared.withdrawal_only and (not removing or not set(GIT_GROUP) <= approved):
+                            raise Refusal("Only withdrawal of the original profile and both Git events is available.")
                         if approved.intersection(GIT_GROUP):
                             if not shared_owner or not coordinated:
                                 raise Refusal("Confirm shared authority with --shared-owner and --coordinated.")
                             if not set(GIT_GROUP) <= approved:
                                 raise Refusal("Approve profile and the shared Git pair together.")
                         inspect_destination(self.shared.pair.path, "Common Git recovery record", journal=True)
-                        self.shared.check(self._current_bundle())
+                        current = self._current_bundle()
+                        self.shared.check(current, withdrawing=removing)
                         if self.shared.pair.binding != self.snapshot["shared_pair"]["recovery_sha256"]:
                             raise Refusal("Common Git directory changed. Review a fresh plan.")
+                        if removing:
+                            if current.providers(self.runtime) != self.providers:
+                                raise Refusal("The local installation changed. Verify the original release.")
+                            self._check_shared_withdrawal(approved)
                         if not self.checkout.shared and approved.intersection(GIT_GROUP):
                             self.shared.pair.coordinate_hooks(self.journal)
                 except Refusal as error:
@@ -2388,6 +2434,97 @@ class Plan:
                 "limits": "Operator observations cover only the identified examples. Trust is separate."}
 
 
+class _OriginalWithdrawal(Plan):
+    """Use the maintenance command with the original selection's verified providers."""
+
+    def __init__(self, root: Path, folder: Path, command: Runtime, python: Path,
+                 profile: Path, settings: Path | None, shared_python: Path):
+        from .transition import DIRECT_041, DIRECT_050, Installation
+
+        kit = Bundle(folder)
+        if {DIRECT_041: "0.4.1", DIRECT_050: "0.5.0"}.get(kit.sha) != kit.version:
+            raise Refusal("Select the verified original 0.4.1 or 0.5.0 release for shared withdrawal.")
+        if not python.is_absolute() or python.name != "python" or python.parent.name != "bin":
+            raise Refusal("Select the original installation's absolute bin/python.")
+        # Inspect the old installation as data. Only the separately supplied
+        # shared executor can run the isolated Git probes.
+        packages = tuple((python.parent.parent / "lib").glob("python*/site-packages/graphvon"))
+        if len(packages) != 1:
+            raise Refusal("Select the original interpreter with one installed Graphvon package.")
+        runtime = Runtime(kit.version, packages[0], str(python))
+        self._original = Installation(folder, runtime)
+        self._command = command
+        self._evidence = self._observe(root, profile, settings)
+        super().__init__(root, folder, runtime, profile, codex_settings=settings, shared_python=shared_python)
+        if self.bundle.sha != kit.sha or not self.same_release or not self.compatible or self.unmapped:
+            raise Refusal("Restore the exact original release and selection before shared withdrawal.")
+        if not self.shared:
+            raise Refusal(self.shared_problem or "Select both original shared Git handlers.")
+        # The client is withdrawn first and may already be absent. The
+        # remaining local entries must still agree with the original plan.
+        if self.items.keys() - {*EVENTS, "codex"} != self.journal.entries.keys() - {"codex"}:
+            raise Refusal("Restore the full original selection before shared withdrawal.")
+        for key, entry in self.journal.entries.items():
+            item = self.items[key]
+            if (entry.supplied != identity(item.supplied) or not item.matches_choice()
+                    or entry.outcome(item.local) not in ("installed", "pending removal", "removed")
+                    or self.snapshot["items"][key]["withdrawal"]["effect"] is None):
+                raise Refusal(f"Reconcile the original {key} binding and ownership before withdrawal.")
+        self._current_bundle()
+
+    def _read_journal(self) -> Journal:
+        journal = super()._read_journal()
+        profile = journal.entries.get("profile")
+        if (journal.legacy or not profile or profile.owner != "graphvon"
+                or profile.target != "graphvon/adoption/profile.json"
+                or profile.phase not in ("installed", "removing")
+                or not is_digest(profile.dependencies.get("shared_git"))
+                or journal.entries.keys() & set(EVENTS)
+                or set(self.selection.handlers) != set(EVENTS) or any(self.selection.handlers.values())
+                or self.selection.codex and self.codex_settings is None
+                or journal.path.lstat().st_uid != os.geteuid()):
+            raise Refusal("Supply the original shared selection, owner journal and applicable --codex-settings.")
+        return journal
+
+    def _observe(self, root: Path, profile: Path, settings: Path | None) -> dict:
+        from .transition import _READERS_04
+
+        observed = self._original.observe(True, materials=True)
+        if any((self._original.runtime.package / name).read_bytes()
+               != Path(__file__).with_name(name).read_bytes() for name in _READERS_04):
+            raise Refusal("Use a maintenance client with matching journal, contract and method readers.")
+        files = {profile: read(profile)}
+        manifest = self._original.folder / "manifest.json"
+        files[manifest] = read(manifest)
+        if settings is not None:
+            files[settings] = read(settings)
+            _, paths = _settings_paths(files[settings], root)
+            # The project registration has its own item and can be restored
+            # during this operation. Independent sources must remain fixed.
+            files.update({path: read(path) for name, path in paths.items() if name != "project"})
+        return {"command": self._command.version, "installation": observed,
+                "inputs_sha256": content_digest([[str(path), identity(file), stamp(file)]
+                                                  for path, file in files.items()])}
+
+    def _snapshot(self) -> dict:
+        return {**super()._snapshot(), "original_withdrawal": self._evidence}
+
+    def _current_bundle(self) -> Bundle:
+        current = super()._current_bundle()
+        if self._observe(self.checkout.root, self.profile, self.codex_settings) != self._evidence:
+            raise Refusal("Original installation or inputs changed. Review a fresh withdrawal plan.")
+        return current
+
+    def preview(self) -> dict:
+        return {**self.snapshot, "removal_id": self.removal_id}
+
+    def change(self, operation: str, plan_id: str, only: list[str] | None = None, *,
+               coordinated: bool = False, shared_owner: bool = False) -> dict:
+        if operation != "remove" or only is not None or not coordinated or not shared_owner:
+            raise Refusal("Approve the full shared withdrawal with --shared-owner and --coordinated.")
+        return super().change(operation, plan_id, coordinated=coordinated, shared_owner=shared_owner)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -I -B -m graphvon.adopt", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -2397,7 +2534,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--method", help="project-relative method TOML path")
     parser.add_argument("--codex-settings", type=Path, help="private active settings inventory and reviews")
     parser.add_argument("--material-python", type=Path, metavar="PYTHON",
-                        help="explicit trusted material interpreter when this newer environment retains the client")
+                        help="original material interpreter for shared withdrawal or a retained newer client")
     parser.add_argument("--client-bundle", type=Path, metavar="DIR",
                         help="retained client release matching the currently executing environment")
     parser.add_argument("--plan", help="plan_id for apply or removal_id for remove")
@@ -2412,8 +2549,14 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.operation != "inspect" and args.bundle is None:
         parser.error("--bundle is required except for inspect")
-    if bool(args.material_python) != bool(args.client_bundle):
-        parser.error("--material-python and --client-bundle must be supplied together")
+    if args.client_bundle and not args.material_python:
+        parser.error("--client-bundle requires --material-python")
+    original = args.material_python is not None and args.client_bundle is None
+    if original and (args.operation not in ("plan", "remove") or not args.profile or not args.shared_python
+                     or args.only or args.method is not None):
+        parser.error("Original withdrawal requires plan or full remove with --profile and --shared-python.")
+    if original and args.operation == "remove" and not (args.shared_owner and args.coordinated and args.plan):
+        parser.error("Original removal requires --plan, --shared-owner and --coordinated.")
     if args.operation == "inspect" and args.material_python:
         parser.error("inspect observes installed bindings without selecting another interpreter")
     if args.operation not in ("apply", "remove") and (args.only or args.plan or args.coordinated):
@@ -2439,15 +2582,19 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--shared-owner requires --shared-python and apply or remove")
     try:
         runtime = Runtime.selected()
-        client_runtime = runtime if args.client_bundle else None
-        if args.material_python:
-            runtime = Runtime.probe(args.material_python)
-        plan = Plan(Path.cwd(), args.bundle.absolute(), runtime,
-                    args.profile.absolute() if args.profile else None, args.method,
-                    args.codex_settings.absolute() if args.codex_settings else None,
-                    shared_python=args.shared_python,
-                    client_bundle=args.client_bundle.absolute() if args.client_bundle else None,
-                    client_runtime=client_runtime)
+        profile = args.profile.absolute() if args.profile else None
+        settings = args.codex_settings.absolute() if args.codex_settings else None
+        if original:
+            plan = _OriginalWithdrawal(Path.cwd(), args.bundle.absolute(), runtime, args.material_python,
+                                       profile, settings, args.shared_python)
+        else:
+            client_runtime = runtime if args.client_bundle else None
+            if args.material_python:
+                runtime = Runtime.probe(args.material_python)
+            plan = Plan(Path.cwd(), args.bundle.absolute(), runtime, profile, args.method, settings,
+                        shared_python=args.shared_python,
+                        client_bundle=args.client_bundle.absolute() if args.client_bundle else None,
+                        client_runtime=client_runtime)
         if args.operation == "plan":
             result = plan.preview()
         elif args.operation == "verify":
