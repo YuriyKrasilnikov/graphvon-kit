@@ -16,10 +16,9 @@ from .adoption_state import (
 )
 from .contracts import Refusal, canonical_json, content_digest, parse_json
 from .git_docs import check_setup
-from .transition import Installation, _COMMON, _check_monitor
-
-
-DIRECT_040 = "e6aa9e7e6b7fa552ecf8804c50d81cf0909f408629389ab51bc35809a21c93a2"
+from .transition import (
+    DIRECT_040 as DIRECT_040, DIRECT_041 as DIRECT_041, Installation, _DIRECT_04, _READERS_04, _check_monitor,
+)
 
 
 class _ReviewedPlan(Plan):
@@ -69,8 +68,8 @@ class Review:
         self._private()
         original_file = _required(old.path)
         kit = Bundle(bundle)
-        if kit.sha != DIRECT_040 or kit.version != "0.4.0":
-            raise Refusal("Select the verified published direct 0.4.0 bundle and original interpreter.")
+        if _DIRECT_04.get(kit.sha) != kit.version:
+            raise Refusal("Select the verified published direct 0.4.0 or 0.4.1 bundle and original interpreter.")
         packages = tuple((python.parent.parent / "lib").glob("python*/site-packages/graphvon"))
         if len(packages) != 1:
             raise Refusal("Select the original interpreter with one installed Graphvon package.")
@@ -78,8 +77,8 @@ class Review:
         observed = Installation(bundle, runtime).observe(True, materials=True)
         providers = kit.providers(runtime)
         if any(name not in providers or (runtime.package / name).read_bytes()
-               != Path(__file__).with_name(name).read_bytes() for name in _COMMON):
-            raise Refusal("Use a maintenance client with matching adoption, journal, method and transition providers.")
+               != Path(__file__).with_name(name).read_bytes() for name in _READERS_04):
+            raise Refusal("Use a maintenance client with matching journal, contract and method readers.")
 
         manifest = bundle / "manifest.json"
         self.files = {profile: _required(profile), manifest: _required(manifest)}
@@ -88,7 +87,8 @@ class Review:
             _, paths = _settings_paths(self.files[settings], root)
             self.files.update({path: read(path) for path in paths.values()})
         plain = _ReviewedPlan(deepcopy(old), bundle, runtime, profile, settings)
-        if (any(plain.selection.handlers.values())
+        if (plain.selection.project_roles or plain.selection.handlers.keys() != set(EVENTS)
+                or any(plain.selection.handlers.values())
                 or any(key not in old.entries or old.entries[key].owner != "graphvon"
                        for key in ("profile", *EVENTS))):
             raise Refusal("The selected installation must use its original supplied Git pair.")

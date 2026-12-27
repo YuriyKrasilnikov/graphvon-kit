@@ -825,11 +825,30 @@ def _print_completion(result: dict) -> int:
     return 0 if result["status"] == "complete" else 1
 
 
+def _coordinate(args):
+    from .delivery import basis, coordinate
+
+    if args.input or args.inventory or args.inventory_sha256 or args.basis > 1:
+        raise Refusal("Use coordinate with --order, --state and optionally --basis once.")
+    try:
+        order = parse_json(receipt(_single(args.order, "--order")))
+        state = parse_json(receipt(_single(args.state, "--state")))
+    except (OSError, ValueError, Refusal):
+        raise Refusal("Supply --order and --state once each as absolute paths to readable JSON files.") from None
+    if args.basis:
+        print(json.dumps({"basis": basis(order, state)}))
+        return 0
+    return _print_completion(coordinate(order, state))
+
+
 def main(argv=None):
     parser = _Parser(description="Read-only committed-change and completion reports.", allow_abbrev=False,
                      epilog=f"Set {_INVENTORY} and {_INVENTORY_SHA256} together to reconcile "
                             "completion against the project inventory.")
-    parser.add_argument("operation", choices=["check", "completion", "reconcile", "require-completion", "stop"])
+    parser.add_argument("operation", choices=["check", "completion", "reconcile", "require-completion", "stop", "coordinate"])
+    parser.add_argument("--order", action="append", help="Absolute path to the delivery order")
+    parser.add_argument("--state", action="append", help="Absolute path to the delivery snapshot")
+    parser.add_argument("--basis", action="count", default=0, help="Print the binding for new observations")
     parser.add_argument("--input", action="append", help="Absolute path to a JSON record")
     parser.add_argument("--inventory", action="append",
                         help="Absolute path to the project inventory, required for reconcile only")
@@ -839,13 +858,17 @@ def main(argv=None):
         args = parser.parse_args(argv)
         if args.operation == "stop":
             try:
-                if args.input or args.inventory or args.inventory_sha256:
+                if args.input or args.inventory or args.inventory_sha256 or args.order or args.state or args.basis:
                     raise Refusal("Stop uses project settings.")
                 result = stop(parse_json(sys.stdin.read()))
             except Exception:
                 result = _stop_hold("The Stop event or configuration is invalid; reconcile setup before retrying.")
             print(json.dumps(result))
             return 0
+        if args.operation == "coordinate":
+            return _coordinate(args)
+        if args.order or args.state or args.basis:
+            raise Refusal("Use --order, --state and --basis with coordinate only.")
         selection = _inventory_selection(args)
         if args.operation == "require-completion":
             if selection is None:

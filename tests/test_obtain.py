@@ -71,19 +71,20 @@ class DirectObservationTests(unittest.TestCase):
         self.observer.return_value = {"checked": True}
 
     def installation(self, version):
-        from graphvon.recovery import DIRECT_040
+        from graphvon.transition import DIRECT_040, DIRECT_041
 
         self.kit.version = version
-        self.kit.sha = {"0.3.0": obtain._MATERIAL_MANIFEST, "0.4.0": DIRECT_040}[version]
+        self.kit.sha = {"0.3.0": obtain._MATERIAL_MANIFEST, "0.4.0": DIRECT_040, "0.4.1": DIRECT_041}[version]
         archive = {"0.3.0": "7ef9caccc9c3114a0ead64c335ccd43cf8c1ef5d5baa5169008c2aa6d2752876",
-                   "0.4.0": "fe63c529b7d90540cfe1713ec066c09be4e6cc8299ca3d090e4288a4b7bf4c6f"}[version]
+                   "0.4.0": "fe63c529b7d90540cfe1713ec066c09be4e6cc8299ca3d090e4288a4b7bf4c6f",
+                   "0.4.1": "91700cc24ee57ef85dcf50f3435adb31038d03ca6ae5a5e6d90834619628617b"}[version]
         release = replace(obtain.Release.select(record(version), version, True),
                           archive_sha256=archive, wheel_sha256=obtain.digest(b"wheel"))
         return obtain.Installation(self.root, release, "", -1,
                                    {"bundle": str(self.bundle), "python": str(self.root / "venv/bin/python")})
 
-    def test_archive_identity_is_checked_for_both_original_releases_before_provider_use(self):
-        for version in ("0.3.0", "0.4.0"):
+    def test_archive_identity_is_checked_for_each_original_release_before_provider_use(self):
+        for version in ("0.3.0", "0.4.0", "0.4.1"):
             with self.subTest(version=version):
                 installed = self.installation(version)
                 self.assertTrue(installed.observation())
@@ -94,6 +95,16 @@ class DirectObservationTests(unittest.TestCase):
                     changed.observation()
                 self.observer.assert_not_called()
                 self.assertEqual(snapshot(self.root), before)
+
+    def test_041_keeps_original_selection_and_manifest_bound(self):
+        installed = self.installation("0.4.1")
+        sealed = replace(installed, seal=installed.observation())
+        self.profile.write_text('{"version":1,"codex":false}')
+        with self.assertRaisesRegex(Refusal, "retained installation changed"):
+            sealed.check()
+        self.kit.sha = "0" * 64
+        with self.assertRaisesRegex(Refusal, "matching published"):
+            installed.observation()
 
     def test_030_keeps_the_exact_legacy_seal(self):
         installed = self.installation("0.3.0")

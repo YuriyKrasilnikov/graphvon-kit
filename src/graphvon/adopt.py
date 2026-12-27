@@ -33,10 +33,14 @@ For example, {"version":1,"method":"practice/rules.toml",
 "headings":["Installation"]}],"message":{"subject_required":true,
 "required_sections":["Verification"]}} selects a project source and form.
 Explicit template and skill maps select just those entries and allow reuse of
-reviewed existing files. Select Git events with a handlers object keyed by
+reviewed existing files. For a new role, use an existing project file, e.g.
+"skills":{"check-saved-reports":{"path":"skills/reports/SKILL.md","sha256":"..."}}.
+The same format selects a project template. These files are never installed
+or run by adoption. Select Git events with a handlers object keyed by
 event (null for a supplied hook, {"sha256":"..."} for a reviewed equivalent
-in its effective slot). Select both Git events or use an empty handlers map
-and "codex":false for preparation without checks. The optional scope is a
+in its effective slot). Select either event, both or neither. Use "handlers":{}
+to select only the client, and add "codex":false for materials alone.
+A shared installation still requires both supplied handlers. The optional scope is a
 concrete method scope. Map a project source with e.g. "sources":{"local":
 {"path":"handbook.md","revision":"3","sha256":"..."}}. "decisions" and
 "startup" name existing project-relative records for the next contributor.
@@ -530,6 +534,33 @@ class Selection:
     sources: dict
     records: dict[str, str]
     pre_action: dict | None = None
+    project_roles: dict[str, str] = field(default_factory=dict)
+
+    @property
+    def needs_profile(self) -> bool:
+        return bool(self.handlers or self.codex)
+
+    @property
+    def project_templates(self) -> dict[str, str]:
+        return {key.removeprefix("template:"): value for key, value in self.project_roles.items()
+                if key.startswith("template:")}
+
+    @staticmethod
+    def _materials(kind: str, mapping: object, defaults: dict, roles: dict[str, str]) -> dict[str, str]:
+        if not isinstance(mapping, dict):
+            raise Refusal(f"Select a mapping of {kind} roles to project files.")
+        paths = {}
+        for role, spec in mapping.items():
+            if role in defaults:
+                paths[role] = relative(spec)
+                continue
+            if (not role or role.strip() != role or not role.isprintable() or ":" in role
+                    or not isinstance(spec, dict) or set(spec) != {"path", "sha256"}
+                    or not is_digest(spec["sha256"])):
+                raise Refusal(f"Give each new {kind} a distinct name, local path and reviewed sha256.")
+            paths[role] = relative(spec["path"])
+            roles[f"{kind}:{role}"] = spec["sha256"]
+        return paths
 
     def method_inputs(self) -> dict[str, str]:
         """Include declared consumers even when a source or record cannot be read."""
@@ -549,10 +580,11 @@ class Selection:
         templates = data.get("templates", {k: ".graphvon/" + v for k, v in TEMPLATES.items()})
         skills = data.get("skills", SKILLS)
         handlers = data.get("handlers", dict.fromkeys(EVENTS))
-        if (not isinstance(templates, dict) or templates.keys() - TEMPLATES.keys()
-                or not isinstance(skills, dict) or skills.keys() - SKILLS.keys()
-                or not isinstance(handlers, dict) or (handlers and handlers.keys() != set(EVENTS))):
-            raise Refusal("Unknown selected template, skill or Git event.")
+        roles = {}
+        templates = cls._materials("template", templates, TEMPLATES, roles)
+        skills = cls._materials("skill", skills, SKILLS, roles)
+        if not isinstance(handlers, dict) or handlers.keys() - set(EVENTS):
+            raise Refusal("Select pre-commit, commit-msg, both events or an empty handlers map.")
         for spec in handlers.values():
             if spec is not None and (not isinstance(spec, dict) or set(spec) != {"sha256"}
                                      or not is_digest(spec["sha256"])):
@@ -567,7 +599,7 @@ class Selection:
         documents = data.get("documents", [])
         message = data.get("message", {"required_sections": [], "subject_required": True})
         codex = data.get("codex", True)
-        if (not isinstance(documents, list) or type(codex) is not bool or (codex and not handlers)
+        if (not isinstance(documents, list) or type(codex) is not bool
                 or not isinstance(message, dict) or set(message) - {"required_sections", "subject_required", "action"}
                 or not _strings(message.get("required_sections")) or type(message.get("subject_required")) is not bool
                 or message.get("action", "block") not in ("block", "warn")
@@ -580,7 +612,8 @@ class Selection:
                     or not _strings(doc.get("headings")) or relative(doc.get("path")) in seen):
                 raise Refusal("Ambiguous document requirements.")
             seen.add(doc["path"])
-        reuse = frozenset(name for group in ("templates", "skills") for name in data.get(group, {}).values())
+        reuse = frozenset(path for key, group in (("templates", templates), ("skills", skills))
+                          if key in data for path in group.values())
         scope = data.get("scope", "project")
         sources = data.get("sources", {})
         if (not isinstance(scope, str) or not scope.strip() or scope == "*"
@@ -598,11 +631,13 @@ class Selection:
             if not callable(validator):
                 raise Refusal("The selected Git provider cannot validate pre-action selections.")
             validator(pre_action)
-            if pre_action and not handlers:
-                raise Refusal("Selected pre-action checks require an effective profile. Select both Git handlers, "
+            if pre_action and not (handlers or codex):
+                raise Refusal("Selected pre-action checks require an effective profile. Select Git or Codex, "
                               "or omit pre_action for materials-only adoption.")
+            if set(pre_action).intersection(EVENTS) - handlers.keys():
+                raise Refusal("Select the matching Git handler for each required Git pre-action check.")
         return cls(source, templates, skills, handlers, documents, message, codex, reuse,
-                   scope, sources, records, pre_action)
+                   scope, sources, records, pre_action, roles)
 
 
 def _static_copy(local: File, supplied: File) -> bool:
@@ -852,6 +887,7 @@ class Item:
     choice: str = ""
     dependencies: dict[str, str] = field(default_factory=dict)
     directories: list[str] = field(default_factory=list)
+    project_digest: str | None = None
 
     def hold(self, reason: str, action: str = "conflict") -> None:
         if not self.reason:
@@ -859,6 +895,20 @@ class Item:
             self.action = action
 
     def read_source(self, bundle: Bundle) -> File:
+        if self.project_digest is not None:
+            local = read(self.path)
+            if local is None or digest(local.data) != self.project_digest:
+                raise Refusal("Project material missing or changed. Restore it or review a new binding.")
+            if self.key.startswith("template:"):
+                from .git_docs import _check_template
+
+                try:
+                    _check_template(local.data)
+                except ValueError as error:
+                    raise Refusal(str(error)) from error
+            elif not local.data.decode("utf-8").strip() or b"\0" in local.data:
+                raise Refusal("Supply a nonempty UTF-8 project document and review its digest.")
+            return local
         return bundle.check_notices() if self.key == "license" else bundle.source(self.source)
 
     def bind_shared_hook(self, shared: SharedSelection | None) -> None:
@@ -1136,14 +1186,14 @@ class Plan:
         self._prepare(self._item("license", NOTICE, "LICENSE"))
         self._prepare(self._item("method", s.method, BASE))
         for key, target in sorted(s.templates.items()):
-            self._prepare(self._item("template:" + key, target, TEMPLATES[key]))
+            self._prepare(self._item("template:" + key, target, TEMPLATES.get(key, target)))
         for key, target in sorted(s.skills.items()):
-            self._prepare(self._item("skill:" + key, target, SKILLS[key], ("method",)))
-        if s.handlers:
+            self._prepare(self._item("skill:" + key, target, SKILLS.get(key, target), ("method",)))
+        if s.needs_profile:
             try:
                 profile_entry = self.journal.entries.get("profile")
                 if shared_python is not None:
-                    if any(s.handlers.values()):
+                    if set(s.handlers) != set(EVENTS) or any(s.handlers.values()):
                         raise Refusal("Shared installation requires two supplied handlers. Preserve existing slots.")
                     if (not GIT_MODULES <= self.providers.keys()
                             or getattr(_git_provider(), "SHARED_GIT_VERSION", None) != 1):
@@ -1161,12 +1211,12 @@ class Plan:
                 self.shared_problem = "Cannot verify the shared Git installation, worktrees or executor."
             self.git_problem = self.shared_problem
             hooks = [self._item(event, "hooks/" + event, "integrations/git/" + event, ("profile",))
-                     for event in EVENTS]
+                     for event in EVENTS if event in s.handlers]
             for hook in hooks:
                 self._prepare(hook, finish=False)
             requires = ("method", *("template:" + k for k in sorted(s.templates)))
             # The supplied Git pair shares a single, validated profile prerequisite.
-            if not all(s.handlers.values()):
+            if not s.handlers or not all(s.handlers.values()):
                 requires += ("license",)
             profile_item = self._item("profile", "graphvon/adoption/profile.json", "manifest.json", requires)
             if not GIT_MODULES <= self.providers.keys():
@@ -1179,7 +1229,7 @@ class Plan:
                     profile_item.supplied = read(folder / "manifest.json")
                 try:
                     provider = self._check_git_profile(profile_item)
-                    if (not any(s.handlers.values())
+                    if (len(hooks) == len(EVENTS) and not any(s.handlers.values())
                             and getattr(provider, "ADOPTION_TRANSITION_VERSION", None) != 1):
                         for hook in hooks:
                             hook.hold("Git provider lacks the paired transition interface.", "unsupported")
@@ -1193,7 +1243,8 @@ class Plan:
             for hook in hooks:
                 self._finish(hook)
         if s.codex:
-            self._prepare(self._item("codex", CODEX, "integrations/codex/hooks.json", ("profile", *EVENTS)))
+            dependencies = ("profile", *(event for event in EVENTS if event in s.handlers))
+            self._prepare(self._item("codex", CODEX, "integrations/codex/hooks.json", dependencies))
         if "license" not in self.journal.entries and not any(
             "license" in item.requires for item in self.items.values()
         ):
@@ -1221,7 +1272,8 @@ class Plan:
     def _item(self, key: str, target: str, source: str, requires: tuple[str, ...] = ()) -> Item:
         path = self.checkout.destination(key, target)
         journal = self.shared.pair if self.shared and key in EVENTS else self.journal
-        item = Item(key, target, source, path, journal.entries.get(key), requires)
+        item = Item(key, target, source, path, journal.entries.get(key), requires,
+                    project_digest=self.selection.project_roles.get(key))
         try:
             inspect_destination(path, self.journal.location(path))
             item.local = read(path)
@@ -1267,7 +1319,13 @@ class Plan:
         key, s = item.key, self.selection
         project = item.record is None or item.record.owner == "project"
         try:
+            if item.project_digest is not None:
+                if not project:
+                    raise Refusal("Release the supplied binding before selecting a project role.")
+                item.project = True
             item.supplied = item.read_source(self.component_bundle(key))
+            if item.project_digest is not None and not same_file(item.local, item.supplied):
+                raise Refusal("Project material changed during inspection. Review a fresh plan.")
             item.proposed = item.supplied
             if key in EVENTS:
                 binding = s.handlers[key]
@@ -1358,6 +1416,8 @@ class Plan:
         if self.shared:
             data["shared_git"] = self.shared.binding
             data["shared_executor"] = self.shared.executor.locations()
+        if set(s.handlers) != set(EVENTS) or s.project_templates:
+            data.update(version=2, selected_events=sorted(s.handlers), project_templates=s.project_templates)
         if s.pre_action is not None:
             data["pre_action"] = s.pre_action
         return File((canonical_json(data) + "\n").encode(), 0o600)
@@ -1380,6 +1440,11 @@ class Plan:
         if self.shared and item.key == "profile":
             item.dependencies["shared_git"] = self.shared.binding
         choice = [item.key, str(item.path), item.project, item.dependencies]
+        if item.project_digest is not None:
+            choice.append(item.project_digest)
+        if item.key == "profile" and (set(self.selection.handlers) != set(EVENTS)
+                                      or self.selection.project_templates):
+            choice.append(identity(item.proposed))
         if item.key == "method":
             choice.extend([self.records, self.selection.scope, self.selection.sources])
         if item.key in (*EVENTS, "codex", "profile"):
@@ -1493,8 +1558,9 @@ class Plan:
                 and (self.client is None or not item.matches_choice()))
 
     def _removing_pair(self) -> bool:
-        return all(key in self.items and self.items[key].record and self.items[key].record.owner == "graphvon"
-                   for key in EVENTS)
+        # A narrower request cannot release the other recorded slot.
+        entries = self.shared.pair.entries if self.shared else self.journal.entries
+        return all(key in entries and entries[key].owner == "graphvon" for key in EVENTS)
 
     def _removal_order(self) -> list[str]:
         # Defer destructive changes to method inputs until after retirement.
@@ -1516,6 +1582,9 @@ class Plan:
         if (self.journal.legacy or not self.same_release or not self.compatible
                 or effect not in ("delete", "restore", "reconcile", "hand off to project",
                                   "retain project content", "retain Graphvon notice")):
+            effect = None
+        if together and not set(together) <= self.items.keys():
+            description["removal"] = "restore the recorded Git pair selection"
             effect = None
         if item.key in GIT_GROUP and self.shared_problem:
             description["removal"] = "resolve shared Git binding"
@@ -1837,8 +1906,8 @@ class Plan:
                     other = self.journal.entries.get(event)
                     if event == item.key or not other or other.owner == "project":
                         continue
-                    peer = self.items[event]
-                    if (event not in approved or peer.removal() not in ("delete", "reconcile")
+                    peer = self.items.get(event)
+                    if (peer is None or event not in approved or peer.removal() not in ("delete", "reconcile")
                             or not same_file(read(peer.path), peer.local)):
                         raise Refusal("Resolve the remaining Git consumer and remove the pair together.")
             return
@@ -1855,12 +1924,12 @@ class Plan:
                 raise Refusal("Missing, changed or unapproved prerequisite " + name + ".")
         relevant[item.key] = item
         if item.key in (*EVENTS, "profile"):
-            for event in EVENTS:
+            for event in self.selection.handlers:
                 peer = self.items[event]
                 installed = (self.shared.pair if self.shared else self.journal).entries.get(event)
                 ready = installed is not None and installed.phase == "installed"
                 if peer.reason or (not ready and event not in approved):
-                    raise Refusal("Both selected Git bindings must be available and approved.")
+                    raise Refusal("All selected Git bindings must be available and approved.")
                 if not same_file(read(peer.path), peer.local) or (ready and peer.local != peer.proposed):
                     raise Refusal("Git slot changed. Reconcile with the hook owner.")
                 relevant[event] = peer
@@ -1968,9 +2037,9 @@ class Plan:
 
     def _pair(self, removing: bool, approved: set[str], results: dict, blocked: dict) -> None:
         """Switch only the two supplied native handlers. Reused slots stay independent."""
-        hooks = [self.items[key] for key in EVENTS]
         if not set(EVENTS) <= approved:
             raise Refusal("Approve the Git pair together.")
+        hooks = [self.items[key] for key in EVENTS]
         records = [hook.record for hook in hooks]
         if any(records) and not all(records):
             raise Refusal("Incomplete ownership evidence. Resolve both Git slots with their owner.")
@@ -2168,7 +2237,7 @@ class Plan:
         if removing:
             pair = self._removing_pair()
         else:
-            pair = (not any(self.selection.handlers.values())
+            pair = (len(hooks) == len(EVENTS) and not any(self.selection.handlers.values())
                     and any(hook.action != "unchanged" for hook in hooks))
         processed_pair = False
         needs_window = {
@@ -2284,7 +2353,7 @@ class Plan:
         gaps = {key: item.reason or item.action for key, item in self.items.items()
                 if item.action != "unchanged"}
         setup = []
-        if self.selection.handlers:
+        if self.selection.needs_profile:
             if not GIT_MODULES <= self.providers.keys():
                 setup = ["Verify the installed Git provider."]
             else:

@@ -35,6 +35,9 @@ def _binding_digest(profile: dict) -> str:
             for event, handler in profile["handlers"].items()
         },
     }
+    if profile["version"] == 2:
+        binding["project_templates"] = profile["project_templates"]
+        binding["selected_events"] = profile["selected_events"]
     if profile.get("pre_action", {}).get("edit") is not None:
         binding["pre_action"] = profile["pre_action"]["edit"]
         binding["sources"] = profile.get("sources", {})
@@ -67,14 +70,18 @@ class Selection:
 def _supported(profile: dict, method: bytes) -> bool:
     """Check the two versions independently against the same source bytes."""
     if (not isinstance(profile, dict) or type(profile.get("version")) is not int
-            or profile["version"] != 1 or not isinstance(method, bytes)
+            or profile["version"] not in (1, 2) or not isinstance(method, bytes)
             or sha256(method).hexdigest() != profile.get("method_sha256")):
         return False
     from .method import parse_method
 
     try:
+        if profile["version"] == 2:
+            from .git_docs import validate_profile
+
+            validate_profile(profile, Path(profile["root"]))
         return parse_method(method.decode("utf-8")).version == 1
-    except ValueError:
+    except (KeyError, TypeError, ValueError):
         return False
 
 
@@ -319,6 +326,9 @@ def _template_remains(path: Path, update: patches._Update) -> bool:
 
 def _binding_gap(root: Path, profile: dict, targets: dict[Path, patches._Endpoint]) -> str | None:
     """Protect the original bindings even during an isolated template repair."""
+    for key in profile.get("project_templates", {}):
+        if root / profile["templates"][key] in targets:
+            return "The patch changes a reviewed project template. Restore or rebind it separately."
     if root / profile["method"] in targets:
         return "The patch changes the bound method. Review and rebind it separately."
     if "edit" in profile.get("pre_action", {}):

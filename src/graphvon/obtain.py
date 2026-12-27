@@ -655,20 +655,21 @@ class Installation:
                 or any(not isinstance(value, str) or not Path(value).is_absolute()
                        or ".." in Path(value).parts for value in self.manual.values())):
             raise Refusal("Invalid manual installation reference. Preserve the original inputs.")
-        manifest = _required_file(self.bundle / "manifest.json") if self.release.version == "0.4.0" else None
+        manifest = _required_file(self.bundle / "manifest.json") if self.release.version in ("0.4.0", "0.4.1") else None
         bundle = Bundle(self.bundle)
-        from graphvon.recovery import DIRECT_040
-        expected = {"0.3.0": _MATERIAL_MANIFEST, "0.4.0": DIRECT_040}
+        from graphvon.transition import DIRECT_040, DIRECT_041
+        expected = {"0.3.0": _MATERIAL_MANIFEST, "0.4.0": DIRECT_040, "0.4.1": DIRECT_041}
         archives = {
             "0.3.0": "7ef9caccc9c3114a0ead64c335ccd43cf8c1ef5d5baa5169008c2aa6d2752876",
             "0.4.0": "fe63c529b7d90540cfe1713ec066c09be4e6cc8299ca3d090e4288a4b7bf4c6f",
+            "0.4.1": "91700cc24ee57ef85dcf50f3435adb31038d03ca6ae5a5e6d90834619628617b",
         }
         if (bundle.sha != expected.get(self.release.version) or not self.release.preview
                 or self.release.archive_sha256 != archives.get(self.release.version)
                 or bundle.version != self.release.version
                 or bundle.revision != self.release.revision
                 or digest(bundle.source(bundle.wheel).data) != self.release.wheel_sha256):
-            raise Refusal("Manual takeover requires the matching published 0.3.0 or 0.4.0 bundle and record.")
+            raise Refusal("Manual takeover requires the matching published 0.3.0, 0.4.0 or 0.4.1 bundle and record.")
         package, = (self.python.parent.parent / "lib").glob("python*/site-packages/graphvon")
         runtime = Runtime(bundle.version, package, str(self.python))
         observed = TransitionInstallation(self.bundle, runtime).observe(True, materials=True)
@@ -832,7 +833,8 @@ def _retained(args, home: Path, record: dict | None, selection: bytes, descripto
 def _git_selection(profile: Path) -> Selection:
     choice = Selection.load(profile, None)
     if choice.handlers != dict.fromkeys(EVENTS):
-        raise Refusal("Select the supplied Git pair, or use the manual adoption route.")
+        raise Refusal("Select the supplied Git pair, or use the manual adoption route. "
+                      "Use graphvon.adopt for individual events, verified local handlers or a client alone.")
     return choice
 
 
@@ -1091,12 +1093,16 @@ def _adoption_binding(checkout: Checkout, bundle: Bundle, choice: Selection,
     selected.update(root=str(checkout.root),
                     method_sha256=journal.entries["method"].installed["sha256"])
     if (any(profile.get(name) != value for name, value in selected.items())
-            or profile.get("pre_action") != choice.pre_action):
+            or profile.get("pre_action") != choice.pre_action
+            or profile.get("project_templates", {}) != choice.project_templates):
         raise Refusal("Changed project selection. Restore the bound inputs or have their owner "
                       "reconcile the original adoption before preparing an installation.")
     stamps = {}
     for key, target in targets.items():
         entry = journal.entries[key]
+        if key in choice.project_roles and (entry.owner != "project" or entry.source != target
+                                            or entry.installed["sha256"] != choice.project_roles[key]):
+            raise Refusal("Changed project role. Restore the reviewed material and selection before retrying.")
         supplier = client if key == "codex" and client is not None else bundle
         path = checkout.destination(key, target)
         inspect_destination(path, journal.location(path))
@@ -1484,7 +1490,12 @@ def _settled(checkout: Checkout, installed: Installation, profile: Path | None =
 def _transition(source: Installation, target: Installation, plan: dict | None = None, *,
                 codex_settings: Path | None = None, shared_python: Path | None = None) -> dict:
     operation = plan["operation"] if plan else "preview"
-    reverse = Bundle(target.bundle).sha == _MATERIAL_MANIFEST
+    from graphvon.transition import _DIRECT_04
+
+    destination = Bundle(target.bundle).sha
+    reverse = destination == _MATERIAL_MANIFEST or (
+        destination in _DIRECT_04 and Bundle(source.bundle).sha not in {*_DIRECT_04, _MATERIAL_MANIFEST}
+    )
     previous, client = (target, source) if reverse else (source, target)
     command = [client.python, "-I", "-B", "-m", "graphvon.transition", operation,
                "--from-python", previous.python, "--from-bundle", previous.bundle,
@@ -2571,8 +2582,8 @@ def _takeover(args, checkout: Checkout, choice: _Choice, missing: list[Path]) ->
     record = _required_file(args.from_record)
     data = parse_json(record.data.decode())
     release = Release.select(data, "", True)
-    if release.version not in ("0.3.0", "0.4.0"):
-        raise Refusal("Select the exact published direct 0.3.0 or 0.4.0 installation.")
+    if release.version not in ("0.3.0", "0.4.0", "0.4.1"):
+        raise Refusal("Select the exact published direct 0.3.0, 0.4.0 or 0.4.1 installation.")
     profile = _required_file(args.profile)
     python = args.from_python
     if python is None:
@@ -2820,7 +2831,7 @@ def _recover(argv: list[str]) -> int:
     from graphvon.recovery import recover
 
     parser = argparse.ArgumentParser(prog="graphvon-obtain --recover", allow_abbrev=False,
-                                     description="Review the original direct 0.4.0 installation in place.")
+                                     description="Review the original direct 0.4.0 or 0.4.1 installation in place.")
     parser.add_argument("--from-bundle", type=Path, required=True)
     parser.add_argument("--from-python", type=Path, required=True)
     parser.add_argument("--profile", type=Path, required=True)
@@ -2857,7 +2868,7 @@ def main(argv: list[str] | None = None) -> int:
     if argv[:1] == ["--recover"]:
         return _recover(argv[1:])
     parser = argparse.ArgumentParser(prog="graphvon-obtain", description=__doc__, allow_abbrev=False)
-    parser.epilog = "For in-place direct 0.4.0 recovery, use graphvon-obtain --recover --help."
+    parser.epilog = "For in-place direct 0.4.0 or 0.4.1 recovery, use graphvon-obtain --recover --help."
     target = parser.add_mutually_exclusive_group(required=True)
     target.add_argument("--preview", metavar="VERSION", help="exact published preview")
     target.add_argument("--stable", metavar="VERSION", nargs="?", const="",
@@ -2885,9 +2896,9 @@ def main(argv: list[str] | None = None) -> int:
                         help="preview a compatible v2 Git switch using the recorded selection. "
                              "Add --coordinated for approval. Retry the same target after interruption. "
                              "Keep both installations and select the earlier release to return")
-    parser.add_argument("--from-bundle", type=Path, help="confirmed direct 0.3.0 or 0.4.0 bundle for takeover")
+    parser.add_argument("--from-bundle", type=Path, help="confirmed direct 0.3.0, 0.4.0 or 0.4.1 bundle for takeover")
     parser.add_argument("--from-python", type=Path, help="original manual environment's absolute bin/python")
-    parser.add_argument("--from-record", type=Path, help="trusted direct 0.3.0 or 0.4.0 release JSON for takeover")
+    parser.add_argument("--from-record", type=Path, help="trusted direct 0.3.0, 0.4.0 or 0.4.1 release JSON for takeover")
     parser.add_argument("--codex-settings", type=Path, help="reviewed client inventory for the coordinated switch")
     parser.add_argument("--shared-python", type=Path, help="verified common Git executor; retained on a group switch")
     parser.add_argument("--shared-owner", action="store_true", help="confirm ownership for initial shared pair setup")
