@@ -1,8 +1,9 @@
 # Graphvon 0.4.1 release notes
 
 **Preview for active Git projects.**
+For a first installation, use the command under **First installation** in the published v0.4.1 release. For offline use, save its full REST record and follow the archive guide with those published inputs.
 The installation files are `graphvon-0.4.1.tar` and
-`graphvon-0.4.1.tar.sha256`. Obtain them through an approved handoff and compare
+`graphvon-0.4.1.tar.sha256`. Obtain them from the published v0.4.1 release and compare
 the archive, manifest, source revision and wheel with the independently trusted
 record. A file name, version label or companion checksum alone does not
 establish origin or release acceptance.
@@ -13,8 +14,8 @@ Follow the [source-free starter](../guide/installation.md#short-source-free-star
 Standard `uv tool run --from "$wheel"` launches the verified wheel without a
 Graphvon checkout or global command installation. Select the exact target with
 `--preview 0.4.1` and provide its trusted record and local supply. Preview the
-effects before approving `--apply`. The pinned launcher wheel is also available separately when listed in
-the release record. It must match the wheel in the archive.
+effects before approving `--apply`. The pinned launcher wheel is also available separately as
+`graphvon-0.4.1-py3-none-any.whl`. It must match the wheel in the archive.
 
 - `--starter` selects the method, both Git checks, the adoption/documentation
   skills and all supplied template roles. Codex stays disabled pending its
@@ -32,7 +33,7 @@ An empty stable channel does not select a preview. The archive's self-contained
 companion groups. The `guides` group contains only `README.md` and
 `release/README.md`; the method guide is in the `method` group. The separate
 installation and maintenance pages, these notes and the historical first-release
-notes remain in the source checkout and Pages, outside the installation tar.
+notes remain in the source documentation, outside the installation tar.
 The companion inventory and notice remain unchanged.
 The [original 0.2.0 procedure](../guide/installation.md#original-020-manual-installation)
 and [first release notes](first-release.md) retain their historical identity.
@@ -48,7 +49,7 @@ current policy, coordinator acceptance and remaining whole-delivery obligations.
 Every criterion needs current coordinator acceptance, including already closed
 Issues. Explicitly requested personal acceptance is separate.
 
-Use the matching candidate's interpreter and absolute private input paths:
+Use the interpreter from the verified 0.4.1 installation and absolute private input paths:
 
 ```bash
 GRAPHVON_COMPLETION_INVENTORY="$inventory" \
@@ -74,7 +75,7 @@ these formats and the project's responsibility for current independent inputs.
 ## Controls before action
 
 Select each critical action against the project's own method and authority.
-The candidate has checks for native documentation patches, the supplied Git
+Graphvon 0.4.1 has checks for native documentation patches, the supplied Git
 `pre-commit` and `commit-msg` events, selected Git sends and an explicit
 integration check. Their actual invocation and refusal need verification in
 the intended client or Git path; installing a definition does not activate it.
@@ -116,19 +117,7 @@ checks.
 
 ## Release qualification
 
-The following are release-maintainer qualification scenarios, not setup
-requirements for every receiving project. A recipient uses its actual
-worktrees and selected clients; it need not create 37 worktrees or activate
-a client to adopt Graphvon.
-
-Release maintainers check independent selections
-in two projects, the correct indexes across 37 worktrees and a late member,
-an active client, changed materials, interrupted update and offline return.
-Recheck requirement loss, withdrawn authority and missed execution separately
-through update, interruption, return and cleanup. Preserve late or active
-consumers, restoration inputs and third-party files; equivalent cycles must
-not leave unexplained growth. Reproduce the archive from its exact revision and verify what the
-recipient actually obtains.
+Check the installation in the worktrees and clients your project actually uses. Verify each project's selection and index, including any worktree added after setup. Before an update, rehearse interruption and offline return. Check that changed requirements, withdrawn authority and missing checks hold the affected operation. Keep recovery inputs, shared resources still in use and third-party files intact. These scenarios describe what to verify in your environment. The release does not establish coverage of every combination.
 
 ## Changes in 0.4.1
 
