@@ -68,6 +68,26 @@ recovery inputs until their owners settle the transition. Repeat affected
 checks after update, interruption, return and cleanup. A method decision or
 binding that survives a change does not prove its mechanism still runs.
 
+### Use a local skill or form
+
+Keep the setup selection at version 1. Supplied roles take a project-relative
+destination string. For a new role in `skills` or `templates`, reference an
+existing project file instead. For example, in `templates` add
+`"comparison":{"path":"forms/earlier.md","sha256":"…"}`, substituting the
+full SHA-256 of the reviewed bytes. Retain every other role you need in an
+explicit map. Verify nonempty UTF-8 content and the exact provider. Setup
+reads project inputs in place. It never executes them or supplies missing
+copies. Check the consuming skill or form on an actual task. Recheck loss,
+changed bytes and withdrawal without deleting the project's originals.
+
+Choose the project's skill, Git hook or client hook factory according to
+what needs changing. For a skill, observe which revision the worker used
+and its decision. For a Git handler, observe the selected event on the
+actual index or message. For a client handler, verify trusted registration
+and the native tool's result. Compare a permitted case, a refused case
+and a missed invocation. Claim enforcement only for routes where the real
+caller stops the disallowed effect, including when the check is missing.
+
 ## Worked task — keep captions when opening saved reports
 
 This example assumes the project has promised to open reports from the
@@ -485,6 +505,167 @@ still requires both inventory options and they must agree with any project
 selection. Restore valid inputs and retry. The project must verify that its
 actual delivery step ran and produced a fresh report with both expected
 digests. Graphvon cannot trigger an external caller or detect a skipped run.
+
+## Check priorities and learn from a missed case
+
+When a project selects coordination, record who runs it and which decisions
+depend on it. Require a fresh run at each selected point. At intake compare
+the owner's ordered goals with the plan before assigning work. Repeat on
+reassignment, review, a changed rule or observation, resumption and before
+claiming readiness. Use the result for the decision at hand. An incomplete
+goal needs work and can have eligible next steps. Keep a readiness claim
+pending until the relevant observations and independent review are complete.
+Verify that the actual caller catches an omitted run and honors a hold before
+the effect. Otherwise describe the check as advisory. The command runs once
+on supplied data and leaves files, assignments and permissions unchanged.
+Keep the separate completion and acceptance checks above.
+
+### Try one priority and an independent check
+
+Save the owner's order as `order.json` in a private working directory.
+The analyst needs the earlier file checked even if the plan drops that step.
+
+```json
+{"version":1,"revision":"r1","guards":[],"goals":[
+  {"id":"currency","project":"reports","subject":"reader-B","recipient":"analyst",
+   "owner":"lead","required":["open"],"accept":"verify","deadline":20}
+]}
+```
+
+Save the planner's snapshot as `state.json` alongside it. Use nonnegative
+integer seconds on the same project clock for snapshot and event `at`,
+worker availability (`free`) and each non-null `deadline`. Duration bounds
+in `seconds` are positive integers, shortest first. Include a nonnegative
+integer `handoff` in each worker and write reservation.
+
+```json
+{"version":1,"revision":"r1","at":10,"events":[],"lessons":[],
+ "workers":[{"id":"ada","skills":["read"],"free":0},
+            {"id":"ben","skills":["inspect"],"free":0}],
+ "actions":[
+  {"id":"open","after":[],"skill":"read","writes":[],"seconds":[2,4],
+   "handoff":1,"review":[],"permission":"granted","source":"card-3",
+   "next":"Open the earlier file and compare EUR in both views."},
+  {"id":"verify","after":["open"],"skill":"inspect","writes":[],"seconds":[1,2],
+   "handoff":0,"review":["open"],"permission":"granted","source":"review-2",
+   "next":"Check both views against the original file."}
+ ]}
+```
+
+Run both commands from that directory with the matching package installed.
+
+```bash
+graphvon-evidence coordinate --order "$PWD/order.json" --state "$PWD/state.json" --basis
+graphvon-evidence coordinate --order "$PWD/order.json" --state "$PWD/state.json"
+```
+
+The first prints an object of the form `{"basis":"…"}`. Record its string
+value before work. It identifies the order, action definitions and applicable
+accepted rules. Check current permissions separately, including `held` and
+`unknown`, before starting or continuing work. A later hold preserves prior
+results on the same basis. If the governing rule changes, update the source
+and revision. The second reports `incomplete` (exit 1). Expect Ada to start at
+10 and Ben at 13 in the short case, with `schedule.eta.currency` of
+`[14,17]`. In a trial copy remove the whole `open` action, leaving the order
+intact. Rerun the second command. Look for `missing_action` in `signals` and
+its investigation in `learning.proposals` before anyone attempts review.
+Restore the action. Invalid input such as a cycle needs repair (exit 2).
+
+To exercise the successful path, set `at` to 14 and replace the empty
+`events` array with these illustrative observations. Replace both `VALUE`
+strings with the original basis value for the intact example.
+
+```json
+[
+ {"id":"e1","action":"open","at":13,"actor":"ada","kind":"done","source":"run-1",
+  "revision":"r1","project":"reports","subject":"reader-B","recipient":"analyst",
+  "basis":"VALUE","reason":"Preview and export show EUR."},
+ {"id":"e2","action":"verify","at":14,"actor":"ben","kind":"done","source":"check-1",
+  "revision":"r1","project":"reports","subject":"reader-B","recipient":"analyst",
+  "basis":"VALUE","reason":"Both match the original subtitle."}
+]
+```
+
+Rerun the second command. Expect `complete` (exit 0) for this snapshot.
+Changing the second recipient leaves the goal incomplete. For real events
+use the actual actor, source, time, observation and original basis. Record
+`start` for active work and `done` for verified results. Investigate
+`refused`, `failed` or `uncertain` before a `reset` and fresh attempts.
+A conflicting start or negative result during active work keeps the original
+worker and writes reserved until a verified reset. Recheck downstream
+results after a reset. Events after the snapshot time are ignored. Every
+event still needs a valid timestamp. Never assign a new basis to old
+observations. Verify sources, independence and authority outside the report.
+
+### Decide what can move
+
+List goals in the owner's priority order, with absolute deadlines or `null`.
+Use distinct identifiers within each list and normalized, trimmed text.
+For each acceptance action include all required actions in `review` and
+make them predecessors through `after`. Share an action only across matching
+projects, subjects, recipients and owners. Check reservations and holds
+before using any assignment. Keep independent work moving while a blocked
+goal awaits its owner. Compare the short and long estimates with `serial_eta`,
+worker and handoff costs and `lower_bound`. A missing estimate leaves
+timing unknown. The greedy schedule can miss a better assignment. Take
+conflicts and alternatives to the owner before changing priorities.
+
+- `schedule.missed` flags a long-case delay. A forecast alone supplies no
+  observation of failure.
+- `schedule.infeasible` means even the lower bound exceeds the deadline
+  under the declared assumptions.
+- `deadline_missed` records a goal still awaiting acceptance in the first
+  second after its deadline. In a separate example run, move both the
+  snapshot and the successful review to 21. With the deadline at 20, expect
+  a signal at 21 even though the goal is complete.
+- `overdue` records an action exceeding its upper duration plus handoff.
+  For `open` started at 10, the first second over budget is 16. Later
+  completion leaves the timing observation intact.
+
+### Exchange and withdraw a decision
+
+Trace a proposal to the earliest supplied observation. Compare similar
+failures under other action names. Test competing explanations. For example,
+check whether the earlier file was omitted from planning or unavailable
+during the run. Try the failing example and a working control. Compare the
+cost and delay of an earlier check with the rework it could prevent.
+
+If the lead adopts a fixture check, use revision `r2` for both inputs.
+Start with empty events. Add `fixture` alongside `open` in the goal's
+`required` list and in the reviewer's `after` and `review` lists. Add a
+`fixture` action like `open` with no predecessors and a `next` instruction
+to check that the earlier file is available.
+
+The owner supplies the following array as `order.guards`. Independently
+confirm that `state.lessons` includes the exact same full decision. For
+this example both arrays have one entry.
+
+```json
+[
+  {"id":"keep-sample","code":"missing_action","action":"open","revision":"r2",
+   "source":"decision-4","owner":"lead","decision":"accepted","guard":"fixture"}
+]
+```
+
+Confirm that `fixture` precedes `open` and `learning.applied` contains
+`keep-sample`. In a trial snapshot swap `action` and `guard` only in
+`state.lessons`. The unchanged owner order must cause refusal (exit 2)
+even with the same decision ID. Restore the approved direction.
+
+Include exactly the applicable accepted decisions in `order.guards`, or
+`[]` when there are none. Keep `proposed` and `rejected` entries in
+`state.lessons` only. For withdrawal record the owner's reason and
+`retired` decision on a fresh revision, omit the decision from that order's
+`guards` and reassess the fixture obligation separately.
+Renew observations on the new basis and replay both examples. Preserve the
+earlier decision and its evidence for comparison.
+
+Give each affected planner and reviewer the authorized decision, scope,
+revision, expected effect and retry condition. Confirm their readback and
+ask what happened on the next case. Check the audience of every field,
+including identifiers, links and quoted reasons, before sharing. Keep
+restricted evidence with its custodian. Share only permitted conclusions
+and limits and verify the receiving project's own decision before reuse.
 
 ## Read and resolve a version 1 method
 

@@ -21,6 +21,7 @@ Start read-only in the intended project. A preview leaves it unchanged. A Git re
 For Graphvon version 1, use the project’s retained setup selection (the `--profile` input and applicable defaults). With `handlers` set to `{}` and `codex` set to `false`, preparation can proceed without a generated hook profile. Check any active bindings against the selection.
 
 - Look up each skill in `skills` and each form in `templates` by its own key. Each value gives the exact path from the project root. An omitted map uses its defaults. An explicit map selects only its entries, even when empty.
+- Keep path strings for supplied roles. For a new project role in either map use an object such as `"check-saved-reports":{"path":"skills/reports/SKILL.md","sha256":"…"}`. Replace the ellipsis with the reviewed file's full SHA-256. Confirm the existing nonempty UTF-8 file in place. Setup reads it without copying, restoring, executing or deleting it. If it changes, hold affected use, reconcile consumers and retire the old binding with the original selection before previewing the new one.
 - The default skills are `graphvon-adopt` and `graphvon-documentation`, each at `.agents/skills/<name>/SKILL.md`. The default forms under `.graphvon/templates/` are `README.md` for `readme`, `commit.txt` for `commit` and the matching `.md` file for each of `task`, `decision`, `guide`, `release`, `site`, `issue` and `draft`. The bundle supplies the starter forms under `templates/`.
 - The forms are inputs. `documents` identifies project files and headings to check. `message` sets requirements for the actual commit message. Selecting a form alone decides neither the output nor the check. Even when the default forms include `site`, a project without a site checks its own reader entry and skips site publication.
 
@@ -60,6 +61,14 @@ check = "Compare the card with the request. Ask the analyst which saved rows mus
 Use the project’s actual values and keep exactly one selected practice for each condition the project adopts. Validate the complete proposal with `parse_method(text)` and check the resolution for the task. Confirm the decision, scope and revision with the owner. Obtain separate authority to save the project file at the chosen `method` path before setup. In the setup selection’s `sources` map, supply each referenced project source’s reviewed path from the project root, revision and SHA-256. Check the preview against that decision. Verify the selected review on a real card before relying on it.
 
 **After binding**, a change to the method file or a referenced source can block dependent operations. Preserve the bound state and local edits. Give the method owner and setup maintainer the current and proposed inputs, affected operations, observed holds and checks to repeat. Validate the complete proposal separately with `parse_method(text)`, record the project’s decision and reassess affected evidence. Keep unrelated results. Obtain fresh admission for the affected change. Resume dependent work only after the maintainer confirms a supported transition, verifies the effective binding and repeats the affected checks. Parsing the proposal leaves the existing binding unchanged. Never edit recorded digests or disable a control to clear a hold.
+
+## Follow the ordered work
+
+If the project chooses `graphvon-evidence coordinate`, bind it to the selected workflow steps. Identify each caller and decision. Follow “Check priorities and learn from a missed case” in the matching method guide. Recover the owner's order independently of the current plan. Use absolute paths in `graphvon-evidence coordinate --order "$order" --state "$state"`. Add `--basis` before work to obtain the string from the returned `basis` field for new observations. Run the full comparison with current evidence at intake, before assigning or changing work, at review, on return and before reporting readiness. A missed required run holds its decision. Check the caller actually honors the hold.
+
+Investigate missing obligations as soon as they appear. Confirm skills, competing writes, permission, active work and independent review. Distinguish forecast delays, deadlines beyond reach under the stated assumptions and observed overruns, even after completion. Give the owner options for conflicts and continue eligible work in priority order. Verify delivered behavior and the intended recipient directly before claiming success. A complete snapshot grants no authority and leaves separate delivery checks in force.
+
+Trace each learning proposal to an observation. Compare rival causes against the failed and valid cases. Give the decision owner the scope, alternatives, cost, risk and way to undo the change. Return the decision to affected workers, verify their interpretation and collect feedback after use. For adoption or withdrawal obtain a fresh order revision. Match each full decision in `order.guards` against the applicable accepted entries in `state.lessons`. A matching ID alone cannot establish the approved prerequisite. Repeat affected checks on the new basis. Preserve prior evidence. Confirm the audience and permission for the exact text and references before sharing. Keep restricted details and links within their allowed audience.
 
 ## Check an existing handoff on request
 
@@ -101,6 +110,14 @@ format. If policy coverage is unclear, ask its owner and leave that claim open.
 ```
 
 Check the package structure and every required resource from the recipient’s location. Explicitly invoke the selected skill on the task and observe which revision ran and what decision it produced. For instance, if policy 3 covers the current format and policy 4 adds its predecessor, repeat the same request after adopting 4. Expect a comparison with the older sample or a visible gap. A current-only pass would now be stale. Verify the original case still works. Discovery alone leaves use unconfirmed.
+
+**Choose the factory by its output.** Use the project's authorized procedure for creating or adapting each control. Identify its provider and maintainer. Check the product of each factory through its intended caller.
+
+- A skill factory supplies the procedure and resources. Invoke the resulting skill as above and compare the decision with the task.
+- A Git hook factory supplies a handler for a specific event. Verify the actual Git invocation, index or message, return status and resulting commit state.
+- A client hook factory supplies a definition for a supported tool event. Have the client owner confirm trust and observe the native request, decision and effect.
+
+With direct `graphvon.adopt` setup, select the needed Git events in `handlers`. A value of `null` selects the supplied handler and `{"sha256":"…"}` identifies an existing equivalent by its full digest. Bind Git action checks only to selected events. For client-only setup use `handlers: {}` with `codex: true`. Shared Git setup and automatic obtain require the supplied pair. Keep unsupported combinations pending. Never infer coverage of an omitted event.
 
 **Other controls.** When the project selects a check, match the action to an existing or supplied mechanism and its integrator. Confirm who may configure it. Preserve the working chain until any replacement is verified. Leave unsupported cases visible.
 

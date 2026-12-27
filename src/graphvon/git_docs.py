@@ -1,6 +1,6 @@
-"""Read-only checks for the local pre-commit and commit-msg pair.
+"""Read-only checks for the selected local Git events.
 
-Adoption supplies a reviewed version-1 selection and the digest of its method
+Adoption supplies a reviewed selection and the digest of its method
 source. Only the selected paths and rules apply. A matching setup says nothing
 about invocation, document accuracy or the authority to install a handler.
 
@@ -86,7 +86,7 @@ def _project_path(value: str) -> str:
 
 def validate_profile(profile: dict, root: Path) -> None:
     """Check a projected or installed profile without I/O. Raise ValueError on invalid input."""
-    if not isinstance(profile, dict) or type(profile.get("version")) is not int or profile["version"] != 1:
+    if not isinstance(profile, dict) or type(profile.get("version")) is not int or profile["version"] not in (1, 2):
         raise ValueError("Unsupported documentation profile. Verify the selected version and retry.")
     if profile.get("root") != str(root):
         raise ValueError("Documentation profile belongs to another checkout. Verify adoption here.")
@@ -281,8 +281,8 @@ def check_action(root: Path, action: str, subject: str, *, revision: str | None 
         problems = []
         if binding["operation"] not in result.available:
             problems.append("The selected method holds this action. Reconcile its requirements and current evidence.")
-        for name in profile["templates"].values():
-            _check_template(repair[name] if name in repair else read(root / name))
+        for key, name in profile["templates"].items():
+            _bound_template(profile, key, repair[name] if name in repair else read(root / name))
         for event, handler in profile["handlers"].items():
             path = Path(handler["path"])
             if (path != _git_path(root, "hooks/" + event) or not os.access(path, os.X_OK)
@@ -328,8 +328,20 @@ def _validate_bindings(profile: dict) -> None:
         _line(key)
         _project_path(path)
     handlers = profile["handlers"]
-    if not isinstance(handlers, dict) or set(handlers) != set(EVENTS):
-        raise ValueError("Verify the required pre-commit and commit-msg handler bindings.")
+    if not isinstance(handlers, dict) or handlers.keys() - set(EVENTS):
+        raise Refusal("Unknown Git event selection.")
+    if profile["version"] == 1:
+        if set(handlers) != set(EVENTS) or "selected_events" in profile or "project_templates" in profile:
+            raise ValueError("Verify the required pre-commit and commit-msg handler bindings.")
+    else:
+        templates = profile["project_templates"]
+        if (profile["selected_events"] != sorted(handlers)
+                or not isinstance(templates, dict) or templates.keys() - profile["templates"].keys()
+                or ("shared_git" in profile and set(handlers) != set(EVENTS))
+                or set(profile.get("pre_action", {})).intersection(EVENTS) - handlers.keys()):
+            raise Refusal("Inconsistent selected events or project template bindings.")
+        for expected in templates.values():
+            digest(expected)
     for handler in handlers.values():
         path = _line(handler["path"])
         if not Path(path).is_absolute() or os.path.normpath(path) != path:
@@ -557,6 +569,13 @@ def _check_template(source: bytes) -> None:
         raise ValueError("Supply printable text without binary control characters and retry.")
 
 
+def _bound_template(profile: dict, key: str, content: bytes) -> None:
+    expected = profile.get("project_templates", {}).get(key)
+    if expected is not None and sha256(content).hexdigest() != expected:
+        raise ValueError("Project template changed. Restore the reviewed file or rebind its digest.")
+    _check_template(content)
+
+
 def check_materials(root: Path, profile: dict, index: dict[str, str] | None) -> list[str]:
     """Check the method and templates for an already validated selection."""
     problems = []
@@ -567,7 +586,7 @@ def check_materials(root: Path, profile: dict, index: dict[str, str] | None) -> 
         problems.append(f"Method {name}. {error}")
     for key, name in profile["templates"].items():
         try:
-            _check_template(_project_file(root, name, index))
+            _bound_template(profile, key, _project_file(root, name, index))
         except ValueError as error:
             problems.append(f"Required template {key} ({name}). {error}")
     return problems
@@ -576,7 +595,7 @@ def check_materials(root: Path, profile: dict, index: dict[str, str] | None) -> 
 def _setup(root: Path, profile: dict, index: dict[str, str] | None) -> list[str]:
     problems = check_materials(root, profile, index)
     for event, choice in select_hooks(root, verified=profile["handlers"]).items():
-        if choice.action != "reuse":
+        if event in profile["handlers"] and choice.action != "reuse":
             problems.append(f"Required {event} handler. {choice.reason}")
     return problems
 
@@ -826,6 +845,8 @@ def main(argv: list[str] | None = None) -> int:
                 return 0
             if "shared_git" in profile:
                 raise ValueError("Use the selected shared Git pair for this profile.")
+        if event not in profile["handlers"]:
+            raise ValueError("Git event is outside the selected profile. Verify the effective hook slot.")
         index = _index(root, profile)
         problems = _setup(root, profile, index)
         if not problems and event in profile.get("pre_action", {}):

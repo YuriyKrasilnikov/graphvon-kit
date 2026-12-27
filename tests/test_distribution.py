@@ -87,6 +87,31 @@ print(json.dumps({"origins": origins, "entrypoints": entries}, sort_keys=True))
 """
 
 
+def check_launcher(lines, interpreter):
+    if lines[:1] == ["#!" + interpreter]:
+        return
+    # uv wraps long paths and paths with spaces in a shell/Python trampoline.
+    if len(lines) < 3 or lines[0] != "#!/bin/sh" or lines[2] != "' '''":
+        raise AssertionError("Unexpected launcher header")
+    match = re.fullmatch(r"'''exec' (.+) \"\$0\" \"\$@\"", lines[1])
+    if not match or shlex.split(match[1]) != [interpreter]:
+        raise AssertionError("Expected the selected interpreter and exact argument forwarding")
+
+
+class LauncherTests(unittest.TestCase):
+    def test_shell_launcher_selects_only_the_requested_interpreter(self):
+        selected = "/candidate env/bin/python"
+        for quote in ("'", '"'):
+            with self.subTest(quote=quote):
+                command = f"'''exec' {quote}{selected}{quote}" + ' "$0" "$@"'
+                lines = ["#!/bin/sh", command, "' '''"]
+                check_launcher(lines, selected)
+                with self.assertRaises(AssertionError):
+                    check_launcher(lines, "/other env/bin/python")
+                with self.assertRaises(AssertionError):
+                    check_launcher([lines[0], command.replace('"$@"', '"$1"'), lines[2]], selected)
+
+
 class DistributionTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -142,11 +167,7 @@ class DistributionTests(unittest.TestCase):
         self.assertEqual(shutil.which(name, path=self.environment["PATH"]), str(executable))
         self.assertTrue(executable.resolve().is_relative_to(self.scripts))
         lines = executable.read_text(encoding="utf-8").splitlines()
-        if lines[0] == "#!/bin/sh":
-            # uv uses a shell trampoline for long interpreter paths and spaces.
-            self.assertIn(f'"{sys.executable}"', lines[1])
-        else:
-            self.assertEqual(lines[0], "#!" + sys.executable)
+        check_launcher(lines, sys.executable)
         return str(executable)
 
     def command(self, name, *arguments, stdin=""):
@@ -534,7 +555,8 @@ class DistributionTests(unittest.TestCase):
             ("graphvon-preflight", ("snapshot", "--help"), ("--repository", "--issue", "--pull")),
             ("graphvon-issue", ("--help",), ("check", "create", "reconcile")),
             ("graphvon-draft", ("--help",), ("check",)),
-            ("graphvon-evidence", ("--help",), ("check", "--input", "require-completion", "stop")),
+            ("graphvon-evidence", ("--help",), ("check", "--input", "require-completion", "stop", "coordinate")),
+            ("graphvon-evidence", ("coordinate", "--help"), ("--order", "--state", "--basis")),
             ("graphvon-push", ("--help",), ("check", "install", "uninstall")),
             ("graphvon-push", ("check", "--help"), ("--policy", "--remote-name", "--remote-location")),
             ("graphvon-obtain", ("--help",), ("--starter", "--check-update", "--switch", "--check-git", "--message")),

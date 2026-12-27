@@ -227,6 +227,8 @@ def _request(path: Path | None, method: str | None) -> tuple[dict, Selection | N
     info.update(state="specified", handlers=selection.handlers, codex=selection.codex,
                 method=selection.method, skills=selection.skills, templates=selection.templates,
                 records=selection.records, sources=selection.sources)
+    if selection.project_roles:
+        info["project_roles"] = selection.project_roles
     if selection.pre_action is not None:
         info["pre_action"] = selection.pre_action
     return info, selection
@@ -280,6 +282,11 @@ def _materials(checkout: Checkout, journal: Journal | None, selection: Selection
             info = {"state": "unknown"}
         if key in requested:
             info["requested_path"] = requested[key]
+            if selection and key in selection.project_roles:
+                info["matches_request"] = (requested[key] == name
+                                           and info.get("sha256") == selection.project_roles[key])
+                if not info["matches_request"]:
+                    info["next"] = "Restore the reviewed project material or reconcile the requested digest."
             if requested[key] != name:
                 try:
                     info["requested_file"], _ = _file(checkout.root / relative(requested[key]))
@@ -384,7 +391,9 @@ def _git_event(checkout: Checkout, event: str, profile: dict | None, journal: Jo
     info.update(requested=event in selection.handlers if selection else None,
                 executable=os.access(path, os.X_OK) if file else None, role="unknown",
                 next="Check the effective slot with the Git hook owner.")
-    if profile:
+    if profile and event not in profile["handlers"]:
+        info["role"] = "unselected"
+    elif profile:
         expected = profile["handlers"][event]
         info["matches_profile"] = expected == {"path": str(path), "sha256": info.get("sha256")}
         info["role"] = "selected" if info["matches_profile"] else "binding mismatch"
@@ -397,13 +406,13 @@ def _git_event(checkout: Checkout, event: str, profile: dict | None, journal: Jo
         command = ""
     provider = _launcher(command, event, hashes)
     info.update(provider=provider, availability=provider["availability"] if info["executable"] else "not executable")
-    if selection and selection.handlers:
+    if selection and event in selection.handlers:
         spec = selection.handlers[event]
         info["matches_request"] = (spec["sha256"] == info.get("sha256") if spec else "python" in provider)
     if provider.get("shared_launcher"):
         if info["role"] != "binding mismatch":
             info["role"] = _shared_role(checkout, profile, unselected)
-        if selection and selection.handlers and selection.handlers[event] is None:
+        if selection and event in selection.handlers and selection.handlers[event] is None:
             info["matches_request"] = None
     elif "python" in provider and info["executable"]:
         if pending_git_transition(checkout.root, event):
@@ -522,7 +531,7 @@ def _shared_records(checkout: Checkout, journal: Journal | None) -> dict:
 
 def _project_hook_bound(journal: Journal, profile: dict | None, event: str, path: Path) -> bool:
     """A reused hook's journal target is logical. Its actual slot lives in the bound profile."""
-    if not profile or journal.legacy:
+    if not profile or event not in profile["handlers"] or journal.legacy:
         return False
     try:
         journal.check_profile()
@@ -599,7 +608,9 @@ def _snapshot(root: Path, runtime: Runtime, bundle: Path | None, request: Path |
                 key for key in ("method", "templates", "documents", "message", "skills", "sources", "pre_action")
                 if profile.get(key) != getattr(selection, key)
             ]
-            if not selection.handlers or any(
+            if profile.get("project_templates", {}) != selection.project_templates:
+                technical["request_differences"].append("project_templates")
+            if not selection.needs_profile or selection.handlers.keys() != profile["handlers"].keys() or any(
                 spec and spec["sha256"] != profile["handlers"][event]["sha256"]
                 for event, spec in selection.handlers.items()
             ):
