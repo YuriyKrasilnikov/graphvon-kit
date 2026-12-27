@@ -4,11 +4,11 @@ Graphvon helps a team turn a request into a task, choose checks and leave a resu
 
 ## Installation
 
-Use the [Graphvon 0.4.1 release record](https://github.com/YuriyKrasilnikov/graphvon-kit/releases/tag/v0.4.1) for the copyable starter command and the verified installation archive. In a Linux Git checkout with Python 3.11 or later, uv and authenticated GitHub CLI read access, run the command from that record. Review the project plan before typing `apply`. For an offline installation use the verified archive and its enclosed guide. If the record or required assets are unavailable, stop before installing. GitHub source snapshots do not contain the built wheel.
+Use the [Graphvon 0.4.1 release record](https://github.com/YuriyKrasilnikov/graphvon-kit/releases/tag/v0.4.1) for the copyable starter command and the verified installation archive. For the starter, open Bash at the root of a Linux Git checkout with one worktree and free default hook slots. You need Python 3.11 or later, uv, sha256sum, authenticated GitHub CLI read access and an approved source for PyYAML. Run the block under **First installation**, review the plan, then type `apply` to proceed or press Enter to stop. For offline use, save the full REST release record and verify the installation archive before following its guide. Use the published record for all checks, even if the enclosed text describes other ways to obtain the files. Stop if the record or required assets are missing or disagree. GitHub source snapshots omit the built wheel.
 
-**Graphvon 0.4.1 preview.** Use the approved `graphvon-0.4.1.tar` and `graphvon-0.4.1.tar.sha256` handoff and [verify its inputs](release/README.md#bootstrap-an-exact-preview-with-standard-tools). The shipped guide describes [transfer interfaces](release/README.md#check-transfer-interfaces-together) and their limits.
+**Graphvon 0.4.1 preview.** Download `graphvon-0.4.1.tar` and `graphvon-0.4.1.tar.sha256` from that release and [verify its inputs](release/README.md#bootstrap-an-exact-preview-with-standard-tools). The shipped guide describes [transfer interfaces](release/README.md#check-transfer-interfaces-together) and their limits.
 
-Before the first offline use, follow [Save the REST release record](release/README.md#save-the-rest-release-record): save the full `gh api` response at a fresh absolute path in the initial download directory, or retain the separately approved private candidate record in that format. `gh release view --json` is display-only and cannot supply `--record`. Check the exact tag, draft/preview flags, release identity and **Verified inputs** there.
+Before the first offline use, follow [Save the REST release record](release/README.md#save-the-rest-release-record): save the full `gh api` response at a fresh absolute path in the initial download directory. `gh release view --json` is display-only and cannot supply `--record`. Check the exact tag, draft/preview flags, release identity and **Verified inputs** there.
 
 After verification, set `wheel` to the trusted launcher's absolute wheel path, keep `record` as that saved REST file, set `supply` to its local archive and dependency supply, and `python_executable` to the chosen Python. From the receiving Git root, the short route is:
 
@@ -20,15 +20,17 @@ UV_FIND_LINKS="$supply" UV_NO_INDEX=1 \
     --record "$record" --offline "$supply" --apply
 ```
 
-Omit `--apply` to preview; approve the complete plan before applying. No Graphvon checkout or global command installation is needed. The candidate's `--starter` selects the method, Git pair, skills and templates. Codex remains a separate reviewed activation. `--git` is minimal and omits skills and templates; `--profile` preserves the project's own selection. The first Git check can ask you to review and stage the selected materials. Repeat the check on your actual index. Follow the shipped guide to [launch the trusted wheel](release/README.md#launch-the-trusted-wheel-without-a-global-installation) and [review and run the first check](release/README.md#review-and-run-the-first-check), including a refused Git check and valid retry.
+Omit `--apply` to preview; approve the complete plan before applying. No Graphvon checkout or global command installation is needed. In 0.4.1, `--starter` selects the method, Git pair, skills and templates. Codex remains a separate reviewed activation. `--git` is minimal and omits skills and templates; `--profile` preserves the project's own selection. The first Git check can ask you to review and stage the selected materials. Repeat the check on your actual index. Follow the shipped guide to [launch the trusted wheel](release/README.md#launch-the-trusted-wheel-without-a-global-installation) and [review and run the first check](release/README.md#review-and-run-the-first-check), including a refused Git check and valid retry.
 
 Keep three identities separate: the installed command (`entry`), the project's selected release and interpreter, and the requested target. Installing a newer command leaves project selections unchanged. Request a preview by exact version; an empty stable channel never selects one. Do not use the old 0.3.0 wheel to run a command it does not contain.
+
+### Historical 0.2.0 manual installation
 
 For the previous manual route, the public [Graphvon 0.2.0 installation preview](https://github.com/YuriyKrasilnikov/graphvon-kit/releases/tag/v0.2.0) remains historical. Download `graphvon-0.2.0.tar` and `graphvon-0.2.0.tar.sha256` for that version. The tar contains the wheel and companion files. GitHub's source snapshots lack the built wheel.
 
 Use **Verified inputs** on that release and follow its archive guide (`release/README.md` in the tar). Check the archive SHA-256 before unpacking, then the manifest version, source revision and wheel SHA-256 before installing. Stop on any mismatch. Install the named wheel in a fresh environment. No Graphvon checkout or contributor setup is needed.
 
-Use a local Linux Git project, Bash, tar, sha256sum, uv and Python 3.11 or later. Use the Codex CLI for the client checks. The original 0.2.0 route requires `O_TMPFILE` and `linkat` through `/proc/self/fd` on both the project and Git directory filesystems. Check a candidate's own archive guide for its storage requirements.
+Use a local Linux Git project, Bash, tar, sha256sum, uv and Python 3.11 or later. Use the Codex CLI for the client checks. The original 0.2.0 route requires `O_TMPFILE` and `linkat` through `/proc/self/fd` on both the project and Git directory filesystems. Check each release's archive guide for its storage requirements.
 
 Preview the setup from your Git root, even before the first commit. Use the archive guide's absolute paths for `python` and `bundle`.
 
@@ -46,7 +48,7 @@ The Python package and the Graphvon material in all seven companion groups share
 
 ### Did the check run?
 
-- **Installed.** The wheel supplies `graphvon-preflight`, `graphvon-issue`, `graphvon-draft`, `graphvon-evidence` and `graphvon-push`. Help output shows that a command loads. Installation grants no trust, assignment or permission to edit.
+- **Installed.** The 0.2.0 wheel supplies `graphvon-preflight`, `graphvon-issue`, `graphvon-draft`, `graphvon-evidence` and `graphvon-push`. Help output shows that a command loads. Installation grants no trust, assignment or permission to edit.
 - **Active.** Inspect the effective Git hooks and their interpreter. In a fresh Codex session, use `/hooks` to confirm the enabled, trusted `graphvon.ai_docs` handler for native `apply_patch`. Even a `prepared` result from `verify` leaves execution unconfirmed.
 - **Observed.** In a disposable project, try an allowed change and a required refusal. Match the handler, version and decision to each event. Inspect what changed. A different check can refuse the same edit. If the expected handler was skipped, check the connection with its owner and repeat both cases after repair.
 
@@ -64,7 +66,7 @@ Before actual delivery, call `require-completion --input …` with version 2 del
 
 ## Obtain a release for Git checks
 
-This preview supplies the installed `graphvon-obtain` command alongside the five existing commands. Install a separately verified wheel using the archive guide, then open a fresh shell and check which `graphvon-obtain` it resolves. Its operational work uses its own interpreter with `-I -B`. Use a trusted Python startup environment, as in the launcher checks in the archive guide. No source checkout or manual interpreter selection is needed for the installed command.
+Graphvon 0.4.1 supplies the installed `graphvon-obtain` command alongside the five existing commands. Install a separately verified wheel using the archive guide, then open a fresh shell and check which `graphvon-obtain` it resolves. Its operational work uses its own interpreter with `-I -B`. Use a trusted Python startup environment, as in the launcher checks in the archive guide. No source checkout or manual interpreter selection is needed for the installed command.
 
 The example selects the published 0.3.0 preview for a new checkout. From the receiving Git root, with the prerequisites above, Git supporting `git hook run`, authenticated GitHub CLI read access and free default hook slots, run
 
@@ -128,27 +130,19 @@ For an interrupted withdrawal, repeat `--withdraw` with the same release, channe
 
 ## Checkout inspection
 
-This preview adds `inspect`. The published 0.2.0 preview uses the earlier `plan` and `verify` commands. Check the actual build even if both installations report 0.2.0.
+Graphvon 0.4.1 includes `inspect`. The published 0.2.0 preview uses the earlier `plan` and `verify` commands. Check each interpreter and its installed version before inspection.
 
-From the receiving Git root, use a healthy candidate environment. The original bundle and interpreter can be missing.
+From the receiving Git root, set `venv` to the absolute path of a healthy 0.4.1 environment. The original bundle and interpreter can be missing.
 
 ```bash
-"$candidate_env/bin/python" -I -B -m graphvon.adopt inspect
+"$venv/bin/python" -I -B -m graphvon.adopt inspect
 ```
 
 Keep this local report private. Compare `inspector.python` with the `provider.python` for each recognized Git hook. An inactive checkout can still depend on a shared interpreter to report inactivity. Check `profile.inputs` for missing or changed method inputs. A stable reading can show missing dependencies or unknown ownership. Check actual invocation separately.
 
-## Build the wheel from a source checkout
+## Verify the published wheel
 
-This contributor procedure builds a development candidate. Even with the same version number, a build from changed sources needs its own checks and digests. The published preview remains tied to the revision and assets on its release page.
-
-Use a clean Graphvon checkout at the intended revision. The build definition is `pyproject.toml` and the runtime is under `src/graphvon`. Package metadata declares Python 3.11 or later and PyYAML `>=6.0.3,<7`. Record the interpreter, build backend and resolved dependencies actually used. A successful build on one interpreter does not establish the whole declared version range.
-
-From that clean source checkout, use a new output directory outside the checkout. Supply the seven companion notices explicitly. Compare the resulting archive with the digest in the release record.
-
-```bash
-python3 -I -B release/build.py --notice guides=LICENSE --notice method=LICENSE --notice adopt=LICENSE --notice documentation=LICENSE --notice templates=LICENSE --notice git=LICENSE --notice codex=LICENSE build --out-dir ../graphvon-preview-build
-```
+Use the published wheel for installation. A local build from a source checkout can differ even when the version number matches. Verify the downloaded wheel against **Wheel SHA-256** in the 0.4.1 release record.
 
 ## Changes in 0.4.1
 
@@ -165,3 +159,14 @@ six seconds. The new supplied documentation check has its own 45-second
 client timeout. Verify both handlers in the active client, including an
 allowed operation and a refusal before effect. Retain the existing controls
 until the change is approved.
+
+## Build the wheel from a source checkout
+
+For a local build, start in a clean checkout at the public revision listed in the release record. Use Python 3.11 or later and an empty output directory outside the source tree.
+
+```bash
+: "${output_dir:?Choose an empty absolute output directory outside the checkout}"
+uv build --no-config --wheel --out-dir "$output_dir"
+```
+
+Use a separate environment to check the result. Only the named downloads on the release page carry the published checksums.
