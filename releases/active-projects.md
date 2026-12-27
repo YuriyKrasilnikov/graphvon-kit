@@ -1,21 +1,35 @@
-# Graphvon 0.4.1 release notes
+# Graphvon 0.5.0 release notes
+
+<a id="graphvon-041-release-notes"></a>
 
 **Preview for active Git projects.**
-For a first installation, use the command under **First installation** in the published v0.4.1 release. For offline use, save its full REST record and follow the archive guide with those published inputs.
-The installation files are `graphvon-0.4.1.tar` and
-`graphvon-0.4.1.tar.sha256`. Obtain them from the published v0.4.1 release and compare
+If the v0.5.0 record or required assets are unavailable, stop. For a first installation, use the command under **First installation** in the v0.5.0 release record. For offline use, save its full REST record and follow the archive guide with those published inputs.
+The installation files are `graphvon-0.5.0.tar` and
+`graphvon-0.5.0.tar.sha256`. Obtain them from the v0.5.0 release when available and compare
 the archive, manifest, source revision and wheel with the independently trusted
 record. A file name, version label or companion checksum alone does not
 establish origin or release acceptance.
+
+## What changed in 0.5.0
+
+Graphvon 0.5.0 can compare an owner's priorities with a separate plan. It suggests eligible work, estimates completion and flags missing steps for investigation. Estimates depend on the supplied durations, workers and handoffs. A predicted delay can change with a different schedule.
+
+To try it, open **Check priorities and learn from a missed case** in `docs/method/README.md` inside the verified installation tar. Use the verified 0.5.0 environment's `graphvon-evidence coordinate` command. Remove the step that opens the earlier report from the example plan. Leave the order intact. Look for `missing_action`, restore the step and check the independent review. The command runs once on supplied data. It cannot dispatch work, approve a proposal or replace the required delivery check.
+
+### Choose the checks your project uses
+
+In a version 1 selection, new skill and template roles can reference an existing project file by its project-relative `path` and full `sha256`. Keep every other needed role in the map. Graphvon checks the reviewed file in place. It neither supplies nor runs that file. Invoke the selected skill and verify the resulting decision or form on a real task.
+
+With direct `graphvon.adopt`, select either or both Git events in `handlers`. Use `null` for a supplied handler or an object with `sha256` for an existing equivalent. For a client alone, choose `"handlers":{}` and `"codex":true` and review its settings and trust separately. Bind Git action checks only to selected events. Shared Git setup and `graphvon-obtain` require the supplied pair. Verify permitted, refused and skipped cases through the real caller. An omitted event has no coverage from that selection.
 
 ## First use and project selection
 
 Follow the [source-free starter](../guide/installation.md#short-source-free-starter).
 Standard `uv tool run --from "$wheel"` launches the verified wheel without a
 Graphvon checkout or global command installation. Select the exact target with
-`--preview 0.4.1` and provide its trusted record and local supply. Preview the
-effects before approving `--apply`. The pinned launcher wheel is also available separately as
-`graphvon-0.4.1-py3-none-any.whl`. It must match the wheel in the archive.
+`--preview 0.5.0` and provide its trusted record and local supply. Preview the
+effects before approving `--apply`. Look for the separate launcher wheel
+`graphvon-0.5.0-py3-none-any.whl`. It must match the wheel in the archive.
 
 - `--starter` selects the method, both Git checks, the adoption/documentation
   skills and all supplied template roles. Codex stays disabled pending its
@@ -49,7 +63,7 @@ current policy, coordinator acceptance and remaining whole-delivery obligations.
 Every criterion needs current coordinator acceptance, including already closed
 Issues. Explicitly requested personal acceptance is separate.
 
-Use the interpreter from the verified 0.4.1 installation and absolute private input paths:
+Use the interpreter from the verified 0.5.0 installation and absolute private input paths:
 
 ```bash
 GRAPHVON_COMPLETION_INVENTORY="$inventory" \
@@ -75,7 +89,7 @@ these formats and the project's responsibility for current independent inputs.
 ## Controls before action
 
 Select each critical action against the project's own method and authority.
-Graphvon 0.4.1 has checks for native documentation patches, the supplied Git
+Graphvon 0.5.0 has checks for native documentation patches, the supplied Git
 `pre-commit` and `commit-msg` events, selected Git sends and an explicit
 integration check. Their actual invocation and refusal need verification in
 the intended client or Git path; installing a definition does not activate it.
@@ -88,15 +102,15 @@ A Git send check does not cover arbitrary messages or other publication tools.
 
 Stop runs after an assistant message is visible to the transport. With current
 authority it can request one continuation, then report a hold if work remains
-incomplete. A native-client trial observed this sequence while the task stayed
+incomplete. An earlier native-client trial observed this sequence while the task stayed
 unaccepted. Stop cannot retract the first message or replace the explicit
 required check before delivery. A skipped or failed handler leaves coverage
 unconfirmed even when another check reports success.
 
 ## Operation and recovery
 
-The entry provides on-demand switching for pinned and identified manual 0.3.0
-installations, with the full project profile and applicable client inventory.
+The entry provides on-demand switching for pinned and identified manual
+0.3.0, 0.4.0 or 0.4.1 installations, with the full project profile and applicable client inventory.
 Shared setup and transfer identify their common executor separately from each
 local release. Use only a freshly reviewed plan for the actual consumers;
 available CLI parameters do not establish qualification of every combination.
@@ -119,18 +133,18 @@ checks.
 
 Check the installation in the worktrees and clients your project actually uses. Verify each project's selection and index, including any worktree added after setup. Before an update, rehearse interruption and offline return. Check that changed requirements, withdrawn authority and missing checks hold the affected operation. Keep recovery inputs, shared resources still in use and third-party files intact. These scenarios describe what to verify in your environment. The release does not establish coverage of every combination.
 
-## Changes in 0.4.1
+<a id="changes-in-041"></a>
 
-This preview adds in-place review of direct 0.4.0 installations, a transfer
-path from a verified manual 0.4.0 supply, and a configurable time budget for
-the preflight command. Existing project registrations keep their own commands
+## Preflight settings introduced in 0.4.1
+
+Graphvon 0.4.1 introduced a configurable time budget for preflight. Existing project registrations keep their own commands
 and limits until their owner updates them. Installation alone does not grant
 trust, authorize an edit or establish delivery.
 
 For a preflight command that needs more time, its owner can select
 `GRAPHVON_READ_BUDGET_SECONDS=30` in the command environment and set the
 client timeout to 45 seconds. Without a selection the internal budget is
-six seconds. The new supplied documentation check has its own 45-second
+six seconds. The supplied documentation check has its own 45-second
 client timeout. Verify both handlers in the active client, including an
 allowed operation and a refusal before effect. Retain the existing controls
 until the change is approved.
