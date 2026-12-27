@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 from hashlib import sha256
 import json
+import math
 import os
 from pathlib import Path
 import sys
@@ -24,7 +25,14 @@ from .sources import (
 
 
 READ_BUDGET_SECONDS = 6.0
+# The POSIX subprocess pipe selector rounds up to signed 32-bit milliseconds.
+_MAX_POLL_SECONDS = (2**31 - 1) / 1000
 SESSION_SOURCES = frozenset({"startup", "resume", "clear", "compact", "fork"})
+_DEADLINE_REASON = "Graphvon's internal deadline expired; the assignment and project action were not validated."
+
+
+class _DeadlineExpired(TimeoutError):
+    """The selected operation budget elapsed, rather than an unrelated I/O timeout."""
 
 _REFUSAL_REASONS = {
     "event": "Graphvon requires a supported native PreToolUse apply_patch event.",
@@ -46,9 +54,20 @@ def _deny(reason: str) -> dict[str, Any]:
     }
 
 
+def _read_deadline() -> float:
+    start = time.monotonic()
+    setting = os.environ.get("GRAPHVON_READ_BUDGET_SECONDS")
+    seconds = READ_BUDGET_SECONDS if setting is None else float(setting)
+    deadline = start + seconds
+    if (not 0 < seconds <= _MAX_POLL_SECONDS or not math.isfinite(deadline)
+            or not 0 < deadline - start <= _MAX_POLL_SECONDS):
+        raise ValueError("Invalid read budget.")
+    return deadline
+
+
 def _within_deadline(deadline: float) -> None:
     if time.monotonic() >= deadline:
-        raise TimeoutError
+        raise _DeadlineExpired
 
 
 def _event_fields(event: Any) -> tuple[Path, str]:
@@ -105,16 +124,22 @@ def _check_assignment(
                 raise Refusal("The active assignment changed during source observation.")
             _within_deadline(deadline)
         return installation
-    except TimeoutError:
-        raise Refusal("Graphvon's internal deadline expired; the assignment was not validated.") from None
-    except (Refusal, ValueError, TypeError, OSError):
+    except _DeadlineExpired:
+        raise Refusal(_DEADLINE_REASON) from None
+    except (Refusal, ValueError, TypeError, OSError) as error:
         # Exception text can contain a private locator or source payload.
+        if not isinstance(error, TimeoutError) and time.monotonic() >= deadline:
+            raise Refusal(_DEADLINE_REASON) from None
         raise Refusal(_REFUSAL_REASONS[phase]) from None
 
 
 def verify_assignment(cwd: Path, session_id: str) -> Installation:
     """Require the dedicated profile and recheck the binding without a patch."""
-    return _check_assignment(cwd, session_id, time.monotonic() + READ_BUDGET_SECONDS)
+    try:
+        deadline = _read_deadline()
+    except (ValueError, OverflowError):
+        raise Refusal("Graphvon requires a positive, representable read budget in seconds.") from None
+    return _check_assignment(cwd, session_id, deadline)
 
 
 def patch_subject(cwd: Path, root: Path, command: str) -> str:
@@ -155,14 +180,20 @@ def check_edit(cwd: Path, root: Path, command: str) -> dict:
 
 
 def _check_hook() -> dict[str, Any]:
-    deadline = time.monotonic() + READ_BUDGET_SECONDS
+    try:
+        deadline = _read_deadline()
+    except (ValueError, OverflowError):
+        return _deny("Graphvon requires a positive, representable read budget in seconds.")
     try:
         event = parse_json(sys.stdin.read())
         cwd, command = _event_fields(event)
+        _within_deadline(deadline)
         dedicated = COORDINATOR_ADMISSION in os.environ
         try:
             installation = _check_assignment(cwd, event.get("session_id"), deadline, command)
+            _within_deadline(deadline)
             result = check_edit(cwd, installation.context.root, command)
+            _within_deadline(deadline)
             if result["status"] == "held":
                 return _deny(" ".join(result["problems"]))
             if dedicated:
@@ -171,12 +202,23 @@ def _check_hook() -> dict[str, Any]:
                     if current != installation:
                         raise Refusal("The assignment changed during the project check.")
                     check_coordinator_admission(current.context, current.context_path, event.get("session_id"))
-                except (Refusal, ValueError, TypeError, OSError):
+                    _within_deadline(deadline)
+                except _DeadlineExpired:
+                    raise
+                except (Refusal, ValueError, TypeError, OSError) as error:
+                    if not isinstance(error, TimeoutError):
+                        _within_deadline(deadline)
                     return _deny(_REFUSAL_REASONS["admission"])
             _within_deadline(deadline)
+        except _DeadlineExpired:
+            return _deny(_DEADLINE_REASON)
         except Refusal as error:
             return _deny(str(error))
+        except (ValueError, TypeError, OSError):
+            return _deny("Graphvon could not complete the project check; treat the control as unavailable.")
         return {}
+    except _DeadlineExpired:
+        return _deny(_DEADLINE_REASON)
     except (Refusal, ValueError, TypeError, OSError):
         return _deny(_REFUSAL_REASONS["event"])
     except Exception:
@@ -185,8 +227,8 @@ def _check_hook() -> dict[str, Any]:
 
 
 def _session_start() -> dict[str, Any]:
-    deadline = time.monotonic() + READ_BUDGET_SECONDS
     try:
+        deadline = _read_deadline()
         event = parse_json(sys.stdin.read())
         if not isinstance(event, dict) or event.get("hook_event_name") != "SessionStart":
             raise Refusal("Expected a native SessionStart event.")
@@ -255,8 +297,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         sys.stdout.write("\n")
         return 0
     if arguments.command == "snapshot":
-        deadline = time.monotonic() + READ_BUDGET_SECONDS
         try:
+            deadline = _read_deadline()
             basis = observe_basis(
                 arguments.repository, arguments.issue, arguments.pull, deadline
             )

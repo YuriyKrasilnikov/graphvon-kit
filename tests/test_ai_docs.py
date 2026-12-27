@@ -61,8 +61,8 @@ def setUpModule():
         unittest.addModuleCleanup(modules.stop)
 
 
-def definition(command, matcher="^apply_patch$"):
-    return {"matcher": matcher, "hooks": [{"type": "command", "command": command, "timeout": 10}]}
+def definition(command, matcher="^apply_patch$", *, timeout=10):
+    return {"matcher": matcher, "hooks": [{"type": "command", "command": command, "timeout": timeout}]}
 
 
 def configuration(*groups):
@@ -99,7 +99,7 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(result.source, "integrations/codex/hooks.json")
         document = json.loads(DECLARATION.read_text(encoding="utf-8"))
         self.assertEqual(document["hooks"]["PreToolUse"], [
-            definition("@GRAPHVON_PYTHON@ -I -B -m graphvon.ai_docs"),
+            definition("@GRAPHVON_PYTHON@ -I -B -m graphvon.ai_docs", timeout=45),
         ])
 
     def test_reuse_requires_current_evidence_for_the_exact_definition_and_source(self):
@@ -185,7 +185,7 @@ class CommandTests(unittest.TestCase):
     def test_current_declaration_contains_both_exact_independent_events(self):
         document = json.loads(DECLARATION.read_text(encoding="utf-8"))
         self.assertEqual(document, {"hooks": {
-            "PreToolUse": [definition("@GRAPHVON_PYTHON@ -I -B -m graphvon.ai_docs")],
+            "PreToolUse": [definition("@GRAPHVON_PYTHON@ -I -B -m graphvon.ai_docs", timeout=45)],
             "Stop": [{"hooks": [{
                 "type": "command", "command": "@GRAPHVON_PYTHON@ -I -B -m graphvon.evidence_check stop",
                 "timeout": 10,

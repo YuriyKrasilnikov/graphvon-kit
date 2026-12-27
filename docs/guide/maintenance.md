@@ -1,10 +1,10 @@
-# Maintain Graphvon 0.4.0 preview
+# Maintain Graphvon 0.4.1 preview
 
-Use the [Graphvon 0.4.0 release record](https://github.com/YuriyKrasilnikov/graphvon-kit/releases/tag/v0.4.0) for the copyable starter command and the verified installation archive. In a Linux Git checkout with Python 3.11 or later, uv and authenticated GitHub CLI read access, run the command from that record. Review the project plan before typing `apply`. For an offline installation use the verified archive and its enclosed guide. If the record or required assets are unavailable, stop before installing. GitHub source snapshots do not contain the built wheel.
+Use the [Graphvon 0.4.1 release record](https://github.com/YuriyKrasilnikov/graphvon-kit/releases/tag/v0.4.1) for the copyable starter command and the verified installation archive. In a Linux Git checkout with Python 3.11 or later, uv and authenticated GitHub CLI read access, run the command from that record. Review the project plan before typing `apply`. For an offline installation use the verified archive and its enclosed guide. If the record or required assets are unavailable, stop before installing. GitHub source snapshots do not contain the built wheel.
 
-Use the [0.4.0 release notes](../releases/active-projects.md) to distinguish intended release behavior from qualified operations. [Install from verified inputs](installation.md#start-the-040-preview-without-a-source-checkout) and keep each older archive's own guide. The original 0.2.0 routes below remain applicable to that installation.
+Use the [0.4.1 release notes](../releases/active-projects.md) to distinguish intended release behavior from qualified operations. [Install from verified inputs](installation.md#start-the-041-preview-without-a-source-checkout) and keep each older archive's own guide. The original 0.2.0 routes below remain applicable to that installation.
 
-## Operate and return from the 0.4.0 preview
+## Operate and return from the 0.4.1 preview
 
 Recover the actual installation handoff before changing anything: entry version, project-selected release, proposed target, archive and wheel identities, original profile, method decisions, dependencies, bindings and unresolved observations. Inspect the current files and surviving journal. A missing pin, matching bytes or an empty directory alone does not establish ownership. Preserve project edits, independently owned checks and every unsettled recovery input.
 
@@ -237,7 +237,7 @@ After `done` or `unchanged`, check the destination in a fresh shell.
 
 Compare any gaps with the deliberate omissions. Read the adapted forms and decisions, invoke the selected skills and repeat allowed and refused examples for each active event. Check a neighboring checkout with its own client. With matching transition clients, exchange the two environment and bundle pairs after completion, rebuild the array and repeat preview, approval, application and verification to return. A return preserves files handed to the project. It cannot reinstate a former deletion claim.
 
-**Original 0.3.0 kit.** The exact published kit has a version 2 journal and no transition command. Keep it in `prior_venv` and `prior_bundle`. Use the verified newer client for every transition command, preserving the method, decisions, selection and ownership evidence. Material-only transfer still requires no Git or Codex controls and permits linked worktrees. The retained private-pair example below uses one worktree with the complete supplied private pair and no client registrations. It replaces only those two handlers and their generated profile, validating both providers in their own environments. For shared setups or active clients, use the [coordinated procedure](#operate-and-return-from-the-040-preview) and the archive guide's applicable shared-executor and client-inventory inputs instead. Check every affected consumer afterwards. In the private-pair example, check that project files stay in place, review adapted forms and skills retained as project content, and stop if replacement or a shared claim exceeds that plan.
+**Original 0.3.0 kit.** The exact published kit has a version 2 journal and no transition command. Keep it in `prior_venv` and `prior_bundle`. Use the verified newer client for every transition command, preserving the method, decisions, selection and ownership evidence. Material-only transfer still requires no Git or Codex controls and permits linked worktrees. The retained private-pair example below uses one worktree with the complete supplied private pair and no client registrations. It replaces only those two handlers and their generated profile, validating both providers in their own environments. For shared setups or active clients, use the [coordinated procedure](#operate-and-return-from-the-041-preview) and the archive guide's applicable shared-executor and client-inventory inputs instead. Check every affected consumer afterwards. In the private-pair example, check that project files stay in place, review adapted forms and skills retained as project content, and stop if replacement or a shared claim exceeds that plan.
 
 To return to that kit, keep the same paths and `pair` and preview the opposite direction.
 
@@ -364,3 +364,41 @@ Keep local paths and diagnostics private. Exit 0 means two readings agreed, incl
 | `execution` | Repeat the allowed and refused examples for each changed binding. Treat skipped, failed and inactive events as gaps in coverage. |
 
 For optional operator evidence, use the event format in “Recover a missing check” with the **inspection** `binding` and repeat the same inspection inputs with `--observations "$observations"`. Inspection also accepts `inactive` and `failed`. To report client state, add a top-level `client` object with the exact `source` and `definition_sha256` from one registration and the boolean `enabled` and `trusted` values you observed. This records an observation only in the output. Unmatched bindings, including those from `verify`, are historical. A current report still covers only the named examples.
+
+## Changes in 0.4.1
+
+This preview adds in-place review of direct 0.4.0 installations, a transfer
+path from a verified manual 0.4.0 supply, and a configurable time budget for
+the preflight command. Existing project registrations keep their own commands
+and limits until their owner updates them. Installation alone does not grant
+trust, authorize an edit or establish delivery.
+
+For a preflight command that needs more time, its owner can select
+`GRAPHVON_READ_BUDGET_SECONDS=30` in the command environment and set the
+client timeout to 45 seconds. Without a selection the internal budget is
+six seconds. The new supplied documentation check has its own 45-second
+client timeout. Verify both handlers in the active client, including an
+allowed operation and a refusal before effect. Retain the existing controls
+until the change is approved.
+
+## Review a direct 0.4.0 installation in place
+
+Keep the original checkout, version 2 recovery record, distribution and
+environment. Use an independently verified 0.4.1 entry with a compatible
+Python interpreter. For a settled, single-checkout installation with the
+supplied local Git pair, run `graphvon-obtain --recover --from-bundle "$prior_bundle" --from-python "$prior_python" --profile "$profile"` at the original Git root. Include
+`--codex-settings "$settings"` for a selected client. Review the proposed
+files, owners and original evidence. Share the private report only with the
+installation owner.
+
+If the owner accepts the listed current instances as new, pause writers and
+repeat the same invocation with `--accept-current "$plan_id" --coordinated`.
+A changed input requires another review. The previous journal is retained
+privately. Do not infer continuity from matching bytes or edit the journal
+by hand. For shared or pending installations keep the current records and
+resolve the reported condition with the owner.
+
+Verify the original setup and retry the actual project action. For a
+compatible direct update, use the verified release record for the original
+0.4.0 installation with the manual handoff options in the archive guide. Keep both
+installations for return.

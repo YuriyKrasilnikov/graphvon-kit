@@ -266,7 +266,7 @@ class DistributionTests(unittest.TestCase):
         self.assertEqual(len(hooks["PreToolUse"]), 1)
         self.assertEqual(hooks["PreToolUse"][0]["matcher"], "^apply_patch$")
         self.assertEqual(hooks["PreToolUse"][0]["hooks"], [{
-            "type": "command", "command": "@GRAPHVON_PYTHON@ -I -B -m graphvon.ai_docs", "timeout": 10,
+            "type": "command", "command": "@GRAPHVON_PYTHON@ -I -B -m graphvon.ai_docs", "timeout": 45,
         }])
         self.assertEqual(hooks["Stop"], [{"hooks": [{
             "type": "command", "command": "@GRAPHVON_PYTHON@ -I -B -m graphvon.evidence_check stop",

@@ -1,10 +1,10 @@
-# Install Graphvon 0.4.0 preview
+# Install Graphvon 0.4.1 preview
 
-Use the [Graphvon 0.4.0 release record](https://github.com/YuriyKrasilnikov/graphvon-kit/releases/tag/v0.4.0) for the copyable starter command and the verified installation archive. In a Linux Git checkout with Python 3.11 or later, uv and authenticated GitHub CLI read access, run the command from that record. Review the project plan before typing `apply`. For an offline installation use the verified archive and its enclosed guide. If the record or required assets are unavailable, stop before installing. GitHub source snapshots do not contain the built wheel.
+Use the [Graphvon 0.4.1 release record](https://github.com/YuriyKrasilnikov/graphvon-kit/releases/tag/v0.4.1) for the copyable starter command and the verified installation archive. In a Linux Git checkout with Python 3.11 or later, uv and authenticated GitHub CLI read access, run the command from that record. Review the project plan before typing `apply`. For an offline installation use the verified archive and its enclosed guide. If the record or required assets are unavailable, stop before installing. GitHub source snapshots do not contain the built wheel.
 
-The [0.4.0 release notes](../releases/active-projects.md) explain the preview and its operating limits. Use the candidate procedure below for its exact verified inputs. Historical 0.2.0 and 0.3.0 installations keep their own archive instructions. Do not mix a guide, wheel and manifest from different releases.
+The [0.4.1 release notes](../releases/active-projects.md) explain the preview and its operating limits. Use the candidate procedure below for its exact verified inputs. Historical 0.2.0 and 0.3.0 installations keep their own archive instructions. Do not mix a guide, wheel and manifest from different releases.
 
-## Start the 0.4.0 preview without a source checkout
+## Start the 0.4.1 preview without a source checkout
 
 No previous Graphvon installation is required. Obtain the exact installation tar, checksum, source revision and archive and wheel digests from the release maintainer's approved handoff. Read **Bootstrap an exact preview with standard tools** in its `release/README.md`. That route uses GitHub CLI after publication, tar, Python and uv before any Graphvon command. A source snapshot lacks the wheel. Use the installation tar.
 
@@ -18,11 +18,11 @@ Before enabling controls, identify the project's required actions and checks, th
 
 Before delivery, `require-completion --input …` needs version 2 delivery inputs, an independent current inventory and its approved digest. Required sources, policy and coordinator acceptance are reread; a legacy `completion` report's success is insufficient. Check the matching archive guide for the invocation and verify that the actual caller honors a hold before effect. Stop can request continuation only after a first message is already visible; it cannot establish a refusal before delivery.
 
-Retain the installation handoff: verified inputs and dependencies, original selection, method decisions, interpreter paths, bindings, event observations and unresolved actions with an owner and next check. Keep private paths and diagnostics with their intended audience. Follow [operation and return](maintenance.md#operate-and-return-from-the-040-preview) before replacing or retiring an existing installation.
+Retain the installation handoff: verified inputs and dependencies, original selection, method decisions, interpreter paths, bindings, event observations and unresolved actions with an owner and next check. Keep private paths and diagnostics with their intended audience. Follow [operation and return](maintenance.md#operate-and-return-from-the-041-preview) before replacing or retiring an existing installation.
 
 ## Choose the exact candidate
 
-Obtain the candidate's `graphvon-0.4.0.tar` and `graphvon-0.4.0.tar.sha256` through its approved handoff. The historical [Graphvon 0.2.0 installation preview](https://github.com/YuriyKrasilnikov/graphvon-kit/releases/tag/v0.2.0) and [release notes](../releases/first-release.md) retain their original identity and instructions. You need no Graphvon source checkout.
+Obtain the candidate's `graphvon-0.4.1.tar` and `graphvon-0.4.1.tar.sha256` through its approved handoff. The historical [Graphvon 0.2.0 installation preview](https://github.com/YuriyKrasilnikov/graphvon-kit/releases/tag/v0.2.0) and [release notes](../releases/first-release.md) retain their original identity and instructions. You need no Graphvon source checkout.
 
 ## Get the right package
 
@@ -57,7 +57,7 @@ mkdir "$bundle"
 cat "$bundle/manifest.json"
 ```
 
-Check `manifest.json` for format 1, version `0.4.0` and a `revision` matching the trusted record's full **Source revision**. Use the archive guide in `release/README.md` to check the extracted files, SHA-256 values and modes against `files`. Compare the wheel named by `wheel` at the bundle root with **Wheel SHA-256** in the record. Stop on any mismatch, even if another build reports the same version.
+Check `manifest.json` for format 1, version `0.4.1` and a `revision` matching the trusted record's full **Source revision**. Use the archive guide in `release/README.md` to check the extracted files, SHA-256 values and modes against `files`. Compare the wheel named by `wheel` at the bundle root with **Wheel SHA-256** in the record. Stop on any mismatch, even if another build reports the same version.
 
 Read `components` and `notices`. The root `LICENSE` covers the Python package and Graphvon material in the seven listed companion groups under the same MIT terms as `src/graphvon/LICENSE`. This includes adapted Graphvon portions. Your own content and third-party dependencies keep their own terms. Missing or additional notices block automatic copying. Ask the release maintainer for a checked bundle and retain all notices.
 
@@ -71,11 +71,11 @@ Set `wheel` to the absolute path of the verified wheel, retain `record` as that 
 UV_FIND_LINKS="$supply" UV_NO_INDEX=1 \
   uv tool run --offline --no-config --no-python-downloads \
     --python "$python_executable" --from "$wheel" \
-    graphvon-obtain --preview 0.4.0 --starter \
+    graphvon-obtain --preview 0.4.1 --starter \
     --record "$record" --offline "$supply" --apply
 ```
 
-Omit `--apply` for the preview. With it, inspect the complete plan and type `apply` only after approval. This launches the trusted wheel without installing a global command or obtaining a Graphvon source checkout. The launcher wheel and the requested project release have separate identities. Check for `0.4.0` in the selected release and compare its revision and digests with the record.
+Omit `--apply` for the preview. With it, inspect the complete plan and type `apply` only after approval. This launches the trusted wheel without installing a global command or obtaining a Graphvon source checkout. The launcher wheel and the requested project release have separate identities. Check for `0.4.1` in the selected release and compare its revision and digests with the record.
 
 `--starter` selects the method, both Git checks, the two adoption/documentation skills and all supplied template roles. Codex stays disabled until its separate review and activation; use a reviewed `--profile` with `--codex-settings` for that choice. Do not combine `--starter` with a Codex inventory. `--git` is the minimal method and Git-pair selection; it omits skills and templates. Use `--profile "$profile"` for the project's own selection and preserve its decisions. These selection flags are alternatives. Help output alone does not qualify the resulting setup.
 
@@ -85,7 +85,7 @@ The entry stages nothing. Review the notice, method, selected skills and templat
 
 ## Original 0.2.0 manual installation
 
-This is a separate historical route, not the next step after the 0.4.0 starter. Use it only with the original [Graphvon 0.2.0 installation preview](https://github.com/YuriyKrasilnikov/graphvon-kit/releases/tag/v0.2.0) and its [release notes](../releases/first-release.md). Obtain `graphvon-0.2.0.tar` and `graphvon-0.2.0.tar.sha256` and retain that release's trusted **Verified inputs**. Its project and Git directory filesystems require `O_TMPFILE` and `linkat` via `/proc/self/fd`.
+This is a separate historical route, not the next step after the 0.4.1 starter. Use it only with the original [Graphvon 0.2.0 installation preview](https://github.com/YuriyKrasilnikov/graphvon-kit/releases/tag/v0.2.0) and its [release notes](../releases/first-release.md). Obtain `graphvon-0.2.0.tar` and `graphvon-0.2.0.tar.sha256` and retain that release's trusted **Verified inputs**. Its project and Git directory filesystems require `O_TMPFILE` and `linkat` via `/proc/self/fd`.
 
 Start a separate Bash shell. Set `archive` to that tar, `expected_sha256` to its trusted archive digest, `python_executable` to the chosen interpreter, `project` to the receiving Git root and `work` to a new empty private directory outside the project. Use absolute paths and preserve every working installation. Confirm that the companion checksum names this archive and digest, then check it before extraction:
 
@@ -226,7 +226,7 @@ Review `.codex/hooks.json` separately with the hook owner before staging. A supp
 
 ## Linked worktrees in the preview
 
-The published 0.2.0 preview still refuses to supply shared hooks. This is a separate candidate procedure, using a verified 0.4.0 archive whose help lists `--shared-python`. Check its revision and digests. Follow that archive's **Install and preview** and storage instructions for both environments; do not use the historical 0.2.0 wheel above.
+The published 0.2.0 preview still refuses to supply shared hooks. This is a separate candidate procedure, using a verified 0.4.1 archive whose help lists `--shared-python`. Check its revision and digests. Follow that archive's **Install and preview** and storage instructions for both environments; do not use the historical 0.2.0 wheel above.
 
 Inspect `git worktree list --porcelain`. Use a main checkout with a normal `.git` directory and accessible registered neighbors. Check both effective paths in every checkout. First installation requires both default slots free in the common hooks directory. Leave configured paths, mixed ownership and occupied slots with their owners. For two reviewed equivalents, use their individual digests without the shared option.
 
@@ -281,7 +281,7 @@ Repeat the failing case in a disposable setup where the handler is disconnected 
 
 ## Obtain a verified release for Git checks
 
-This retained example selects the published 0.3.0 preview with the minimal `--git` selection. The short starter above uses verified 0.4.0 candidate inputs; the separately labelled manual environment belongs to 0.2.0. For an existing installation keep its original version, selection and storage requirements and use its own archive guide.
+This retained example selects the published 0.3.0 preview with the minimal `--git` selection. The short starter above uses verified 0.4.1 candidate inputs; the separately labelled manual environment belongs to 0.2.0. For an existing installation keep its original version, selection and storage requirements and use its own archive guide.
 
 The verified development wheel supplies `graphvon-obtain` in addition to the five existing commands. Follow the README's candidate verification and user-level installation procedure, then resolve the command in a fresh shell. Use a trusted Python startup environment without import-path overrides. The installed command performs operational work with its own interpreter and `-I -B`; it needs no source checkout or manual interpreter selection. The published previews retain their original commands and version metadata.
 

@@ -4,9 +4,9 @@ Graphvon helps a team turn a request into a task, choose checks and leave a resu
 
 ## Installation
 
-Use the [Graphvon 0.4.0 release record](https://github.com/YuriyKrasilnikov/graphvon-kit/releases/tag/v0.4.0) for the copyable starter command and the verified installation archive. In a Linux Git checkout with Python 3.11 or later, uv and authenticated GitHub CLI read access, run the command from that record. Review the project plan before typing `apply`. For an offline installation use the verified archive and its enclosed guide. If the record or required assets are unavailable, stop before installing. GitHub source snapshots do not contain the built wheel.
+Use the [Graphvon 0.4.1 release record](https://github.com/YuriyKrasilnikov/graphvon-kit/releases/tag/v0.4.1) for the copyable starter command and the verified installation archive. In a Linux Git checkout with Python 3.11 or later, uv and authenticated GitHub CLI read access, run the command from that record. Review the project plan before typing `apply`. For an offline installation use the verified archive and its enclosed guide. If the record or required assets are unavailable, stop before installing. GitHub source snapshots do not contain the built wheel.
 
-**Graphvon 0.4.0 preview.** Use the approved `graphvon-0.4.0.tar` and `graphvon-0.4.0.tar.sha256` handoff and [verify its inputs](release/README.md#bootstrap-an-exact-preview-with-standard-tools). The shipped guide describes [transfer interfaces](release/README.md#check-transfer-interfaces-together) and their limits.
+**Graphvon 0.4.1 preview.** Use the approved `graphvon-0.4.1.tar` and `graphvon-0.4.1.tar.sha256` handoff and [verify its inputs](release/README.md#bootstrap-an-exact-preview-with-standard-tools). The shipped guide describes [transfer interfaces](release/README.md#check-transfer-interfaces-together) and their limits.
 
 Before the first offline use, follow [Save the REST release record](release/README.md#save-the-rest-release-record): save the full `gh api` response at a fresh absolute path in the initial download directory, or retain the separately approved private candidate record in that format. `gh release view --json` is display-only and cannot supply `--record`. Check the exact tag, draft/preview flags, release identity and **Verified inputs** there.
 
@@ -16,7 +16,7 @@ After verification, set `wheel` to the trusted launcher's absolute wheel path, k
 UV_FIND_LINKS="$supply" UV_NO_INDEX=1 \
   uv tool run --offline --no-config --no-python-downloads \
     --python "$python_executable" --from "$wheel" \
-    graphvon-obtain --preview 0.4.0 --starter \
+    graphvon-obtain --preview 0.4.1 --starter \
     --record "$record" --offline "$supply" --apply
 ```
 
@@ -149,3 +149,19 @@ From that clean source checkout, use a new output directory outside the checkout
 ```bash
 python3 -I -B release/build.py --notice guides=LICENSE --notice method=LICENSE --notice adopt=LICENSE --notice documentation=LICENSE --notice templates=LICENSE --notice git=LICENSE --notice codex=LICENSE build --out-dir ../graphvon-preview-build
 ```
+
+## Changes in 0.4.1
+
+This preview adds in-place review of direct 0.4.0 installations, a transfer
+path from a verified manual 0.4.0 supply, and a configurable time budget for
+the preflight command. Existing project registrations keep their own commands
+and limits until their owner updates them. Installation alone does not grant
+trust, authorize an edit or establish delivery.
+
+For a preflight command that needs more time, its owner can select
+`GRAPHVON_READ_BUDGET_SECONDS=30` in the command environment and set the
+client timeout to 45 seconds. Without a selection the internal budget is
+six seconds. The new supplied documentation check has its own 45-second
+client timeout. Verify both handlers in the active client, including an
+allowed operation and a refusal before effect. Retain the existing controls
+until the change is approved.

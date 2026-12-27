@@ -1,8 +1,8 @@
-# Graphvon 0.4.0 preview archive
+# Graphvon 0.4.1 preview archive
 
 **Verify the selected preview before use.** Use only
 a separately verified build whose manifest, wheel metadata and release record
-agree on `0.4.0`, full source revision and digests. A documentation version
+agree on `0.4.1`, full source revision and digests. A documentation version
 does not establish an artifact's identity or public availability.
 The portable creation and recovery instructions here apply to the candidate.
 The public 0.2.0 files are unchanged and require `O_TMPFILE` and `linkat`
@@ -15,8 +15,8 @@ Git checkout without Git directory overrides, Bash, tar, uv and a chosen
 Python 3.11 or later. Use the Codex CLI for the client checks. Installation
 needs access to a compatible PyYAML distribution (`>=6.0.3,<7`) from your
 approved dependency source or cache. No Graphvon checkout is needed for use.
-The candidate handoff names `graphvon-0.4.0.tar` and
-`graphvon-0.4.0.tar.sha256`; these names do not assert public availability.
+The candidate handoff names `graphvon-0.4.1.tar` and
+`graphvon-0.4.1.tar.sha256`; these names do not assert public availability.
 The `guides` companion group contains `README.md` and `release/README.md`.
 The method guide is shipped in the `method` group. The separate installation,
 maintenance and release-note pages remain in the source checkout and Pages,
@@ -40,7 +40,7 @@ its own archive instructions; the 0.3.0 wheel cannot bootstrap the newer
 `graphvon-obtain` command.
 
 ```bash
-version=0.4.0
+version=0.4.1
 gh release view "v$version" --repo YuriyKrasilnikov/graphvon-kit \
     --json tagName,isDraft,isPrerelease,body,assets
 ```
@@ -52,7 +52,7 @@ accepts. Save the full REST response below before the first offline use.
 ### Save the REST release record
 
 Stay in the initial empty download directory, in the same Bash shell with
-`version=0.4.0`. The following selects a fresh absolute path there and saves
+`version=0.4.1`. The following selects a fresh absolute path there and saves
 the complete response without renaming or filtering fields:
 
 ```bash
@@ -79,11 +79,11 @@ publisher or approved candidate handoff before using it:
 
 | REST field | Required value or comparison for this preview |
 | --- | --- |
-| `tag_name` | Exactly `v0.4.0`, matching the requested target. |
+| `tag_name` | Exactly `v0.4.1`, matching the requested target. |
 | `draft`, `prerelease` | Boolean `false` and `true`, respectively. |
 | `html_url` | The approved `YuriyKrasilnikov/graphvon-kit` repository and this exact release tag. |
 | `body` | One **Verified inputs** section with the full **Source revision**, **Archive SHA-256** and **Wheel SHA-256** for this candidate. |
-| `assets` | The exact `graphvon-0.4.0.tar` and `graphvon-0.4.0.tar.sha256` assets from that release. |
+| `assets` | The exact `graphvon-0.4.1.tar` and `graphvon-0.4.1.tar.sha256` assets from that release. |
 
 Use the archive digest to check the tar and its companion checksum. After
 extraction, compare the manifest's version and full revision and the named
@@ -129,7 +129,7 @@ receiving Git root use the exact target and a matching candidate launcher:
 UV_FIND_LINKS="$supply" UV_NO_INDEX=1 \
   uv tool run --offline --no-config --no-python-downloads \
     --python "$python_executable" --from "$wheel" \
-    graphvon-obtain --preview 0.4.0 --starter \
+    graphvon-obtain --preview 0.4.1 --starter \
     --record "$record" --offline "$supply" --apply
 ```
 
@@ -158,11 +158,11 @@ The direct manually installed route remains available. After **Install and
 preview**, use that verified environment for a minimal selection:
 
 ```bash
-"$candidate_env/bin/python" -I -B -m graphvon.obtain --preview 0.4.0 --git
+"$candidate_env/bin/python" -I -B -m graphvon.obtain --preview 0.4.1 --git
 ```
 
 Run from the receiving Git root. This is a preview, conditional on a qualified
-0.4.0 record and supply; it can prepare private installation data. Follow
+0.4.1 record and supply; it can prepare private installation data. Follow
 **Review and run the first check** before adding `--apply`. The original
 0.3.0 selection examples below remain available. A user-level command
 installation is optional and needs its own authority.
@@ -259,11 +259,11 @@ before use. Preserve the complete project profile, source choices and client
 inventory. Keep the group paused through verification and both installations
 available for return. Use absolute paths for all inputs below.
 
-For a manual 0.3.0 installation without an entry pin, the entry
+For a manual 0.3.0 or 0.4.0 installation without an entry pin, the entry
 accepts its verified original bundle, interpreter and trusted release record:
 
 ```bash
-graphvon-obtain --switch --preview 0.4.0 \
+graphvon-obtain --switch --preview 0.4.1 \
   --from-bundle "$prior_bundle" --from-python "$prior_python" \
   --from-record "$previous_record" --profile "$profile" --coordinated
 ```
@@ -273,7 +273,7 @@ an existing selected group the handoff retains the complete profile
 and inventory:
 
 ```bash
-graphvon-obtain --switch --preview 0.4.0 --profile "$profile" \
+graphvon-obtain --switch --preview 0.4.1 --profile "$profile" \
   --codex-settings "$codex_settings" --coordinated
 ```
 
@@ -281,7 +281,7 @@ Initial shared setup is a distinct operation using adoption's shared-pair
 selection. `shared_python` identifies the verified common executor:
 
 ```bash
-graphvon-obtain --preview 0.4.0 --profile "$profile" \
+graphvon-obtain --preview 0.4.1 --profile "$profile" \
   --codex-settings "$codex_settings" --apply \
   --shared-python "$shared_python" --shared-owner --coordinated
 ```
@@ -301,7 +301,7 @@ The current CLI's global command selection is separate from selecting any
 project's release:
 
 ```bash
-graphvon-obtain --global-tool --preview 0.4.0 --record "$record" \
+graphvon-obtain --global-tool --preview 0.4.1 --record "$record" \
   --offline "$supply" --coordinated
 ```
 
@@ -2061,3 +2061,41 @@ the profile and both events together even after their files are gone.
 Retire the common environment only after checking all remaining
 uses. Withdraw the old pair before selecting a different shared executor
 or release. Keep the original inputs until the transition is verified.
+
+## Changes in 0.4.1
+
+This preview adds in-place review of direct 0.4.0 installations, a transfer
+path from a verified manual 0.4.0 supply, and a configurable time budget for
+the preflight command. Existing project registrations keep their own commands
+and limits until their owner updates them. Installation alone does not grant
+trust, authorize an edit or establish delivery.
+
+For a preflight command that needs more time, its owner can select
+`GRAPHVON_READ_BUDGET_SECONDS=30` in the command environment and set the
+client timeout to 45 seconds. Without a selection the internal budget is
+six seconds. The new supplied documentation check has its own 45-second
+client timeout. Verify both handlers in the active client, including an
+allowed operation and a refusal before effect. Retain the existing controls
+until the change is approved.
+
+## Review a direct 0.4.0 installation in place
+
+Keep the original checkout, version 2 recovery record, distribution and
+environment. Use an independently verified 0.4.1 entry with a compatible
+Python interpreter. For a settled, single-checkout installation with the
+supplied local Git pair, run `graphvon-obtain --recover --from-bundle "$prior_bundle" --from-python "$prior_python" --profile "$profile"` at the original Git root. Include
+`--codex-settings "$settings"` for a selected client. Review the proposed
+files, owners and original evidence. Share the private report only with the
+installation owner.
+
+If the owner accepts the listed current instances as new, pause writers and
+repeat the same invocation with `--accept-current "$plan_id" --coordinated`.
+A changed input requires another review. The previous journal is retained
+privately. Do not infer continuity from matching bytes or edit the journal
+by hand. For shared or pending installations keep the current records and
+resolve the reported condition with the owner.
+
+Verify the original setup and retry the actual project action. For a
+compatible direct update, use the verified release record for the original
+0.4.0 installation with the manual handoff options in this guide. Keep both
+installations for return.
