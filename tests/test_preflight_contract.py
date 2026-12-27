@@ -460,6 +460,67 @@ class BindingTests(LocalFixture):
             self.resolve()
 
 
+class ReadBudgetTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.dict(os.environ, {}, clear=True))
+        self.clock = self.enterContext(patch.object(hook.time, "monotonic", return_value=100.0))
+
+    def test_default_and_positive_finite_override(self):
+        self.assertEqual(hook._read_deadline(), 106.0)
+        for value in ("30", "45", "0.5", "1e2", " 30 "):
+            with self.subTest(value=value), patch.dict(os.environ, {"GRAPHVON_READ_BUDGET_SECONDS": value}):
+                self.assertEqual(hook._read_deadline(), 100.0 + float(value))
+
+    def test_invalid_or_unrepresentable_values_hold_every_entry(self):
+        for value in ("", " ", "seconds", "0", "-1", "nan", "inf", "-inf", "1e999",
+                      "1e-999", "1e-300", str(2**31), str(hook._MAX_POLL_SECONDS + 1)):
+            with (self.subTest(value=value), patch.dict(os.environ, {"GRAPHVON_READ_BUDGET_SECONDS": value}),
+                  patch.object(hook, "resolve_installation") as resolve,
+                  patch.object(hook, "observe_basis") as observe,
+                  patch("sys.stdin", io.StringIO("{}")),
+                  redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO())):
+                with self.assertRaisesRegex(Refusal, "read budget"):
+                    hook.verify_assignment(Path("/example"), "worker")
+                decision = hook._check_hook()["hookSpecificOutput"]
+                self.assertEqual(decision["permissionDecision"], "deny")
+                self.assertIn("read budget", decision["permissionDecisionReason"])
+                self.assertIn("unavailable", hook._session_start()["hookSpecificOutput"]["additionalContext"])
+                self.assertEqual(hook.main(["snapshot", "--repository", "example/project",
+                                           "--issue", "2", "--pull", "4"]), 1)
+                resolve.assert_not_called()
+                observe.assert_not_called()
+
+    def test_snapshot_and_startup_share_the_selected_deadline(self):
+        installation = Installation(Path("/private/context"),
+                                    context_from_dict(synthetic_context(Path("/example"))), None)
+        for finish in (129.999, 130.0, 131.0):
+            with self.subTest(finish=finish), patch.dict(os.environ, {"GRAPHVON_READ_BUDGET_SECONDS": "30"}):
+                self.clock.return_value = 100.0
+
+                def observe(*args):
+                    self.assertEqual(args[-1], 130.0)
+                    self.clock.return_value = finish
+                    return synthetic_basis()
+
+                with (patch.object(hook, "observe_basis", side_effect=observe),
+                      redirect_stdout(io.StringIO()) as output, redirect_stderr(io.StringIO())):
+                    code = hook.main(["snapshot", "--repository", "example/project", "--issue", "2", "--pull", "4"])
+                self.assertEqual(code, 0 if finish < 130 else 1)
+                self.assertEqual(bool(output.getvalue()), finish < 130)
+                self.clock.return_value = 100.0
+
+                def resolve(*args):
+                    self.assertEqual(args[-1], 130.0)
+                    self.clock.return_value = finish
+                    return installation
+
+                event = {"hook_event_name": "SessionStart", "source": "resume", "cwd": "/example"}
+                with (patch.object(hook, "resolve_installation", side_effect=resolve),
+                      patch("sys.stdin", io.StringIO(json.dumps(event)))):
+                    message = hook._session_start()["hookSpecificOutput"]["additionalContext"]
+                self.assertEqual("unavailable" in message, finish >= 130)
+
+
 @unittest.skipUnless(os.name == "posix", "The supported patch profile is POSIX.")
 class HookTests(LocalFixture):
     def setUp(self):
@@ -681,6 +742,102 @@ class HookTests(LocalFixture):
         )
         self.assert_denied(output)
         self.assertEqual((resolutions, observations), (0, 0))
+
+    def test_both_complete_source_observations_use_one_selected_budget(self):
+        self.admit()
+        for finish in (129.999, 130.0, 131.0):
+            deadlines = []
+            with (self.subTest(finish=finish), patch.dict(os.environ, {"GRAPHVON_READ_BUDGET_SECONDS": "30"}),
+                  patch.object(hook.time, "monotonic", return_value=100.0) as clock):
+                def observe(*args):
+                    deadlines.append(args[-1])
+                    clock.return_value = 110.0 if len(deadlines) == 1 else finish
+                    return synthetic_basis()
+
+                with patch("graphvon.sources._observe_once", side_effect=observe):
+                    if finish < 130:
+                        self.assertEqual(hook.verify_assignment(self.root, "worker-1").context.root, self.root)
+                    else:
+                        with self.assertRaisesRegex(Refusal, "deadline expired"):
+                            hook.verify_assignment(self.root, "worker-1")
+            self.assertEqual(deadlines, [130.0, 130.0])
+
+    def test_final_assignment_and_project_admission_reads_count_toward_the_deadline(self):
+        self.admit()
+        original = hook.check_coordinator_admission
+        for operation in ("verify", "patch"):
+            for finish in (129.999, 130.0, 131.0):
+                calls = []
+                with (self.subTest(operation=operation, finish=finish),
+                      patch.dict(os.environ, {"GRAPHVON_READ_BUDGET_SECONDS": "30"}),
+                      patch.object(hook.time, "monotonic", return_value=100.0) as clock):
+                    def admission(*args):
+                        result = original(*args)
+                        calls.append(result)
+                        if len(calls) == (2 if operation == "verify" else 3):
+                            clock.return_value = finish
+                        return result
+
+                    with patch.object(hook, "check_coordinator_admission", side_effect=admission):
+                        if operation == "verify":
+                            with patch("graphvon.sources.observe_basis", return_value=synthetic_basis()):
+                                if finish < 130:
+                                    hook.verify_assignment(self.root, "worker-1")
+                                else:
+                                    with self.assertRaisesRegex(Refusal, "deadline expired"):
+                                        hook.verify_assignment(self.root, "worker-1")
+                        else:
+                            output = self.worker_patch()
+                            if finish < 130:
+                                self.assertEqual(output, {})
+                            else:
+                                self.assert_denied(output)
+                                self.assertIn("deadline expired", output["hookSpecificOutput"]["permissionDecisionReason"])
+                self.assertEqual(len(calls), 2 if operation == "verify" else 3)
+
+    def test_project_check_cannot_approve_at_or_after_the_deadline(self):
+        for finish in (105.999, 106.0, 107.0):
+            with self.subTest(finish=finish), patch.object(hook.time, "monotonic", return_value=100.0) as clock:
+                def check(*args):
+                    clock.return_value = finish
+                    return {"status": "checked", "problems": []}
+
+                self.project_action.side_effect = check
+                output = self.invoke(self.command)[0]
+                if finish < 106:
+                    self.assertEqual(output, {})
+                else:
+                    self.assert_denied(output)
+                    self.assertIn("deadline expired", output["hookSpecificOutput"]["permissionDecisionReason"])
+        self.assertEqual(self.sample.read_text(), "before\n")
+
+    def test_io_timeout_is_unavailable_control_not_a_deadline_or_bad_event(self):
+        self.admit()
+        for phase in ("assignment", "project", "final admission"):
+            with self.subTest(phase=phase), patch.object(hook.time, "monotonic", return_value=100.0):
+                self.project_action.side_effect = None
+                error = TimeoutError(str(self.directory))
+                if phase == "assignment":
+                    output = self.worker_patch(resolution_error=error)
+                elif phase == "project":
+                    self.project_action.side_effect = error
+                    output = self.worker_patch()
+                else:
+                    original = hook.check_coordinator_admission
+                    calls = []
+
+                    def admission(*args):
+                        calls.append(args)
+                        if len(calls) == 3:
+                            raise error
+                        return original(*args)
+
+                    with patch.object(hook, "check_coordinator_admission", side_effect=admission):
+                        output = self.worker_patch()
+                self.assert_denied(output)
+                reason = output["hookSpecificOutput"]["permissionDecisionReason"]
+                self.assertNotIn("deadline", reason)
+                self.assertNotEqual(reason, hook._REFUSAL_REASONS["event"])
 
 
 if __name__ == "__main__":

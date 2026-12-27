@@ -1,8 +1,8 @@
-# Graphvon 0.4.0 release notes
+# Graphvon 0.4.1 release notes
 
 **Preview for active Git projects.**
-The installation files are `graphvon-0.4.0.tar` and
-`graphvon-0.4.0.tar.sha256`. Obtain them through an approved handoff and compare
+The installation files are `graphvon-0.4.1.tar` and
+`graphvon-0.4.1.tar.sha256`. Obtain them through an approved handoff and compare
 the archive, manifest, source revision and wheel with the independently trusted
 record. A file name, version label or companion checksum alone does not
 establish origin or release acceptance.
@@ -12,7 +12,7 @@ establish origin or release acceptance.
 Follow the [source-free starter](../guide/installation.md#short-source-free-starter).
 Standard `uv tool run --from "$wheel"` launches the verified wheel without a
 Graphvon checkout or global command installation. Select the exact target with
-`--preview 0.4.0` and provide its trusted record and local supply. Preview the
+`--preview 0.4.1` and provide its trusted record and local supply. Preview the
 effects before approving `--apply`. The pinned launcher wheel is also available separately when listed in
 the release record. It must match the wheel in the archive.
 
@@ -129,3 +129,19 @@ through update, interruption, return and cleanup. Preserve late or active
 consumers, restoration inputs and third-party files; equivalent cycles must
 not leave unexplained growth. Reproduce the archive from its exact revision and verify what the
 recipient actually obtains.
+
+## Changes in 0.4.1
+
+This preview adds in-place review of direct 0.4.0 installations, a transfer
+path from a verified manual 0.4.0 supply, and a configurable time budget for
+the preflight command. Existing project registrations keep their own commands
+and limits until their owner updates them. Installation alone does not grant
+trust, authorize an edit or establish delivery.
+
+For a preflight command that needs more time, its owner can select
+`GRAPHVON_READ_BUDGET_SECONDS=30` in the command environment and set the
+client timeout to 45 seconds. Without a selection the internal budget is
+six seconds. The new supplied documentation check has its own 45-second
+client timeout. Verify both handlers in the active client, including an
+allowed operation and a refusal before effect. Retain the existing controls
+until the change is approved.

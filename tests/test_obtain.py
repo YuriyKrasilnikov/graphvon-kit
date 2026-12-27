@@ -50,6 +50,86 @@ def record(version="0.2.0", preview=True, number=1):
     }
 
 
+class DirectObservationTests(unittest.TestCase):
+    """Verify the historical identity boundary without building another distribution."""
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="graphvon-direct-observation-")))
+        self.bundle = self.root / "bundle"
+        self.bundle.mkdir()
+        self.manifest = self.bundle / "manifest.json"
+        self.manifest.write_text("{}\n")
+        self.manifest.chmod(0o644)
+        (self.root / "venv/lib/python3.11/site-packages/graphvon").mkdir(parents=True)
+        self.profile = self.root / "selection.json"
+        self.profile.write_text("{}\n")
+        self.kit = self.enterContext(patch.object(obtain, "Bundle")).return_value
+        self.kit.revision = "a" * 40
+        self.kit.wheel = "graphvon.whl"
+        self.kit.source.return_value = adoption_state.File(b"wheel", 0o644)
+        self.observer = self.enterContext(patch.object(obtain, "TransitionInstallation")).return_value.observe
+        self.observer.return_value = {"checked": True}
+
+    def installation(self, version):
+        from graphvon.recovery import DIRECT_040
+
+        self.kit.version = version
+        self.kit.sha = {"0.3.0": obtain._MATERIAL_MANIFEST, "0.4.0": DIRECT_040}[version]
+        archive = {"0.3.0": "7ef9caccc9c3114a0ead64c335ccd43cf8c1ef5d5baa5169008c2aa6d2752876",
+                   "0.4.0": "fe63c529b7d90540cfe1713ec066c09be4e6cc8299ca3d090e4288a4b7bf4c6f"}[version]
+        release = replace(obtain.Release.select(record(version), version, True),
+                          archive_sha256=archive, wheel_sha256=obtain.digest(b"wheel"))
+        return obtain.Installation(self.root, release, "", -1,
+                                   {"bundle": str(self.bundle), "python": str(self.root / "venv/bin/python")})
+
+    def test_archive_identity_is_checked_for_both_original_releases_before_provider_use(self):
+        for version in ("0.3.0", "0.4.0"):
+            with self.subTest(version=version):
+                installed = self.installation(version)
+                self.assertTrue(installed.observation())
+                self.observer.reset_mock()
+                changed = replace(installed, release=replace(installed.release, archive_sha256="0" * 64))
+                before = snapshot(self.root)
+                with self.assertRaisesRegex(Refusal, "matching published"):
+                    changed.observation()
+                self.observer.assert_not_called()
+                self.assertEqual(snapshot(self.root), before)
+
+    def test_030_keeps_the_exact_legacy_seal(self):
+        installed = self.installation("0.3.0")
+        expected = obtain.content_digest([installed.manual, self.observer.return_value,
+                                          adoption_state.stamp(adoption_state.read(self.profile))])
+        self.assertEqual(installed.observation(), expected)
+        self.manifest.chmod(0o600)
+        self.assertEqual(installed.observation(), expected)
+
+    def test_040_binds_manifest_mode_and_file_instance(self):
+        installed = self.installation("0.4.0")
+        for change in ("mode", "instance"):
+            with self.subTest(change=change):
+                sealed = replace(installed, seal=installed.observation())
+                if change == "mode":
+                    self.manifest.chmod(0o600)
+                else:
+                    replacement = self.bundle / "replacement"
+                    replacement.write_bytes(self.manifest.read_bytes())
+                    replacement.chmod(self.manifest.stat().st_mode & 0o777)
+                    replacement.replace(self.manifest)
+                with self.assertRaisesRegex(Refusal, "retained installation changed"):
+                    sealed.check()
+
+    def test_040_manifest_changed_during_observation_is_refused(self):
+        installed = self.installation("0.4.0")
+
+        def change(*args, **kwargs):
+            self.manifest.chmod(0o600)
+            return {"checked": True}
+
+        self.observer.side_effect = change
+        with self.assertRaisesRegex(Refusal, "manifest changed"):
+            installed.observation()
+
+
 class SelectionTests(unittest.TestCase):
     def test_adoption_revalidation_keeps_the_old_api_fallback_and_fresh_verification(self):
         for supported, changed in ((False, False), (True, False), (True, True), (True, "refused")):
@@ -105,27 +185,44 @@ class SelectionTests(unittest.TestCase):
         report = {"status": "prepared", "same_release": True, "matching_installation": True,
                   "unmapped": [], "version": "0.4.0", "revision": "a" * 40,
                   "release_sha256": "b" * 64, "installed_version": "0.4.0"}
-        for status, changed, refusal in (
-            (None, False, None), ("unchanged", False, None),
-            ("done", False, "Verify this selection"), ("unchanged", True, "Destination changed"),
-        ):
+        cases = [(earlier, status, changed) for earlier in (False, True)
+                 for status, changed in ((None, False), ("unchanged", False), ("done", False),
+                                         ("unchanged", True), (None, True))]
+        for earlier, status, changed in cases:
+            retained = earlier and status == "unchanged"
+            refusal = ("Verify this selection" if status == "done" else
+                       ("Destination changed" if retained else "Unconfirmed destination") if changed else None)
             target = Namespace(bundle=Path("/bundle"), release=Namespace(version="0.4.0", revision="a" * 40),
                                inspect=Mock(return_value=(None, report)))
             journal = Namespace(entries={"template:task": Namespace(owner="project")})
-            with (self.subTest(status=status, changed=changed),
+            with (self.subTest(earlier=earlier, status=status, changed=changed),
                   patch.object(obtain, "Journal", return_value=journal),
                   patch.object(obtain, "Bundle", return_value=Namespace(sha="b" * 64)),
                   patch.object(obtain, "_settled", side_effect=["binding", "changed" if changed else "binding"]),
                   patch.object(obtain, "_returned_consumers", return_value=False),
                   patch.object(obtain, "_pair")):
                 checkout = Namespace(root=Path("/project"), git_dir=Path("/project/.git"))
-                transition = None if status is None else {"status": status}
+                transition = None if status is None else {
+                    "status": status,
+                    "from": {"manifest": obtain._MATERIAL_MANIFEST if earlier else "c" * 64},
+                    "to": {"manifest": "b" * 64},
+                }
                 if refusal:
                     with self.assertRaisesRegex(Refusal, refusal):
                         obtain._verify_switch(checkout, target, transition=transition)
                 else:
                     obtain._verify_switch(checkout, target, transition=transition)
-                self.assertEqual(target.inspect.call_count, int(status is None))
+                self.assertEqual(target.inspect.call_count, int(status != "done" and not retained))
+
+    def test_ordinary_unchanged_transition_still_requires_prepared_destination(self):
+        target = Namespace(bundle=Path("/bundle"), inspect=Mock(return_value=(None, {"status": "incomplete"})))
+        checkout = Namespace(root=Path("/project"), git_dir=Path("/project/.git"))
+        with (patch.object(obtain, "_settled", return_value="binding"),
+              patch.object(obtain, "Bundle", return_value=Namespace(sha="b" * 64)),
+              patch.object(obtain, "_returned_consumers", return_value=False)):
+            with self.assertRaisesRegex(Refusal, "Unconfirmed destination"):
+                obtain._verify_switch(checkout, target, transition={"status": "unchanged"})
+        target.inspect.assert_called_once()
 
     def test_tool_launchers_accept_only_interpreters_from_the_selected_environment(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -2463,11 +2560,11 @@ class EarlierObtainTests(unittest.TestCase):
         trusted = self.supply_release(self.stable)
         return original, ("--stable", "0.4.0", "--record", trusted, "--offline", self.supply)
 
-    def manual_inputs(self, *, codex=False, full=False):
+    def manual_inputs(self, *, codex=False, full=False, previous="0.3.0", destination="0.4.0"):
         """Install and adopt with the published wheel, without invoking obtain."""
         manual = self.base / "manual"
         manual.mkdir()
-        release = obtain.Release.select(self.preview[0], "0.3.0", True)
+        release = obtain.Release.select(self.preview[0], previous, True)
         bundle = release.unpack(self.preview[2], manual / "bundle")
         python = manual / "venv/bin/python"
         environment = {**self.env, "TMPDIR": str(self.base), "PYTHONDONTWRITEBYTECODE": "1"}
@@ -2512,7 +2609,7 @@ class EarlierObtainTests(unittest.TestCase):
             self.assertIn(f"graphvon {event}: passed", self.git(self.root, "hook", "run", event, *args).stderr)
         self.assertFalse(self.storage.exists())
         target_record = self.supply_release(self.stable)
-        target = ("--stable", "0.4.0", "--record", target_record, "--offline", self.supply)
+        target = ("--stable", destination, "--record", target_record, "--offline", self.supply)
         if settings:
             target += ("--codex-settings", settings)
         takeover = ("--from-bundle", bundle.folder, "--from-record", self.metadata, "--profile", selection)
@@ -2610,6 +2707,17 @@ class EarlierObtainTests(unittest.TestCase):
         before = snapshot(self.base)
         self.switch(*target, *takeover, status=2)
         self.assertEqual(snapshot(self.base), before)
+
+    def test_manual_takeover_refuses_changed_policy_before_preparation(self):
+        _, selection, target, takeover = self.manual_inputs()
+        selected = json.loads(selection.read_bytes())
+        selected["message"]["subject_required"] = False
+        selection.write_text(json.dumps(selected))
+        before = snapshot(self.base)
+        result = self.switch(*target, *takeover, status=2)
+        self.assertIn("Changed project selection", result.stderr)
+        self.assertEqual(snapshot(self.base), before)
+        self.assertFalse(self.storage.exists())
 
     def test_manual_takeover_preserves_unknown_private_remnants(self):
         manual, selection, target, takeover = self.manual_inputs()

@@ -7,7 +7,7 @@
           {
             "type": "command",
             "command": "@GRAPHVON_PYTHON@ -I -B -m graphvon.ai_docs",
-            "timeout": 10
+            "timeout": 45
           }
         ]
       }
