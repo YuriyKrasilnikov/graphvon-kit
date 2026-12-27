@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 import test_transition as pair
-from graphvon import recovery
+from graphvon import recovery, transition
 
 
 def reference(path):
@@ -109,7 +109,20 @@ class FlexibleTransferTests(pair._Recipients):
         self.check_profile({}, True)
 
 
+class ClientSelectionTests(unittest.TestCase):
+    def test_newer_client_for_each_direction_without_extending_recovery(self):
+        current = "a" * 64
+        previous = transition.DIRECT_050
+        self.assertNotIn(previous, transition._DIRECT_04)
+        for older, newer in ((previous, current), (transition.DIRECT_041, previous),
+                             (transition._MATERIAL_MANIFEST, previous)):
+            self.assertTrue(transition._reverse_transition(newer, older))
+            self.assertFalse(transition._reverse_transition(older, newer))
+        self.assertFalse(transition._reverse_transition(current, "b" * 64))
+
+
 class _PublishedTransfer(pair._Recipients):
+    destination = pair.NEW
     earlier = True
 
     @classmethod
@@ -120,7 +133,7 @@ class _PublishedTransfer(pair._Recipients):
         with tarfile.open(fileobj=BytesIO(data), mode="r:") as archive:
             files = {p.name: archive.extractfile(p).read() for p in archive if p.isfile()}
         cls.kits = {pair.OLD: (json.loads(files["manifest.json"])["wheel"], files),
-                    pair.NEW: pair.kit(pair.NEW, "b", original_materials=True)}
+                    pair.NEW: pair.kit(cls.destination, "b", original_materials=True)}
 
     def check_published(self):
         self.run_process(["git", "init", "-q", "--template="])
@@ -154,6 +167,31 @@ class Published040Tests(_PublishedTransfer):
 
     def test_recover_and_return(self):
         self.check_published()
+
+
+@unittest.skipUnless(os.environ.get("GRAPHVON_TEST_050_ARCHIVE"), "Supply the published 0.5.0 kit")
+class Published050Tests(_PublishedTransfer):
+    archive = "GRAPHVON_TEST_050_ARCHIVE"
+    expected = "ebed3b5f44ee390a65adaef9970789134cd62aa83e24a9291fe2ee6c6953cf83"
+    destination = "0.5.1"
+
+    def test_switch_and_return_with_project_form(self):
+        self.run_process(["git", "init", "-q", "--template="])
+        form = self.root / "report.md"
+        form.write_text("# Saved report\n")
+        original = pair.observed(form)
+        self.profile.write_text(json.dumps({
+            "version": 1, "codex": False, "templates": {"report": reference(form)},
+        }))
+        preview = self.adopt(pair.OLD, "plan")
+        self.adopt(pair.OLD, "apply", "--plan", preview["plan_id"], "--coordinated")
+        for reverse, version in ((False, pair.NEW), (True, pair.OLD)):
+            plan = self.switch(reverse=reverse)
+            self.assertTrue(plan["git_pair"])
+            self.assertEqual(self.approve(plan, reverse=reverse)["status"], "done")
+            self.assertEqual(self.switch(reverse=reverse)["status"], "unchanged")
+            self.assertEqual(self.adopt(version, "verify")["status"], "prepared")
+            self.assertEqual(pair.observed(form), original)
 
 
 @unittest.skipUnless(os.environ.get("GRAPHVON_TEST_041_ARCHIVE"), "Supply the published 0.4.1 kit")

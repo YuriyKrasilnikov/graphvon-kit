@@ -655,21 +655,23 @@ class Installation:
                 or any(not isinstance(value, str) or not Path(value).is_absolute()
                        or ".." in Path(value).parts for value in self.manual.values())):
             raise Refusal("Invalid manual installation reference. Preserve the original inputs.")
-        manifest = _required_file(self.bundle / "manifest.json") if self.release.version in ("0.4.0", "0.4.1") else None
+        manifest = _required_file(self.bundle / "manifest.json") if self.release.version in ("0.4.0", "0.4.1", "0.5.0") else None
         bundle = Bundle(self.bundle)
-        from graphvon.transition import DIRECT_040, DIRECT_041
-        expected = {"0.3.0": _MATERIAL_MANIFEST, "0.4.0": DIRECT_040, "0.4.1": DIRECT_041}
+        from graphvon.transition import DIRECT_040, DIRECT_041, DIRECT_050
+        expected = {"0.3.0": _MATERIAL_MANIFEST, "0.4.0": DIRECT_040, "0.4.1": DIRECT_041,
+                    "0.5.0": DIRECT_050}
         archives = {
             "0.3.0": "7ef9caccc9c3114a0ead64c335ccd43cf8c1ef5d5baa5169008c2aa6d2752876",
             "0.4.0": "fe63c529b7d90540cfe1713ec066c09be4e6cc8299ca3d090e4288a4b7bf4c6f",
             "0.4.1": "91700cc24ee57ef85dcf50f3435adb31038d03ca6ae5a5e6d90834619628617b",
+            "0.5.0": "ebed3b5f44ee390a65adaef9970789134cd62aa83e24a9291fe2ee6c6953cf83",
         }
         if (bundle.sha != expected.get(self.release.version) or not self.release.preview
                 or self.release.archive_sha256 != archives.get(self.release.version)
                 or bundle.version != self.release.version
                 or bundle.revision != self.release.revision
                 or digest(bundle.source(bundle.wheel).data) != self.release.wheel_sha256):
-            raise Refusal("Manual takeover requires the matching published 0.3.0, 0.4.0 or 0.4.1 bundle and record.")
+            raise Refusal("Manual takeover requires the matching published 0.3.0, 0.4.0, 0.4.1 or 0.5.0 bundle and record.")
         package, = (self.python.parent.parent / "lib").glob("python*/site-packages/graphvon")
         runtime = Runtime(bundle.version, package, str(self.python))
         observed = TransitionInstallation(self.bundle, runtime).observe(True, materials=True)
@@ -1490,12 +1492,9 @@ def _settled(checkout: Checkout, installed: Installation, profile: Path | None =
 def _transition(source: Installation, target: Installation, plan: dict | None = None, *,
                 codex_settings: Path | None = None, shared_python: Path | None = None) -> dict:
     operation = plan["operation"] if plan else "preview"
-    from graphvon.transition import _DIRECT_04
+    from graphvon.transition import _reverse_transition
 
-    destination = Bundle(target.bundle).sha
-    reverse = destination == _MATERIAL_MANIFEST or (
-        destination in _DIRECT_04 and Bundle(source.bundle).sha not in {*_DIRECT_04, _MATERIAL_MANIFEST}
-    )
+    reverse = _reverse_transition(Bundle(source.bundle).sha, Bundle(target.bundle).sha)
     previous, client = (target, source) if reverse else (source, target)
     command = [client.python, "-I", "-B", "-m", "graphvon.transition", operation,
                "--from-python", previous.python, "--from-bundle", previous.bundle,
@@ -2582,8 +2581,8 @@ def _takeover(args, checkout: Checkout, choice: _Choice, missing: list[Path]) ->
     record = _required_file(args.from_record)
     data = parse_json(record.data.decode())
     release = Release.select(data, "", True)
-    if release.version not in ("0.3.0", "0.4.0", "0.4.1"):
-        raise Refusal("Select the exact published direct 0.3.0, 0.4.0 or 0.4.1 installation.")
+    if release.version not in ("0.3.0", "0.4.0", "0.4.1", "0.5.0"):
+        raise Refusal("Select the exact published direct 0.3.0, 0.4.0, 0.4.1 or 0.5.0 installation.")
     profile = _required_file(args.profile)
     python = args.from_python
     if python is None:
@@ -2896,9 +2895,9 @@ def main(argv: list[str] | None = None) -> int:
                         help="preview a compatible v2 Git switch using the recorded selection. "
                              "Add --coordinated for approval. Retry the same target after interruption. "
                              "Keep both installations and select the earlier release to return")
-    parser.add_argument("--from-bundle", type=Path, help="confirmed direct 0.3.0, 0.4.0 or 0.4.1 bundle for takeover")
+    parser.add_argument("--from-bundle", type=Path, help="confirmed direct 0.3.0, 0.4.0, 0.4.1 or 0.5.0 bundle for takeover")
     parser.add_argument("--from-python", type=Path, help="original manual environment's absolute bin/python")
-    parser.add_argument("--from-record", type=Path, help="trusted direct 0.3.0, 0.4.0 or 0.4.1 release JSON for takeover")
+    parser.add_argument("--from-record", type=Path, help="trusted direct 0.3.0, 0.4.0, 0.4.1 or 0.5.0 release JSON for takeover")
     parser.add_argument("--codex-settings", type=Path, help="reviewed client inventory for the coordinated switch")
     parser.add_argument("--shared-python", type=Path, help="verified common Git executor; retained on a group switch")
     parser.add_argument("--shared-owner", action="store_true", help="confirm ownership for initial shared pair setup")

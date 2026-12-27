@@ -1,20 +1,28 @@
-# Graphvon 0.5.0 release notes
+# Graphvon 0.5.1 release notes
+
+<a id="graphvon-050-release-notes"></a>
 
 <a id="graphvon-041-release-notes"></a>
 
 **Preview for active Git projects.**
-If the v0.5.0 record or required assets are unavailable, stop. For a first installation, use the command under **First installation** in the v0.5.0 release record. For offline use, save its full REST record and follow the archive guide with those published inputs.
-The installation files are `graphvon-0.5.0.tar` and
-`graphvon-0.5.0.tar.sha256`. Obtain them from the v0.5.0 release when available and compare
+If the v0.5.1 record or required assets are unavailable, stop. For a first installation, use the command under **First installation** in the v0.5.1 release record. For offline use, save its full REST record and follow the archive guide with those published inputs.
+The installation files are `graphvon-0.5.1.tar` and
+`graphvon-0.5.1.tar.sha256`. Obtain them from the v0.5.1 release when available and compare
 the archive, manifest, source revision and wheel with the independently trusted
 record. A file name, version label or companion checksum alone does not
 establish origin or release acceptance.
 
-## What changed in 0.5.0
+<a id="what-changed-in-050"></a>
 
-Graphvon 0.5.0 can compare an owner's priorities with a separate plan. It suggests eligible work, estimates completion and flags missing steps for investigation. Estimates depend on the supplied durations, workers and handoffs. A predicted delay can change with a different schedule.
+## What changed in 0.5.1
 
-To try it, open **Check priorities and learn from a missed case** in `docs/method/README.md` inside the verified installation tar. Use the verified 0.5.0 environment's `graphvon-evidence coordinate` command. Remove the step that opens the earlier report from the example plan. Leave the order intact. Look for `missing_action`, restore the step and check the independent review. The command runs once on supplied data. It cannot dispatch work, approve a proposal or replace the required delivery check.
+Graphvon 0.5.1 fixes a problem when the last worktree stops using shared Git hooks. If the checkout and the shared interpreter used different Graphvon versions, removal could delete both hooks and then stop with the local profile still installed. If removal left the profile but both hooks are missing, pause commits across the affected worktrees. A remaining profile cannot enforce those checks. Keep the original checkout, interpreters, profile and journal. Follow [Finish shared Git withdrawal](../guide/maintenance.md#finish-shared-git-withdrawal) before retrying.
+
+### Priorities and project choices
+
+Graphvon 0.5.1 can compare an owner's priorities with a separate plan. It suggests eligible work, estimates completion and flags missing steps for investigation. Estimates depend on the supplied durations, workers and handoffs. A predicted delay can change with a different schedule.
+
+To try it, open **Check priorities and learn from a missed case** in `docs/method/README.md` inside the verified installation tar. Use the verified 0.5.1 environment's `graphvon-evidence coordinate` command. Remove the step that opens the earlier report from the example plan. Leave the order intact. Look for `missing_action`, restore the step and check the independent review. The command runs once on supplied data. It cannot dispatch work, approve a proposal or replace the required delivery check.
 
 ### Choose the checks your project uses
 
@@ -27,9 +35,9 @@ With direct `graphvon.adopt`, select either or both Git events in `handlers`. Us
 Follow the [source-free starter](../guide/installation.md#short-source-free-starter).
 Standard `uv tool run --from "$wheel"` launches the verified wheel without a
 Graphvon checkout or global command installation. Select the exact target with
-`--preview 0.5.0` and provide its trusted record and local supply. Preview the
+`--preview 0.5.1` and provide its trusted record and local supply. Preview the
 effects before approving `--apply`. Look for the separate launcher wheel
-`graphvon-0.5.0-py3-none-any.whl`. It must match the wheel in the archive.
+`graphvon-0.5.1-py3-none-any.whl`. It must match the wheel in the archive.
 
 - `--starter` selects the method, both Git checks, the adoption/documentation
   skills and all supplied template roles. Codex stays disabled pending its
@@ -63,7 +71,7 @@ current policy, coordinator acceptance and remaining whole-delivery obligations.
 Every criterion needs current coordinator acceptance, including already closed
 Issues. Explicitly requested personal acceptance is separate.
 
-Use the interpreter from the verified 0.5.0 installation and absolute private input paths:
+Use the interpreter from the verified 0.5.1 installation and absolute private input paths:
 
 ```bash
 GRAPHVON_COMPLETION_INVENTORY="$inventory" \
@@ -89,7 +97,7 @@ these formats and the project's responsibility for current independent inputs.
 ## Controls before action
 
 Select each critical action against the project's own method and authority.
-Graphvon 0.5.0 has checks for native documentation patches, the supplied Git
+Graphvon 0.5.1 has checks for native documentation patches, the supplied Git
 `pre-commit` and `commit-msg` events, selected Git sends and an explicit
 integration check. Their actual invocation and refusal need verification in
 the intended client or Git path; installing a definition does not activate it.
@@ -110,7 +118,7 @@ unconfirmed even when another check reports success.
 ## Operation and recovery
 
 The entry provides on-demand switching for pinned and identified manual
-0.3.0, 0.4.0 or 0.4.1 installations, with the full project profile and applicable client inventory.
+0.3.0, 0.4.0, 0.4.1 or 0.5.0 installations, with the full project profile and applicable client inventory.
 Shared setup and transfer identify their common executor separately from each
 local release. Use only a freshly reviewed plan for the actual consumers;
 available CLI parameters do not establish qualification of every combination.

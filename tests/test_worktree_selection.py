@@ -218,13 +218,7 @@ class WorktreeSelectionTests(AdoptionFixture):
         self.assertEqual(self.slots(), before)
         self.rules(self.root, "One", "Why")
 
-    def test_different_local_release_keeps_shared_executor_active_client_and_ownership(self):
-        from graphvon.inspection import inspect_checkout
-
-        self.select("One", "Why", codex=True)
-        self.operate(self.root)
-        self.rules(self.root, "One", "Why")
-        original_slots = self.slots()
+    def prepare_newer_release(self):
         old_bundle = self.base / "original-bundle"
         shutil.copytree(self.bundle, old_bundle)
         old_python = self.python
@@ -241,8 +235,22 @@ class WorktreeSelectionTests(AdoptionFixture):
             for path in [*self.package.glob("*.py"), site / "graphvon-0.4.0.dist-info/METADATA"]:
                 archive.write(path, path.relative_to(site))
         self.inventory("b", "0.4.0")
+        return old_bundle, old_python
+
+    def install_newer_consumer(self):
+        old_bundle, old_python = self.prepare_newer_release()
         self.select("Two", "How", codex=True)
         self.operate(self.linked)
+        return old_bundle, old_python
+
+    def test_different_local_release_keeps_shared_executor_active_client_and_ownership(self):
+        from graphvon.inspection import inspect_checkout
+
+        self.select("One", "Why", codex=True)
+        self.operate(self.root)
+        self.rules(self.root, "One", "Why")
+        original_slots = self.slots()
+        old_bundle, old_python = self.install_newer_consumer()
         self.rules(self.linked, "Two", "How", "One", "Why")
         self.rules(self.root, "One", "Why", "Two", "How")
         self.assertEqual(self.slots(), original_slots)
@@ -273,6 +281,104 @@ class WorktreeSelectionTests(AdoptionFixture):
         self.bundle, self.python = old_bundle, old_python
         self.operate(self.root, "remove")
         self.assert_released()
+
+    def withdraw_original_first(self):
+        self.select("One", "Why", codex=True)
+        self.operate(self.root)
+        old_bundle, old_python = self.install_newer_consumer()
+        self.rules(self.linked, "Two", "How")
+        self.git_at(self.linked, "rm", "--cached", "--", ".codex/hooks.json")
+        profile = self.private(self.linked, "profile.json")
+        journal = self.private(self.linked, "state.json")
+        before = self.slots(), sha(profile), sha(journal)
+        newer = self.bundle, self.python
+        self.bundle, self.python = old_bundle, old_python
+        self.select("One", "Why", codex=True)
+        self.operate(self.root, "remove")
+        self.assertEqual((self.slots(), sha(profile), sha(journal)), before)
+        self.both(self.root, "inactive")
+        self.event(self.linked, "pre-commit", "passed")
+        self.event(self.linked, "commit-msg", "passed", "Subject\n\nHow: checked\n")
+        self.bundle, self.python = newer
+        self.select("Two", "How", codex=True)
+        self.assertEqual(self.preview(self.linked)["shared_pair"]["selections"], 1)
+        return profile, journal
+
+    def test_last_newer_consumer_releases_older_pair(self):
+        profile, journal = self.withdraw_original_first()
+        method = self.linked / ".graphvon/method.toml"
+        before = sha(method)
+        result = self.operate(self.linked, "remove")
+        self.assertEqual(result["worktree_exit"], {"local_record": False, "remaining_bindings": []})
+        self.assert_released()
+        for path in (profile, journal, self.linked / ".codex/hooks.json"):
+            self.assertFalse(path.exists())
+        self.assertEqual(sha(method), before)
+
+    def test_new_pair_still_requires_matching_executor(self):
+        # Prepare the newer release without installing an original pair.
+        self.select("Two", "How", codex=True)
+        self.prepare_newer_release()
+        result = self.operate(self.linked, status=1)
+        self.assertIn("profile", result["blocked"])
+        self.assertFalse(result["results"])
+        self.assert_released()
+        for path in (self.private(self.linked, "profile.json"), self.private(self.linked, "state.json"),
+                     self.linked / ".codex/hooks.json", self.linked / ".graphvon/method.toml"):
+            self.assertFalse(path.exists())
+
+    def test_resume_last_newer_consumer_after_pair_confirmation(self):
+        profile, journal = self.withdraw_original_first()
+        old_id = self.preview(self.linked)["removal_id"]
+        script = """
+import os, sys
+from graphvon import adopt, adoption_state
+confirm = adoption_state.SharedPair.confirm
+def stop(pair, local, *, removing):
+    confirm(pair, local, removing=removing)
+    if removing:
+        os._exit(73)
+adoption_state.SharedPair.confirm = stop
+sys.exit(adopt.main())
+"""
+        self.run_process([self.python, "-I", "-B", "-c", script, "remove", "--bundle", str(self.bundle),
+                          "--profile", str(self.selection), "--codex-settings", str(self.settings), *self.options,
+                          "--plan", old_id, "--shared-owner", "--coordinated"], status=73, cwd=self.linked)
+        self.assert_released()
+        self.assertFalse((self.linked / ".codex/hooks.json").exists())
+        method = self.linked / ".graphvon/method.toml"
+        before = sha(profile), sha(journal), sha(method)
+        fresh = self.preview(self.linked)
+        self.assertNotEqual(fresh["removal_id"], old_id)
+        self.assertEqual(fresh["shared_pair"]["selections"], 0)
+        self.assertFalse(fresh["shared_pair"]["selected_here"])
+        self.assertTrue(fresh["shared_pair"]["withdrawal_only"])
+        self.assertFalse(self.operate(self.linked, "remove", only=("method",), status=1)["results"])
+        self.cli("remove", *self.options, "--plan", fresh["removal_id"], "--coordinated",
+                 cwd=self.linked, status=1)
+        self.assertFalse(self.operate(self.linked, status=1)["results"])
+        self.assertFalse((self.linked / ".codex/hooks.json").exists())
+        replacement = self.environment_copy("replacement executor")
+        other = ("--shared-python", replacement)
+        plan = self.cli("plan", *other, cwd=self.linked)
+        refused = self.cli("remove", *other, "--plan", plan["removal_id"], "--coordinated",
+                           "--shared-owner", cwd=self.linked, status=1)
+        self.assertFalse(refused["results"])
+        foreign = write(self.hooks / "pre-commit", "#!/bin/sh\nexit 1\n", 0o755)
+        self.assertFalse(self.operate(self.linked, "remove", status=1)["results"])
+        self.assertEqual(foreign.read_text(), "#!/bin/sh\nexit 1\n")
+        foreign.rename(self.base / "retained foreign hook")
+        self.add_worktree("late")
+        self.cli("remove", *self.options, "--plan", fresh["removal_id"], "--coordinated",
+                 "--shared-owner", cwd=self.linked, status=2)
+        self.assertEqual((sha(profile), sha(journal), sha(method)), before)
+        self.assert_released()
+        result = self.operate(self.linked, "remove")
+        self.assertEqual(result["worktree_exit"], {"local_record": False, "remaining_bindings": []})
+        self.assert_released()
+        self.assertFalse(profile.exists())
+        self.assertFalse(journal.exists())
+        self.assertEqual(sha(method), before[-1])
 
     def test_intermediate_directory_link_blocks_activation_and_stale_recheck(self):
         self.select("One", "Why")
