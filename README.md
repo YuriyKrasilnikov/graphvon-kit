@@ -140,8 +140,6 @@ From the receiving Git root, set `venv` to the absolute path of a healthy 0.4.1 
 
 Keep this local report private. Compare `inspector.python` with the `provider.python` for each recognized Git hook. An inactive checkout can still depend on a shared interpreter to report inactivity. Check `profile.inputs` for missing or changed method inputs. A stable reading can show missing dependencies or unknown ownership. Check actual invocation separately.
 
-<a id="build-the-wheel-from-a-source-checkout"></a>
-
 ## Verify the published wheel
 
 Use the published wheel for installation. A local build from a source checkout can differ even when the version number matches. Verify the downloaded wheel against **Wheel SHA-256** in the 0.4.1 release record.
@@ -161,3 +159,14 @@ six seconds. The new supplied documentation check has its own 45-second
 client timeout. Verify both handlers in the active client, including an
 allowed operation and a refusal before effect. Retain the existing controls
 until the change is approved.
+
+## Build the wheel from a source checkout
+
+For a local build, start in a clean checkout at the public revision listed in the release record. Use Python 3.11 or later and an empty output directory outside the source tree.
+
+```bash
+: "${output_dir:?Choose an empty absolute output directory outside the checkout}"
+uv build --no-config --wheel --out-dir "$output_dir"
+```
+
+Use a separate environment to check the result. Only the named downloads on the release page carry the published checksums.
