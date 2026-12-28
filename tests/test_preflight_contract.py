@@ -17,6 +17,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -228,6 +229,142 @@ class ContextTests(LocalFixture):
                 observe_basis("example/project", 2, 4, time.monotonic() + 5)
         with patch("graphvon.sources._observe_once", side_effect=[basis, deepcopy(basis)]):
             self.assertEqual(observe_basis("example/project", 2, 4, time.monotonic() + 5), basis)
+
+
+class SourceReadTests(unittest.TestCase):
+    prefix = "repos/example/project"
+    issue = prefix + "/issues/2"
+    comments = issue + "/comments?per_page=100"
+    reviews = prefix + "/pulls/4/reviews?per_page=100"
+
+    def setUp(self):
+        repo = dict(id=1, node_id="R_example", full_name="example/project")
+        self.responses = {
+            self.prefix: repo,
+            self.issue: dict(id=2, node_id="I_example", number=2, title="Issue", body=None,
+                             state="open", repository_url="https://api.github.com/" + self.prefix),
+            self.prefix + "/pulls/4": dict(
+                id=4, node_id="PR_example", number=4, title="Proposal", body=None,
+                state="open", draft=True, head=dict(repo=repo, ref="feature/example", sha="a" * 40),
+                base=dict(repo=repo, ref="main", sha="b" * 40),
+            ),
+            self.comments: [],
+            self.prefix + "/issues/4/comments?per_page=100": [],
+            self.reviews: [],
+            self.prefix + "/pulls/4/comments?per_page=100": [],
+        }
+        self.calls = []
+        self.lock = threading.Lock()
+        self.now = 100.0
+
+    def observe(self, reply):
+        def run(args, **kwargs):
+            self.assertEqual(args[:4], ["gh", "api", "--method", "GET"])
+            endpoint = args[-2] if args[-1] == "--paginate" else args[-1]
+            self.assertEqual("--paginate" in args, isinstance(self.responses[endpoint], list))
+            with self.lock:
+                self.calls.append(endpoint)
+                attempt = self.calls.count(endpoint)
+            result = reply(endpoint, attempt, kwargs["timeout"])
+            if result is not None:
+                return result
+            return subprocess.CompletedProcess(args, 0, json.dumps(self.responses[endpoint]), "")
+
+        with (patch("graphvon.sources.subprocess.run", new=run),
+              patch("graphvon.sources.time.monotonic", new=lambda: self.now)):
+            return observe_basis("example/project", 2, 4, 106.0)
+
+    def eof(self, endpoint):
+        message = f'Get "https://api.github.com/{endpoint}": EOF\n'
+        # A valid first page from a failed command must never enter the observation.
+        if endpoint == self.comments:
+            return subprocess.CompletedProcess([], 1, '[{"id":1,"node_id":"partial"}]', "unexpected EOF\n")
+        return subprocess.CompletedProcess([], 1, "", message)
+
+    def test_only_interrupted_reads_repeat_serially_after_each_parallel_batch(self):
+        interrupted = {self.issue, self.comments, self.reviews}
+        batch = threading.Barrier(7, timeout=3)
+        finished = []
+        retrying = threading.Lock()
+
+        def reply(endpoint, attempt, timeout):
+            if endpoint in interrupted and attempt in (2, 4):
+                self.assertTrue(retrying.acquire(blocking=False))
+                try:
+                    self.assertEqual(len(finished), 7 * (attempt // 2))
+                    # Let an erroneously concurrent retry enter the same probe.
+                    time.sleep(0.005)
+                finally:
+                    retrying.release()
+                if endpoint == self.comments:
+                    return subprocess.CompletedProcess([], 0, "[]\n[]", "")
+            else:
+                batch.wait()
+                with self.lock:
+                    finished.append(endpoint)
+                if endpoint in interrupted:
+                    return self.eof(endpoint)
+
+        basis = self.observe(reply)
+        self.assertTrue(basis["complete"])
+        self.assertEqual(basis["discussions"]["issue_comments"], [])
+        self.assertEqual(len(self.calls), 20)
+        for offset in (0, 10):
+            self.assertCountEqual(self.calls[offset:offset + 7], self.responses.keys())
+            self.assertCountEqual(self.calls[offset + 7:offset + 10], interrupted)
+
+    def test_recovered_second_pass_must_still_match_the_first(self):
+        def reply(endpoint, attempt, timeout):
+            if endpoint == self.issue and attempt == 2:
+                return self.eof(endpoint)
+            if endpoint == self.issue and attempt == 3:
+                changed = dict(self.responses[endpoint], title="Changed")
+                return subprocess.CompletedProcess([], 0, json.dumps(changed), "")
+
+        with self.assertRaisesRegex(Refusal, "changed during observation"):
+            self.observe(reply)
+        self.assertEqual(self.calls.count(self.issue), 3)
+
+    def test_repeated_eof_stops_without_exposing_stderr(self):
+        def reply(endpoint, attempt, timeout):
+            if endpoint == self.issue:
+                return self.eof(endpoint)
+
+        stderr = io.StringIO()
+        with redirect_stderr(stderr), self.assertRaises(Refusal) as refusal:
+            self.observe(reply)
+        self.assertNotIn(self.issue, str(refusal.exception) + stderr.getvalue())
+        self.assertCountEqual(self.calls, [*self.responses, self.issue])
+
+    def test_retries_share_the_original_deadline(self):
+        def reply(endpoint, attempt, timeout):
+            if endpoint in {self.issue, self.reviews}:
+                if attempt == 1:
+                    self.now = 105.0
+                    return self.eof(endpoint)
+                self.assertEqual(timeout, 1.0)
+                self.now = 106.0
+
+        with self.assertRaisesRegex(Refusal, "deadline"):
+            self.observe(reply)
+        self.assertCountEqual(self.calls[:7], self.responses.keys())
+        self.assertEqual(len(self.calls), 8)
+
+    def test_permanent_errors_and_malformed_success_are_not_retried(self):
+        for status, output, message in (
+            (1, "", "gh: Forbidden (HTTP 403)"),
+            (1, "", "unrelated diagnostic mentioning EOF"),
+            (0, "[]\n[", "unexpected EOF"),
+        ):
+            def reply(endpoint, attempt, timeout):
+                if endpoint == self.comments:
+                    return subprocess.CompletedProcess([], status, output, message)
+
+            self.calls.clear()
+            with self.subTest(message=message), self.assertRaises(Refusal) as refusal:
+                self.observe(reply)
+            self.assertNotIn(message, str(refusal.exception))
+            self.assertEqual(self.calls.count(self.comments), 1)
 
 
 @unittest.skipUnless(os.name == "posix", "The supported patch profile is POSIX.")
