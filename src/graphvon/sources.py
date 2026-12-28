@@ -14,6 +14,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import stat
 import subprocess
 import time
@@ -102,6 +103,10 @@ def _remaining(deadline: float) -> float:
     return remaining
 
 
+class _InterruptedGet(Refusal):
+    """An incomplete GitHub GET that can be restarted from its first page."""
+
+
 def _run(arguments: list[str], deadline: float, operation: str) -> str:
     try:
         result = subprocess.run(arguments, capture_output=True, text=True, encoding="utf-8",
@@ -113,7 +118,12 @@ def _run(arguments: list[str], deadline: float, operation: str) -> str:
     _remaining(deadline)
     if result.returncode != 0:
         # stderr may contain credentials or a private local locator.
-        raise Refusal(f"{operation} failed; no complete observation is available.")
+        message = f"{operation} failed; no complete observation is available."
+        if (result.returncode == 1 and arguments[:4] == ["gh", "api", "--method", "GET"]
+                and re.fullmatch(r'(?:Get "https://api\.github\.com/[^"\s]+": )?(?:unexpected )?EOF',
+                                 result.stderr.strip())):
+            raise _InterruptedGet(message)
+        raise Refusal(message)
     return result.stdout
 
 
@@ -264,7 +274,17 @@ def _observe_once(repository: str, issue_number: int, pull_number: int, deadline
     with ThreadPoolExecutor(max_workers=len(endpoints)) as pool:
         futures = {name: pool.submit(_read, endpoint, paginated, deadline)
                    for name, (endpoint, paginated) in endpoints.items()}
-        data = {name: future.result() for name, future in futures.items()}
+        data = {}
+        interrupted = []
+        for name, future in futures.items():
+            try:
+                data[name] = future.result()
+            except _InterruptedGet:
+                interrupted.append(name)
+    # Finish the batch before restarting interrupted reads once, serially.
+    for name in interrupted:
+        endpoint, paginated = endpoints[name]
+        data[name] = _read(endpoint, paginated, deadline)
     _remaining(deadline)
     repo = _repository(data["repository"], repository)
     issue = data["issue"]
@@ -335,7 +355,12 @@ def check_checkout(context: Context, cwd: Path, deadline: float) -> None:
         remote_lines = _run(prefix + ["remote", "get-url", "--all", "--", context.repository.remote], deadline, "Git remote read").splitlines()
         if not remote_lines or any(_remote_repository(url) != context.repository.name for url in remote_lines):
             raise Refusal("The actual Git remote differs from the assignment.")
-        observed = _repository(_read("repos/" + context.repository.name, False, deadline), context.repository.name)
+        endpoint = "repos/" + context.repository.name
+        try:
+            resource = _read(endpoint, False, deadline)
+        except _InterruptedGet:
+            resource = _read(endpoint, False, deadline)
+        observed = _repository(resource, context.repository.name)
         if observed["id"] != context.repository.id:
             raise Refusal("The native repository identity differs from the assignment.")
     except (OSError, ValueError, TypeError):
