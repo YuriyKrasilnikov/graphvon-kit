@@ -12,7 +12,9 @@ Use this for a requester and the next contributor when the project needs a local
 [Scope, constraints, priority if known and what must keep working.]
 
 ## Basis and decision
-[Current source and revision, decision owner, accepted choice and why.]
+[How to reach the current requirement from the project entry point, its
+revision and the criteria to recover even if the plan omits them.]
+[Where to verify the decision, owner, scope, choice, reason and revisit trigger.]
 [Only if requested, which outcome the requester chose to review personally
 and where to confirm the current choice.]
 [Open question, who can answer it and the exact step that waits.]
@@ -25,7 +27,10 @@ the whole change.
 retry. Repeat affected checks through update, interruption, return and cleanup.]
 
 ## Continue here
-[Actual change or attempt, revision, observation, limits and recovery.]
+[Actual change or last attempt, target and revision. What the recipient
+can confirm, where to check it, what remains uncertain and how to recover
+without repeating work.]
+[Next role, where to verify current priority and authority, first permitted check.]
 [Coordinator's technical conclusion for each outcome against all criteria.]
 [Authorized decision, any requested personal review and actual tracker state.]
 [Branches or worktrees used and verified disposition of each.]
@@ -40,4 +45,4 @@ Recover obligations independently of both plan and observations. Check the recip
 
 **Small example.** “Readers reach the version 2 connection instructions from Help. Open Help from a new session and confirm the page identifies version 2.” A working link to version 1 fails.
 
-**Handoff example.** “The maintainer chose to require event evidence in status rule 2. The preview shows Found for a disconnected check. The operator will test an enabled check with no run after the new client arrives. Keep execution reporting open.” If the criterion changes to require the handler version too, revisit the run evidence and its readers. Keep the verified Help destination unless its inputs changed.
+**Handoff example.** “From Help, follow Check status to the current status rule. The maintainer chose rule 2 because a definition can survive disconnection. The recorder confirms sample 17 ran with handler version 4. The viewer shows Observed. Export is still unverified. The work card puts export ahead of the site update. The operator can inspect the same sample in the export under the current read permission.” Check that permission on return. A newer summary can still ask for a run that already finished.

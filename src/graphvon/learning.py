@@ -7,6 +7,10 @@ lesson. This analysis neither changes the plan nor authenticates a source.
 from collections import defaultdict
 from typing import NamedTuple
 
+from .contracts import Refusal
+from .evidence_contracts import fields, identity, string
+from .priorities import _count_complete
+
 
 class _Investigation(NamedTuple):
     observation: str
@@ -117,50 +121,135 @@ def _affected(order: dict, actions: dict) -> dict:
     return affected
 
 
+_SCOPE = ("project", "subject", "recipient", "owner")
+
+
+def _incidents(state, affected):
+    """Use original event order even when a reset shares a timestamp."""
+    resets, boundaries = {}, {}
+    for event in state["events"]:
+        key = event["action"]
+        boundaries[event["id"]] = resets.get(key)
+        if event["kind"] == "reset":
+            resets[key] = event["id"]
+
+    groups = defaultdict(dict)
+    classes = defaultdict(set)
+    symptoms = {}
+    signals = state["signals"]
+    origins = state.get("signal_events", [None] * len(signals))
+    for signal, event in zip(signals, origins, strict=True):
+        code, key, at = signal["code"], signal["action"], signal["at"]
+        if at > state["at"]:
+            continue
+        scopes = defaultdict(list)
+        for goal in affected[key]:
+            if code == "deadline_missed" and (goal["accept"] != key or goal["deadline"] != at - 1):
+                continue
+            scope = tuple(goal[field] for field in _SCOPE)
+            scopes[scope].append(goal["id"])
+
+        # An unbound receipt cannot supply private provenance to the new owner.
+        evidence = {"at": at, "source": signal["source"]}
+        episode = ("deadline", at - 1) if code == "deadline_missed" else ("initial", None)
+        if code == "different_basis":
+            evidence["source"] = None
+            episode = ("unbound", event["id"] if event else None)
+        elif event:
+            scopes = {scope: ids for scope, ids in scopes.items()
+                      if all(event.get(f, value) == value for f, value in zip(_SCOPE, scope))}
+            evidence.update(event=event["id"], actor=event["actor"], trigger=event["action"],
+                            kind=event["kind"], trigger_at=event["at"])
+            if code == "refused":
+                evidence["receipt"] = identity("graphvon.learning.refusal", event)
+            if event["action"] != key:
+                episode = ("trigger", event["id"])
+            elif event.get("attempt"):
+                episode = ("attempt", event["attempt"])
+            elif prior := boundaries.get(event["id"]):
+                episode = ("after_reset", prior)
+            # Invalidating active work can emit a second symptom for one receipt.
+            if code == "interrupted":
+                code = symptoms.get((key, event["id"]), code)
+            else:
+                symptoms[key, event["id"]] = code
+
+        if len(scopes) > 1:
+            evidence = {"at": at, "source": None}
+            episode = ("unbound", None)
+        for scope, goals in scopes.items():
+            incident = code, key, scope, tuple(goals), episode
+            # Keep the primary receipt when interruption repeats the same event.
+            observation = at, evidence["source"], evidence.get("event")
+            groups[incident].setdefault(observation, evidence)
+            classes[code, scope].add(key)
+    return groups, classes
+
+
+def _advice(code):
+    if code in {"missing_action", "missing_review"}:
+        decision = "Check who decomposed the goal and how they verified coverage."
+    elif code in {"deadline_missed", "overdue", "idle", "displaced"}:
+        decision = "Check which work the coordinator chose while the outcome was pending."
+    else:
+        decision = "Check the dispatch, review and retry decisions against the original receipt."
+    return {
+        "process_decision": decision,
+        "investigation": "If the cause is unclear, have the owner request an independent "
+                         "check of the original decision and its alternative.",
+        "benefit": "Prevent recurrence while keeping valid neighboring work available.",
+        "cost": "Compare added check and handoff time with observed rework.",
+        "risk": "A broad prerequisite may falsely refuse independent or urgent work.",
+        "expiry": "Reassess on a changed revision, decision, owner or recipient.",
+        "rollback": "If the control is blocked or the failure recurs, ask the "
+                    "owner to retire the guard and renew affected evidence.",
+    }
+
+
 def analyze(order: dict, state: dict, plan: dict) -> dict:
     """Explain the visible signals without treating forecasts as observations."""
     actions = {action["id"]: action for action in state["actions"]}
     affected = _affected(order, actions)
-    groups = defaultdict(list)
-    classes = defaultdict(set)
-    for signal in state["signals"]:
-        code, key = signal["code"], signal["action"]
-        groups[code, key].append(signal)
-        classes[code].add(key)
+    groups, classes = _incidents(state, affected)
 
     applied = set(state["applied"])
     guards = defaultdict(list)
     for lesson in state["lessons"]:
         if lesson["id"] in applied:
-            guards[lesson["code"], lesson["action"]].append(lesson["id"])
+            guards[lesson["owner"], lesson["code"], lesson["action"]].append(lesson["id"])
+
+    # Count a shared prerequisite once within each goal's effective scope.
+    outcomes = {}
+    for rank, goal in enumerate(order["goals"]):
+        acceptance = state["completed"].get(goal["accept"])
+        outcomes[goal["id"]] = {
+            **{field: goal[field] for field in _SCOPE},
+            "priority": rank, "revision": order["revision"], "actions": [],
+            "accepted_at": acceptance["at"] if acceptance else None,
+            "deadline": goal["deadline"],
+        }
+    for key in sorted(affected):
+        for goal in affected[key]:
+            outcomes[goal["id"]]["actions"].append(key)
 
     proposals = []
-    for (code, key), signals in sorted(groups.items()):
+    for (code, key, scope, goals, episode), observations in groups.items():
         case = _INVESTIGATIONS[code]
-        goals = affected[key]
-        if code == "deadline_missed":
-            # Shared acceptance can satisfy goals with different deadlines.
-            deadlines = {signal["at"] - 1 for signal in signals}
-            goals = [goal for goal in goals
-                     if goal["accept"] == key and goal["deadline"] in deadlines]
-        first = min(signals, key=lambda signal: signal["at"])
-        current = actions.get(key)
+        evidence = sorted(observations.values(), key=lambda item: item["at"])
+        first = evidence[0]
+        current = actions.get(key) if first["source"] else None
+        audience = dict(zip(_SCOPE, scope))
         proposals.append({
             "code": code, "action": key, "first_at": first["at"],
             "source": first["source"], "revision": order["revision"],
-            "owner": goals[0]["owner"],
-            "goals": [goal["id"] for goal in goals],
-            "project": goals[0]["project"],
-            "subject": goals[0]["subject"], "recipient": goals[0]["recipient"],
-            "observation": case.observation,
-            "evidence": [{"at": item["at"], "source": item["source"]}
-                         for item in sorted(signals, key=lambda signal: signal["at"])],
-            "same_class_actions": sorted(classes[code] - {key}),
+            **audience, "goals": list(goals),
+            "episode": {episode[0]: None if code == "different_basis" else episode[1]},
+            "observation": case.observation, "evidence": evidence,
+            "same_class_actions": sorted(classes[code, scope] - {key}),
             "completed_now": key in state["completed"],
-            "unconfirmed_goals": [goal["id"] for goal in goals
-                                  if goal["accept"] not in state["completed"]],
-            "guards_to_recheck": sorted(guards[code, key]),
-            "forecast_misses": [goal["id"] for goal in goals if goal["id"] in plan["missed"]],
+            "unconfirmed_goals": [g for g in goals if outcomes[g]["accepted_at"] is None],
+            "guards_to_recheck": sorted(guards[audience["owner"], code, key]),
+            "forecast_misses": [g for g in goals if g in plan["missed"]],
             "hypothesis": case.hypothesis, "alternative": case.alternative,
             "check": case.check, "control": case.control,
             "options": [
@@ -169,17 +258,182 @@ def analyze(order: dict, state: dict, plan: dict) -> dict:
                 "for this action in a new owner revision.",
             ],
             "action_seconds": current["seconds"][:] if current else None,
-            "cost": "Compare added check and handoff time with observed rework.",
-            "risk": "A broad prerequisite may delay independent or urgent work.",
-            "rollback": "If the control is blocked or the failure recurs, ask the "
-                        "owner to retire the guard and renew affected evidence.",
+            **_advice(code),
         })
+    proposals.sort(key=lambda item: (item["code"], item["action"], item["first_at"]))
     return {
-        "proposals": proposals,
+        "proposals": proposals, "outcomes": outcomes,
         "applied": list(state["applied"]),
         "limits": [
-            "First times refer to supplied observations only. Missing data cannot prove failure.",
+            "The first evidence marks the earliest supplied divergence. Causes remain hypotheses.",
+            "Current status and forecasts cannot establish earlier permissions or decisions.",
             "Matching codes suggest comparison. They do not establish a shared cause.",
             "Check proposals against a new case and a valid control before adoption.",
         ],
+    }
+
+
+def _dispatch_gap(report, worker, proposed, started):
+    gaps = report["gaps"]
+    if any(gap["actor"] in (None, worker) or gap["action"] in (None, proposed, started)
+           for gap in gaps):
+        return True
+    if "gap_write_actions" not in report:
+        # Older reports cannot rule out overlap with the proposed action.
+        return any(gap["writes"] != [] for gap in gaps)
+    return proposed in report["gap_write_actions"] or started in report["gap_write_actions"]
+
+
+def opportunities(earlier: dict, later: dict, *, availability=()) -> dict:
+    """Check one observed interval between two coordinate reports.
+
+    Each availability record identifies basis, action, worker, start, end and
+    source. Its observer confirms the worker and inputs would remain available
+    throughout, subject only to the dispatches in this history. Two snapshots
+    by themselves cannot establish this.
+    """
+    before, after = earlier["schedule"], later["schedule"]
+    start, end = before["at"], after["at"]
+    past, history = before["observed"]["events"], after["observed"]["events"]
+    new = history[len(past):]
+    if (earlier["basis"] != later["basis"] or end <= start or history[:len(past)] != past
+            or any(e["at"] < start for e in new)):
+        raise Refusal("Compare consecutive observations on the same basis and history.")
+
+    outcomes = earlier["learning"]["outcomes"]
+    goals = defaultdict(list)
+    for name in sorted(outcomes, key=lambda g: outcomes[g]["priority"]):
+        for key in outcomes[name]["actions"]:
+            goals[key].append(name)
+
+    def audience(key):
+        first = outcomes[goals[key][0]]
+        return {**{field: first[field] for field in (*_SCOPE, "revision")},
+                "goals": goals[key], "action": key}
+
+    waits = [{**audience(k), "permission": p, "at": start}
+             for k, p in before["permissions"].items()
+             if p != "granted" and k in before["holds"] and k in goals]
+    proposed = {(a["action"], a["worker"]) for a in before["eligible"]}
+    choices = {(a["action"], a["worker"]) for a in before["available"]}
+    still_free = {(a["action"], a["worker"]) for a in after["available"]}
+    sources = defaultdict(list)
+    for record in availability:
+        fields(record, {"basis", "action", "worker", "start", "end", "source"})
+        key, worker = string(record["action"]), string(record["worker"])
+        source = string(record["source"])
+        pair = key, worker
+        if (record["basis"] != earlier["basis"] or pair not in proposed
+                or type(record["start"]) is not int or type(record["end"]) is not int
+                or (record["start"], record["end"]) != (start, end)):
+            raise Refusal("Identify a proposed worker and exact observation interval.")
+        if source not in sources[pair]:
+            sources[pair].append(source)
+
+    limits = ["Measure the effect on final acceptance separately."]
+    proposals = []
+    for pair, observers in sources.items():
+        key, worker = pair
+        if before["permissions"][key] != "granted" or after["permissions"].get(key) != "granted":
+            continue
+        activity = [e for e in new if e["at"] < end
+                    and (e["action"] == key or e["actor"] == worker)]
+        if not activity and pair in still_free:
+            code = "idle"
+            evidence = {"observation": "The proposed worker stayed idle despite eligible work.",
+                        "hypothesis": "The coordinator did not dispatch an available prerequisite."}
+        elif len(activity) == 1:
+            event = activity[0]
+            other = event["action"]
+            if (event["kind"] != "start" or event["at"] != start or other == key
+                    or (other, worker) not in choices
+                    or not any(r["worker"] == worker and r["action"] == other
+                               and r["start"] == start for r in after["reservations"])):
+                continue
+            urgent, optional = outcomes[goals[key][0]], outcomes[goals[other][0]]
+            if (urgent["priority"] >= optional["priority"]
+                    or any(urgent[f] != optional[f] for f in _SCOPE)):
+                continue
+            # A reservation survives a lost release. Preserve the observed
+            # choice without inferring occupancy across a relevant gap.
+            if any(_dispatch_gap(report, worker, key, other) for report in (earlier, later)):
+                limits.append(f"Displacement time for {key} is unknown. "
+                              f"Reconcile gaps around start {event['id']}.")
+                continue
+            code = "displaced"
+            evidence = {"observation": "Lower-priority work occupied the proposed worker.",
+                        "hypothesis": "The coordinator filled a slot needed by an earlier goal.",
+                        "other_action": other, "event": event["id"]}
+        else:
+            continue
+        proposals.append({
+            **audience(key), **evidence, **_advice(code),
+            "code": code, "worker": worker, "sources": observers,
+            "decision_at": start, "first_at": end, "unused_seconds": end - start,
+            "alternative": "A permission change or an unobserved reservation prevented dispatch.",
+            "options": ["Check the observed restrictions with the owner.",
+                        "Reserve the eligible worker for this goal at the next dispatch."],
+            "check": "Verify the original grant and occupied inputs. Replay the proposed worker "
+                     "on the same inputs and compare both recipients' acceptance times.",
+            "control": "Preserve a real permission wait and any work that fits without delay.",
+        })
+    return {"proposals": proposals, "permission_waits": waits,
+            "limits": limits}
+
+
+def measure(report: dict, goal: str, *, started_at: int, reviews=()) -> dict:
+    """Measure one trial from the start of the goal's observed history.
+
+    A review names the refusal receipt from proposal evidence, its delivery
+    basis, the independent decision source and a boolean false_hold outcome.
+    The caller verifies review independence and compares the prior, changed
+    and withdrawn practice on separate, matched cases. Exact repeated work
+    also requires complete action history, including in saved older reports.
+    """
+    learning, schedule = report["learning"], report["schedule"]
+    if string(goal) not in learning["outcomes"]:
+        raise Refusal("Select a goal in this delivery.")
+    outcome = learning["outcomes"][goal]
+    observed = schedule["observed"]
+    actions = set(outcome["actions"])
+    accepted = outcome["accepted_at"]
+    if (type(started_at) is not int or not 0 <= started_at <= schedule["at"]
+            or (accepted is not None and accepted < started_at)
+            or any(e["at"] < started_at for e in observed["events"] if e["action"] in actions)):
+        raise Refusal("Start the trial before its observations on the same clock.")
+
+    cards = [p for p in learning["proposals"] if goal in p["goals"]]
+    refusals = [p for p in cards if p["code"] == "refused"]
+    receipts = {e["receipt"]: (i, e["event"]) for i, p in enumerate(refusals)
+                for e in p["evidence"] if "receipt" in e}
+    decisions = {}
+    for review in reviews:
+        fields(review, {"basis", "receipt", "source", "false_hold"})
+        name, source = string(review["receipt"]), string(review["source"])
+        verdict = review["false_hold"]
+        index, event = receipts.get(name, (None, None))
+        if (review["basis"] != report["basis"] or index is None
+                or type(verdict) is not bool or index in decisions):
+            raise Refusal("Bind one independent decision to each reviewed refusal episode.")
+        decisions[index] = {"event": event, "source": source, "false_hold": verdict}
+
+    confirmed = defaultdict(list)
+    for index, refusal in enumerate(refusals):
+        if index in decisions and decisions[index]["false_hold"]:
+            confirmed[refusal["action"]].append(decisions[index])
+    rows = [observed["by_action"].get(k, {}) for k in actions]
+    cost = [row.get("worker_seconds") for row in rows]
+    attempts = [observed["by_action"].get(key, {}).get("attempts")
+                if _count_complete(key, report.get("gaps", ())) else None
+                for key in actions]
+    pending = len(refusals) - len(decisions)
+    return {
+        **{field: outcome[field] for field in (*_SCOPE, "revision")}, "goal": goal,
+        "deadline_misses": sum(p["code"] == "deadline_missed" for p in cards),
+        "false_holds": None if pending else sum(map(len, confirmed.values())),
+        "unreviewed_holds": pending, "reviewed_holds": list(decisions.values()),
+        "repeated_avoidable_holds": {k: v for k, v in confirmed.items() if len(v) > 1},
+        "repeat_work": None if None in attempts else sum(max(0, n - 1) for n in attempts),
+        "worker_seconds": None if None in cost else sum(cost),
+        "time_to_acceptance": None if accepted is None else accepted - started_at,
     }

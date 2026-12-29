@@ -37,6 +37,31 @@ template or successful parser run cannot make that decision or authorize work.
 The version 1 schema remains unchanged; record local decisions under their own
 source and revision rather than rewriting the starter's history.
 
+Before committing substantial effort or ruling out a viable option, read
+the original request and the authorized changes that apply. In an independent
+review, give the reviewer these sources before the plan. Have the custodian
+verify any restricted conditions. First state what the recipient needs,
+which choices remain open and a plausible result that would fall short.
+Then compare that reading with the actual assignment and its likely effects.
+Could all the proposed checks pass despite the shortfall? Trace each new
+restriction or substantial extra step to a requirement, a project decision
+or a demonstrated need. Would another approach remove that need?
+
+On handoff or return, have the next contributor check the assignment against
+current sources and explain what their part can establish. Identify who will
+check the remaining outcome and when. If the approach changes, keep valid
+observations and revisit affected conclusions. Hold only work that depends
+on an unresolved difference. Before claiming completion, compare what the
+recipient actually gets with the original request as amended. Even after
+independent acceptance, check whether the observations rule out the
+shortfall under the required conditions.
+
+For example, two interruptions leave identical lists of completed jobs.
+The next operator needs to start at step 2 in one case and step 3 in the
+other. A verified list can satisfy a request for a report on finished jobs.
+To check that work can resume, have the operator use the handoff to continue
+at the correct step in both cases.
+
 For each critical action identify the rule owner, exact subject, current
 authority, selected mechanism and invocation point. Verify a valid action,
 a refusal before its effect and a corrected retry. Independently exercise
@@ -45,7 +70,7 @@ An on-demand resolver or comparison is advisory unless the actual action
 path requires and observes its result. A disconnected handler cannot refuse
 its own omission. Keep dependent work pending when coverage is unknown.
 
-The candidate control integration exposes
+The Graphvon 0.6.0 control integration exposes
 `graphvon.git_docs.validate_pre_action(mapping)`, which returns `None` or
 raises `Refusal`. The mapping selects concrete `edit`, `pre-commit`,
 `commit-msg`, `send` or `integrate` actions. Each binding names its `scope`,
@@ -119,6 +144,41 @@ existing files. Revisit that choice if the store gains a second writer or the
 supported versions change. Identify the actual state boundary independently
 of how the code happens to be packaged.
 
+### Check who makes the decision
+
+Trace one example from the user through the selected method to the running
+implementation. At the system boundary, identify who owns each changeable
+fact and what consumers may ask for. Inside that boundary, follow actual
+calls, reads, writes and decisions. Compare the trace and final state with
+the contract. A correct display can hide an extra dependency. A version 1
+`state_owner` comparison checks declarations. The project still needs an
+observation of the implementation.
+
+- **A new report viewer.** The first user needs the currency in both views.
+  Use the starter's decision review and case comparison if adopted. The store
+  owns format translation. Preview and export ask for a title and caption.
+  Try changing the store's answer for a sample while holding the saved bytes
+  fixed. Both views must follow the store. Count raw reads too. An exporter
+  that consults the file again to verify the currency can print the right
+  value while depending on a field the store may remove. Move translation
+  into a private decoder and repeat. Both valid implementations should pass.
+- **An existing ticket desk.** Buyers need the same price when they repeat a
+  request during a session. Keep its local transaction review. The desk
+  chooses to record the accepted quote by request ID. The cashier and receipt
+  printer use that decision. At a price of 12, repeat request A after changing
+  the price to 15. Expect 12 for A and 15 for a new request B. Trace the
+  pricing calls. Repricing a retry duplicates a decision even when the desk discards
+  that new quote and prints the original. A desk that returns the initial price without recording
+  it leaves no owner for retries. An ordered list of accepted quotes also
+  works for this small single-writer desk. A keyed lookup reduces repeat
+  search cost. Revisit storage and serialization before promising recovery
+  across restarts or concurrent sales.
+
+For each test retain the implementation revision, inputs, trace, competing
+implementation and observation. Repeat with the defect removed. Feed the
+result back to the chosen practice and its decision owner. A passing example
+supports only the conditions exercised.
+
 ### Run a check that can fail for the right reason
 
 Keep the earlier input independent of the new writer. Record the build or
@@ -183,6 +243,188 @@ decision and affected checks. Follow the project’s change procedure for any
 bound inputs. Verify the retained checks still run and try the missed case
 again. Reading this guide changes no selections or installations.
 
+## Prepare one project practice
+
+Start with the project decision and its owner. Ask which action matters,
+what evidence the consumer needs and which existing practice already does
+the job. Invoke `$graphvon-adopt` with the requirement and ask for a skill,
+a client check or a Git check. Each route can be tried alone. These are
+examples for separate disposable Git roots using a matching direct
+installation. In a working project preserve all selected roles, decisions
+and effective checks. An explicit map replaces that map's defaults.
+
+Use the verified archive's `release/README.md` for prerequisites and setup.
+For each trial set `python` to the installation's absolute Python executable,
+`bundle` to the matching distribution directory and `profile` to a private
+file containing the chosen JSON below. In Bash from the receiving root,
+preview before making changes. For the client example set `inventory` to
+the private settings inventory described below. Leave it unset otherwise.
+
+```bash
+inputs=(--bundle "$bundle" --profile "$profile")
+if [[ -n ${inventory:-} ]]
+then
+    inputs+=(--codex-settings "$inventory")
+fi
+"$python" -I -B -m graphvon.adopt plan "${inputs[@]}"
+```
+
+Inspect each target, owner, proposed action, dependency, reason and recovery.
+Confirm the selected method and original sources. A supplied starter leaves
+its practices proposed. Resolve conflicts with the owners. With all effects
+approved, including any notices, and other writers paused, set the Bash variable
+`plan_id` to the approved preview's `plan_id`. Run these commands separately.
+Even after a partial result inspect `results`, `blocked` and the files.
+
+```bash
+"$python" -I -B -m graphvon.adopt apply "${inputs[@]}" --plan "$plan_id" --coordinated
+"$python" -I -B -m graphvon.adopt verify "${inputs[@]}"
+```
+
+Check `gaps`, `setup` and `execution`. A `prepared` installation can still
+show `unobserved`. For each example use the actual caller and compare the
+result with a permitted case, an unacceptable case and a missed invocation.
+Keep mandatory actions pending until their callers can enforce that decision.
+
+### Review saved reports with a project skill
+
+A new project can start with the manual comparison in the worked task.
+When it recurs, check for a suitable review skill. If one checks only new
+saves, have its author add the earlier sample. If none fits, prepare the
+`check-saved-reports` example in the adoption skill. For this exercise the
+owner has chosen `.agents/skills/check-saved-reports/SKILL.md`. After
+approval make the skill and its required policy and samples available
+to the recipient. Here `reports/policy.md` names the records steward and
+lists the original files `reports/current` and `reports/earlier`, the rows
+expected in each and which versions the decision covers. Use project paths
+and a format the reader supports. Replace `REVIEWED_SHA256` with the full
+digest from
+`sha256sum .agents/skills/check-saved-reports/SKILL.md` after checking
+the contents. Confirm the source loaded in the recipient's session.
+
+~~~json
+{"version":1,"skills":{"check-saved-reports":{"path":".agents/skills/check-saved-reports/SKILL.md","sha256":"REVIEWED_SHA256"}},"templates":{},"handlers":{},"codex":false}
+~~~
+
+Try `$check-saved-reports Compare both views of the saved costs report`.
+Suppose the policy requires rows 2 and 5 in preview and export for both
+writers. Have a recipient without the author's settings compare the actual
+outputs. An earlier export containing only row 2 must reveal the missing
+row. Remove access to just the earlier sample in the trial and expect an
+open comparison, even if the current file passes. Restore it and repeat
+with both rows. Record the skill version, evidence and decision separately
+from setup. Check automatic discovery separately if promised.
+
+### Keep a form available during client edits
+
+Suppose authors must retain a usable guide form through local Codex patches.
+The decision must precede the edit, so choose the synchronous `PreToolUse`
+event for `^apply_patch$`. Compare active handlers on a valid edit and a
+proposal deleting the form. Extend an existing selection when adding a form
+is sufficient. Otherwise use the supplied definition for a confirmed gap.
+
+~~~json
+{"version":1,"skills":{},"templates":{"guide":"forms/guide.md"},"handlers":{},"codex":true}
+~~~
+
+Use `--codex-settings "$inventory"` throughout. With only user and project
+settings and no overlaps needing review, the private inventory can be
+`{"version":1,"settings":{"user":"/absolute/path/to/hooks.json"},"reviewed":[]}`.
+Use the absolute path to the selected Codex home's `hooks.json` even when
+absent. List other active files by scope in `settings`. The installer
+reads the project file directly. For an overlap have the client owner supply the actual
+`source` scope, technical `profile`, exact event group in `definition` and
+`role`. Reuse an `equivalent` and retain an `independent` assignment check.
+Verify each proposed event, including any separate `Stop` registration.
+Leave an unapproved addition pending.
+
+After separate approval of registration and trust, inspect `/hooks` in the
+intended fresh client. Match the actual event, command, interpreter and
+loaded version. A valid edit to another file should return a neutral
+`{}` from `graphvon.ai_docs` and, if otherwise permitted, reach disk.
+Deleting `forms/guide.md` must produce an explicit denial from that check
+and leave the target unchanged and readable. Compare with a disconnected
+trial where the same definition exists. Inspect the actual effect even on
+an error. Reconnect and repeat both cases. Handler output alone leaves
+the client's behavior unverified.
+
+### Check the staged guide and the message in Git
+
+Suppose the project requires contributors to stage the guide form, keep a
+`Recovery` heading in the guide and explain verification in every commit.
+The hook owner checks the effective slots, paths and any earlier handlers.
+Keep verified equivalents by replacing `null` with an object containing
+their exact `sha256`. Extend available rules first. For missing checks in
+free default slots use the supplied handlers.
+
+~~~json
+{"version":1,"skills":{},"templates":{"guide":"forms/guide.md"},"handlers":{"pre-commit":null,"commit-msg":null},"documents":[{"path":"Guide.md","headings":["Recovery"]}],"message":{"subject_required":true,"required_sections":["Verification"]},"codex":false}
+~~~
+
+Create `Guide.md` with `# Recovery` and instructions. Stage that guide,
+the form, selected method and applicable notice. With an absolute message
+file in `message`, run `git hook run pre-commit` and
+`git hook run commit-msg -- "$message"`. Give the message a subject, a
+blank line and `Verification: Reopened the earlier report.` on its own
+line. Verify a real commit in the trial. Check the resulting tree and
+message. Try these changes separately, with valid staged work each time.
+
+1. Remove `forms/guide.md` only from the index. Keep its working copy.
+   Expect the template failure at `pre-commit`. Restore the staged form.
+2. Stage a guide missing the heading while keeping it in the working copy.
+   Expect the heading failure at `pre-commit`. Stage the corrected guide.
+3. Omit the verification section from a nonempty message. Expect
+   `commit-msg` to reject it. Retry with the complete message.
+
+For each refusal require the selected handler's diagnostic, nonzero status
+and unchanged HEAD. Verify retained handlers once when due. Compare with a
+disconnected trial and confirm the missing event is visible. A project
+requiring only message checks can omit `documents` and use
+`"handlers":{"commit-msg":null}` directly. The handler still checks the
+staged method and selected forms. Shared installation and automatic obtain
+require both supplied handlers. Check other worktrees separately.
+
+### Update, return and retire
+
+For example, if policy 4 adds the previous writer to policy 3, retain the
+current-format check. Identify the added sample, the skill and forms that
+consume it and the affected advice and tests. Repeat the old request and
+verify the additional comparison. A Git heading check cannot establish
+compatibility. Keep unchanged checks and decisions on their original basis.
+
+- Before changing a binding, confirm the replacement or accepted end of use
+  with every consumer. Preserve both versions, their inputs, ownership,
+  notices and recovery records. Pause dependent work. Follow the archive's
+  procedure for changing an installed method or switching releases.
+- After interruption, let the first operation settle. Compare old, proposed
+  and actual files, index, registrations and journal with the owners.
+  Preview again with the original inputs. Preserve completed work and local
+  edits. Resolve uncertainty before retrying. A return needs its own preview
+  and approval. A provider rollback leaves current project decisions in force.
+- For withdrawal preview with the original selection. Review each removal
+  effect and its owner. With approval and writers paused, set `removal_id`
+  from that preview. Use `"$python" -I -B -m graphvon.adopt remove "${inputs[@]}" --plan "$removal_id" --coordinated`
+  for an approved full removal in these trials. For a partial removal use
+  `--only` for each approved item and preview again between operations.
+  Detach consumers before prerequisites. Keep a required pair together and
+  shared providers available to remaining users. Confirm any proposed handoff
+  before removal. Reused project material stays with the project. Verify
+  which skills remain discoverable and which hooks still run or have stopped.
+  Recheck the positive, refused and missed cases on every retained route.
+
+Compare the actual project selection with the result. If the selected
+Git pair checks only the staged inputs and a subject, it cannot establish
+that a Recovery heading or a Verification section is present.
+Verify assignment and client checks through their own active routes.
+
+Give the next operator the supported inputs, steps, refusal and recovery,
+result and limits. Have a fresh reader follow the delivered instructions.
+Keep diagnostic logs and local settings with their operators. For a changed
+promise use the project's documentation procedure to reconcile the affected
+reader materials, including rendered pages, package contents and notices.
+If a delivered instruction fails, give the publication owner the failing
+example, affected versions and a corrected or withdrawn route to verify.
+
 ## Finish each Issue and account for branches
 
 The coordinator follows the whole request through delivery. For a local
@@ -226,7 +468,7 @@ and act on outstanding work until every obligation is resolved.
 
 ### Required completion before delivery
 
-The candidate supplies `require-completion` and the equivalent
+Graphvon 0.6.0 supplies `require-completion` and the equivalent
 `completion_decision` API. Use the matching installed version. Existing
 `check`, `completion` and `reconcile` commands remain available, but a legacy
 report's success does not satisfy this required check. The calling integration
@@ -264,7 +506,7 @@ GRAPHVON_COMPLETION_INVENTORY_SHA256="$inventory_sha256" \
   --input "$completion_input"
 ```
 
-Use absolute private file paths and the interpreter of the matching candidate.
+Use absolute private file paths and the interpreter of the matching Graphvon 0.6.0 installation.
 The Python interface is
 `completion_decision(submission, inventory, inventory_sha256, *, cwd=None)`;
 it rereads and reconciles the files, including the selected requirement,
@@ -277,12 +519,28 @@ It performs no live tracker query, grants no lock and does not authenticate
 acceptance. Missing, changed or withdrawn inputs require reconciliation and
 a fresh run; a prior report cannot replace it.
 
-The candidate `python -I -B -m graphvon.evidence_check stop` uses
+In Graphvon 0.6.0, `python -I -B -m graphvon.evidence_check stop` uses
 `GRAPHVON_COMPLETION_INPUT` with the same inventory path and SHA settings.
 Stop can request continuation, but the first message is already visible to
 the transport when it reports `blocked`. A later corrective message does not
 retract it. Use `require-completion` before final delivery for the explicit
 hold, and qualify that actual caller separately from Stop behavior.
+
+An operator can limit Stop to one delivery turn. Set
+`GRAPHVON_COMPLETION_TARGET` to the absolute path of an independent
+private JSON file for the selected session and turn. Use the actual native
+identifiers. For example, the shape is
+`{"version":1,"session_id":"session-a","turn_id":"delivery-9"}`.
+The host selects and protects this record separately from the submitted
+message. Keep the record stable during the check. The other completion
+settings remain required.
+
+For a different valid turn, including a question or progress update,
+the adapter returns no continuation request. Missing, ambiguous or changed
+target data holds the selected check. Without a target, the existing
+configuration still applies to each Stop. A host that cannot report the
+turn must not claim turn-level selection. Always check required delivery
+before its effect. A quiet Stop supplies no evidence of acceptance.
 
 Require the coordinator's technical conclusion for every criterion, including
 already closed Issues. Explicit personal acceptance remains separate. Keep
@@ -536,7 +794,7 @@ Save the planner's snapshot as `state.json` alongside it. Use nonnegative
 integer seconds on the same project clock for snapshot and event `at`,
 worker availability (`free`) and each non-null `deadline`. Duration bounds
 in `seconds` are positive integers, shortest first. Include a nonnegative
-integer `handoff` in each worker and write reservation.
+integer `handoff` on each action. It occupies the worker and write targets.
 
 ```json
 {"version":1,"revision":"r1","at":10,"events":[],"lessons":[],
@@ -591,11 +849,12 @@ Changing the second recipient leaves the goal incomplete. For real events
 use the actual actor, source, time, observation and original basis. Record
 `start` for active work and `done` for verified results. Investigate
 `refused`, `failed` or `uncertain` before a `reset` and fresh attempts.
-A conflicting start or negative result during active work keeps the original
-worker and writes reserved until a verified reset. Recheck downstream
-results after a reset. Events after the snapshot time are ignored. Every
-event still needs a valid timestamp. Never assign a new basis to old
-observations. Verify sources, independence and authority outside the report.
+Recheck downstream results after a reset. A recorded start reserves the
+original worker and write targets even after a reset or a result. Version 1
+has no release event. Preserve the original records for reconciliation
+under version 2 below. Events after the snapshot time are ignored. Every
+event still needs a valid timestamp. Verify sources, independence and
+authority outside the report.
 
 ### Decide what can move
 
@@ -605,10 +864,20 @@ For each acceptance action include all required actions in `review` and
 make them predecessors through `after`. Share an action only across matching
 projects, subjects, recipients and owners. Check reservations and holds
 before using any assignment. Keep independent work moving while a blocked
-goal awaits its owner. Compare the short and long estimates with `serial_eta`,
-worker and handoff costs and `lower_bound`. A missing estimate leaves
-timing unknown. The greedy schedule can miss a better assignment. Take
-conflicts and alternatives to the owner before changing priorities.
+goal awaits its owner. Take conflicts to the owner before changing priorities.
+
+For each goal in order, the planner compares long then short acceptance
+times before considering the next goal. Compare `current` (the earlier
+greedy policy), `serial` and `proposed` under `schedule.comparisons`. Reject
+plans with a nonempty `lost_reviews` list. In the initial example, 3–6
+seconds of work plus one second of handoff give 4–7 worker seconds.
+A missing estimate leaves timing unknown. Check `schedule.search` for
+limits and incomplete comparisons. A better assignment may still exist.
+
+Read `schedule.available` as alternatives and `eligible` as proposed starts
+now. Check `deferred`, `idle` and `blockers` for reasons, including preserving
+the last independent reviewer. Confirm releases in `conditional` and replan
+before relying on a forecast.
 
 - `schedule.missed` flags a long-case delay. A forecast alone supplies no
   observation of failure.
@@ -666,6 +935,213 @@ ask what happened on the next case. Check the audience of every field,
 including identifiers, links and quoted reasons, before sharing. Keep
 restricted evidence with its custodian. Share only permitted conclusions
 and limits and verify the receiving project's own decision before reuse.
+
+## Run and resume direct assignments in a local client
+
+In 0.6.0, a running application can call `graphvon.dispatch`
+when work becomes available or the session resumes. **After full exit,
+pause until the client is restored.** Graphvon starts no background worker.
+Earlier sends may still arrive.
+
+### Identify the work
+
+For a fresh rehearsal use the original `order.json` and `state.json` above,
+before events or rule changes. The session and decisions are illustrative.
+
+~~~python
+import json
+from pathlib import Path
+from graphvon.claims import Claim, ClaimStore
+from graphvon.delivery import basis
+from graphvon.dispatch import Appointment, Receipt, Recovery, advance, binding, observe
+
+order = json.loads(Path("order.json").read_text(encoding="utf-8"))
+state = json.loads(Path("state.json").read_text(encoding="utf-8"))
+assert state["events"] == []
+order["version"] = state["version"] = 2
+state["history"] = dict(source="project-log", through=0, gaps=[], legacy=[])
+event_basis = basis(order, state)["open"]
+claim = Claim("open-1", "reports", "open", "ada", (), "analyst",
+              **binding(order, state, "open", "session-a"))
+assignment = Appointment(claim, "session-a", "running", "direct",
+                         "lead-decision-4", "check-7", permitted=True, stopped=False)
+~~~
+
+Version 1 uses one basis for the order, action definitions and approved rules.
+Version 2 binds each action to its revision, scope, source, skill, writes,
+reviews, requirements, guards and prerequisites. Reordering goals alone
+preserves that evidence. Use `event_basis` on Ada's events. For the claim,
+`binding` identifies the effect including completed input attempts and binds
+it to the original scope and session. Changing sessions alone cannot justify
+a resend.
+
+Verify the log source and last visible sequence (`through`) independently.
+Number version 2 events from 1 in time order. Record gaps with `action`,
+`source`, `actor` and `writes`, using `null` for an unknown actor or write set.
+Keep original version 1 pairs as `dict(order=old_order, state=old_state)`
+in `history.legacy` with unchanged bases. Use each legacy start's event ID
+as its attempt for reconciliation. Legacy evidence alone cannot establish
+direct delivery.
+
+### Connect the host
+
+For first use call `ClaimStore.initialize(path)` with a new absolute physical
+path in a dedicated 0700 directory on local POSIX storage with reliable
+SQLite locking and sync. Retain the returned store's `source` separately.
+All cooperating senders must use that same 0600 database and consistent
+worker and target identities across projects. Reconcile missing history
+with the original participants before replacing anything.
+
+Supply four read-only methods on `client` and one separate callback.
+
+- `order()` reads the owner's current order. `state()` reads current
+  permissions, workers, actions and complete history.
+- `appointment(project, action)` returns the actual `Appointment` or `None`.
+  Verify worker, session, authority, controls and stop state independently.
+  Only `direct` submissions in `running` or `recovered` sessions qualify.
+  Queued assignments and `unloaded` or `closed` sessions stay on hold.
+- `recipient(claim)` returns the original destination's `Receipt` or `None`.
+  Before sending confirm `absent` at `state["at"]`, with no effect,
+  submission or acceptance. Confirm `writer_stopped=True` and
+  `no_delayed_delivery=True` for earlier work.
+  The current sender must own the send (`sender_stopped=False`).
+- `submit(assignment)` performs one fixed, authorized operation. Serialize
+  stops and permission changes through the send. Verify the host blocks a
+  stopped assignment before any effect. A reservation grants no authority.
+
+With this host and the pinned `path` and `source`, inspect first. Call
+`advance` only when authorized to reconcile and submit.
+
+~~~python
+store = ClaimStore(path, source)
+before = observe(client, store)
+after = advance(client, store, submit)
+~~~
+
+`observe` reports `ready` without claiming, releasing or sending. Expect
+`open` for Ada. A pass of `advance` can reconcile claims even with nothing
+ready. It tries each original action at most once, reserves before sending,
+rechecks the appointment and rereads after each attempt. New actions and
+those with a changed basis wait for another pass. Read `holds` for owner,
+reason, next step and retry condition.
+
+### Check the effect and recover
+
+For Ada, record `start`, `done` and `release` at 10, 13 and 13. Use the
+version 1 event fields with distinct IDs, the action basis, `attempt="open-1"`
+and `sequence` 1, 2 and 3. Start adds `writes=[]` and uses submission ID
+`send-1` as its source. Release adds `outcome` (`done` here, otherwise
+`stopped`) and evidence strings `writer_stopped` and `delivery_drained`.
+The database release separately requires a confirmed outcome, permission,
+stopped sender and writer, and no delayed delivery. For example, the host
+could observe the following at the destination.
+
+~~~python
+receipt = Receipt(claim, "session-a", "inspection-8", "present",
+                  observed_at=13, effect_at=13, submission="send-1",
+                  sender_stopped=True, writer_stopped=True,
+                  no_delayed_delivery=True, release_permitted=True)
+~~~
+
+Have Ben review that exact attempt in his own session from 13 to 14.
+With matching events, releases and `accepted=True` on Ben's receipt,
+expect `after["goals"]["currency"] == "accepted"`. A negative review leaves
+it `pending` even with a `complete` analysis. Required completion and any
+personal decision remain separate.
+
+After interruption restore the current order, history, pinned store,
+controls and session. Repeat observation and authorized advancement even
+without a notification. Compare `active`, `receipts` and `releases`. Neither
+`returned` nor `unknown` in `attempts` establishes delivery. Never declare
+a sender stopped while it can resume. For removed work pass
+`recovery=(Recovery(old_claim, original_reader),)` to `advance` with the
+original owner's authorized reader.
+
+- If Ada's effect is **present**, recover missing events and proceed to Ben
+  without resending. Use `supersedes="open-1"` only for a distinct authorized
+  replacement.
+- If the effect is **absent**, recheck absence and permission after release.
+  Retry with a new attempt ID and `retry_of="open-1"`.
+- If the effect is **unknown**, keep the reservation and continue independent
+  work.
+
+### Compare costs and investigate missed cases
+
+~~~python
+from graphvon.priorities import compare
+from graphvon.learning import measure, opportunities
+
+first, last = before["analysis"], after["analysis"]
+costs = compare(first, last)
+trial = measure(last, "currency", started_at=10)
+~~~
+
+Expect four worker seconds from matched starts and results and four seconds
+to acceptance. Compare consecutive reports on the same basis and history.
+For observed handoff and idle time, pass `compare` a `measurements` mapping
+with `source`, exact `start` and `end`, and independently measured
+`handoff_seconds` or `idle_eligible_seconds`. For
+`opportunities(first, last, availability=records)` supply each proposed
+pair's `action`, `worker`, report `basis`, interval `start` and `end`, and
+`source` confirming continuous availability apart from recorded assignments.
+Separate permission waits from idle time and displacement.
+
+`compare` measures the assignments in the earlier proposal. A review
+already on hold can be outside that set. Zero repeats in the proposal
+cannot establish zero repeat work for the whole goal. Check the actions
+covered by `measure` and the evidence behind their counts.
+
+A comparison can match the same basis and history prefix even when a
+review is missing from both reports. Check the counts as well as
+`comparable`. If a gap may cover an action, its exact attempt count and
+the corresponding `repeat_work` are unknown. A missing review can also
+make `repeat_checks` unknown. Two older reports may lack enough evidence
+to identify which actions were reviews. Reconcile the affected log with
+its owner before reporting a saving. An unrelated gap leaves known counts
+intact. Elapsed seconds for observed pairs do not cover missing work.
+
+Check `gaps` in both reports. For example, if lower-priority work started
+but its release may be missing, keep the observed start. A surviving
+reservation alone cannot establish how long the worker stayed busy.
+With gaps, `gap_write_actions` identifies actions whose write targets may
+overlap a gap. Older reports can lack that field. Treat possible overlap
+as unresolved. If `opportunities` omits a `displaced` proposal and reports
+unknown time in `limits`, use the reported start ID to reconcile gaps for
+the worker, both actions and their write targets. Measure any change in
+acceptance time separately.
+
+For each reviewed refusal episode pass `measure` an independent decision
+in `reviews` with report `basis`, proposal evidence `receipt`, decision
+`source` and boolean `false_hold`. Unreviewed episodes leave the false hold
+count unknown. Compare deadline misses, repeated work and acceptance time
+on matched cases before adoption, after the owner's change and on withdrawal.
+
+### Manage one cooperating reservation domain
+
+The operator selects a private local directory (0700) on stable storage
+supporting SQLite locking. Use an absolute path in that directory for the
+store and an absolute path for each private request. Keep all clients on
+the same verified database and retain its returned source identity outside
+the store. Missing or replaced history requires reconciliation.
+
+For a new domain only, save `{"version":1,"operation":"initialize"}`
+as the request. Use this command once.
+
+~~~bash
+graphvon-evidence reservations --store "$store" --input "$request" --write initialize
+~~~
+
+Retain the returned `source`. To inspect, supply that exact value with
+`version` 1 and `operation` set to `inspect`. Omit `--write`.
+Treat the result as private data for the domain operator.
+
+A change needs both the matching operation in the input and an explicit
+`--write claim` or `--write release`. Use the application's exact claim
+record from the approved attempt. For release, supply the same claim and
+the separately verified outcome, evidence, stopped writer and exclusion
+of delayed delivery. Use the direct assignment API for automatic delivery.
+Do not reserve its attempt manually first. A reservation cannot authorize
+a command, disprove an outstanding submission or accept a result.
 
 ## Read and resolve a version 1 method
 

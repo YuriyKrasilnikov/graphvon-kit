@@ -1,6 +1,6 @@
 """Exercise the portable completion example and plausible false successes."""
 
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import chdir, redirect_stderr, redirect_stdout
 from copy import deepcopy
 from hashlib import sha256
 from io import StringIO
@@ -22,6 +22,7 @@ GUIDE = Path(__file__).resolve().parents[1] / "docs" / "method" / "README.md"
 INVENTORY = "GRAPHVON_COMPLETION_INVENTORY"
 INVENTORY_SHA256 = "GRAPHVON_COMPLETION_INVENTORY_SHA256"
 INPUT = "GRAPHVON_COMPLETION_INPUT"
+TARGET = "GRAPHVON_COMPLETION_TARGET"
 
 
 def command(text, operation="completion"):
@@ -511,6 +512,86 @@ class ReconciliationTests(unittest.TestCase):
             self.assertEqual(inventory.read_bytes(), self.inventory.encode())
 
 
+@unittest.skipUnless(os.name == "posix", "Local POSIX SQLite reservations")
+class ReservationCommandTests(unittest.TestCase):
+    def setUp(self):
+        directory = Path(self.enterContext(TemporaryDirectory())).resolve()
+        self.enterContext(chdir(directory))
+        self.enterContext(patch("graphvon.evidence_check.environ", {}))
+        self.store = directory / "claims"
+        self.request = directory / "request.json"
+        self.request.write_text('{"version":1,"operation":"initialize"}', encoding="utf-8")
+        self.args = ["reservations", "--store", str(self.store), "--input", str(self.request)]
+
+    def invoke(self, args, code):
+        output, errors = StringIO(), StringIO()
+        with redirect_stdout(output), redirect_stderr(errors):
+            actual = main(args)
+        self.assertEqual(errors.getvalue(), "")
+        result = json.loads(output.getvalue())
+        self.assertEqual(actual, code, result)
+        if code == 2:
+            self.assertEqual(result["error"], "invalid_input")
+            self.assertNotIn(str(self.store.parent), output.getvalue())
+        return result
+
+    def test_only_an_explicit_matching_write_can_change_reservations(self):
+        initialized = self.invoke([*self.args, "--write", "initialize"], 0)
+        self.assertEqual(initialized["status"], "initialized")
+        source = initialized["source"]
+        claim = {"attempt": "first", "project": "reports", "action": "export", "worker": "writer",
+                 "targets": ["report"], "recipient": "reader", "intent": "publish", "basis": "order"}
+        release = {"outcome": "absent", "writer_stopped": True,
+                   "no_delayed_delivery": True, "evidence": "checked recipient"}
+
+        def run(operation, *options, code=0, **extra):
+            request = dict(version=1, operation=operation, source=source, **extra)
+            self.request.write_text(json.dumps(request), encoding="utf-8")
+            return self.invoke([*self.args, *options], code)
+
+        run("claim", code=2, claim=claim)
+        run("claim", "--write", "release", code=2, claim=claim)
+        run("inspect", "--write", "claim", code=2)
+        self.assertEqual(run("inspect"), {"status": "observed", "source": source, "attempts": []})
+        self.assertEqual(run("claim", "--write", "claim", claim=claim),
+                         {"status": "claimed", "source": source, "attempt": "first"})
+        run("claim", "--write", "claim", code=2, claim=claim)
+        run("release", code=2, claim=claim, release=release)
+        run("release", "--write", "claim", code=2, claim=claim, release=release)
+        self.assertIsNone(run("inspect")["attempts"][0]["release"])
+        self.assertEqual(run("release", "--write", "release", claim=claim, release=release)["status"], "released")
+        self.assertEqual(run("inspect")["attempts"][0]["release"], release)
+        retry = dict(claim, attempt="retry", retry_of="first")
+        self.assertEqual(run("claim", "--write", "claim", claim=retry)["attempt"], "retry")
+
+    def test_invalid_requests_and_ambiguous_flags_cannot_initialize_storage(self):
+        write = ["--write", "initialize"]
+        for extra in ([], ["--write", "claim"], ["--write", "inspect"], write * 2,
+                      write + self.args[1:3], write + self.args[3:], write + ["--basis"],
+                      *(write + [option, "x"] for option in ("--order", "--state", "--inventory", "--inventory-sha256"))):
+            with self.subTest(options=extra):
+                self.invoke(self.args + extra, 2)
+        for args in (self.args[:3], ["reservations", *self.args[3:]],
+                     [*self.args[:2], self.store.name, *self.args[3:]], [*self.args[:-1], self.request.name]):
+            self.invoke(args + write, 2)
+        for text in ("{", "null", '{"version":true,"operation":"initialize"}',
+                     '{"version":1,"operation":"inspect","operation":"initialize"}'):
+            self.request.write_text(text, encoding="utf-8")
+            self.invoke(self.args + write, 2)
+        self.assertFalse(self.store.exists())
+
+    def test_reservation_options_are_exclusive_to_reservations(self):
+        for option in (self.args[1:3], ["--write", "claim"]):
+            for operation in ("check", "completion", "reconcile", "require-completion", "coordinate"):
+                result = self.invoke([operation, *option], 2)
+                self.assertIn("reservations", result["reason"])
+                if operation == "require-completion":
+                    self.assertEqual(result["decision"], "hold")
+            event = dict(hook_event_name="Stop", cwd=str(self.store.parent), session_id="s", stop_hook_active=False)
+            with patch("sys.stdin", StringIO(json.dumps(event))):
+                self.assertIs(self.invoke(["stop", *option], 0)["continue"], False)
+
+
 class RequiredCompletionTests(unittest.TestCase):
     """Real local inputs for pre-action refusal and the native Stop adapter.
 
@@ -735,6 +816,96 @@ class RequiredCompletionTests(unittest.TestCase):
         request.write_bytes(original)
         self.assertEqual(self.decision()["decision"], "allow")
 
+    def select_turn(self):
+        path = self.directory / "target.json"
+        target = {"version": 1, "session_id": self.event["session_id"], "turn_id": "delivery"}
+        self.write_json(path, target)
+        self.settings[TARGET] = str(path)
+        self.event["turn_id"] = target["turn_id"]
+        return path, target
+
+    def test_progress_skips_reconciliation_but_cannot_replace_the_required_decision(self):
+        path, target = self.select_turn()
+        outcome = self.value["observed"]["delivery"]["outcome"]
+        outcome["result"] = "fail"
+        self.persist()
+        # Use the same message on selected and unrelated turns.
+        progress = dict(self.event, turn_id="progress")
+        with patch("graphvon.evidence_check.completion_decision") as decide:
+            for event in (progress, dict(self.event, session_id="another"), dict(progress, stop_hook_active=True)):
+                self.assertEqual(self.invoke("stop", event=event), (0, {}))
+            decide.assert_not_called()
+        self.assertEqual(self.invoke("require-completion")[1]["decision"], "hold")
+        self.assertEqual(self.invoke("stop")[1]["decision"], "block")
+        self.assertIs(self.invoke("stop", event=dict(self.event, stop_hook_active=True))[1]["continue"], False)
+        self.write_json(path, dict(target, turn_id="progress"))
+        self.assertEqual(self.invoke("stop"), (0, {}))
+        self.assertEqual(self.invoke("stop", event=progress)[1]["decision"], "block")
+        self.policy["continuation"].update(status="held", reason="private project record")
+        self.persist()
+        code, held = self.invoke("stop", event=progress)
+        self.assertEqual(code, 0)
+        self.assertIs(held["continue"], False)
+        self.assertIn("require-completion", held["stopReason"])
+        self.assertIn("report.delivery", held["stopReason"])
+        self.assertIn("report.continuation", held["stopReason"])
+        self.assertNotIn("private project record", str(held))
+        outcome["result"] = "pass"
+        self.persist()
+        self.assertEqual(self.invoke("require-completion")[1]["decision"], "allow")
+        self.assertEqual(self.invoke("stop", event=progress), (0, {}))
+
+    def test_invalid_or_partial_target_cannot_silently_skip_a_stop(self):
+        path, target = self.select_turn()
+        other = dict(self.event, session_id="another")
+        self.assertIs(stop(other, {TARGET: str(path)})["continue"], False)
+        for key in (INPUT, INVENTORY, INVENTORY_SHA256):
+            settings = self.settings.copy()
+            settings.pop(key)
+            self.assertIs(stop(other, settings)["continue"], False)
+        for value in ("", path.name, str(path.with_name("missing"))):
+            self.assertIs(stop(other, {**self.settings, TARGET: value})["continue"], False)
+        for invalid in ("{", "[]", '{"version":1,"version":1,"session_id":"s","turn_id":"t"}'):
+            path.write_text(invalid, encoding="utf-8")
+            self.assertIs(self.invoke("stop", event=other)[1]["continue"], False)
+        for value in (dict(target, version=True), dict(target, version=1.0), dict(target, version=2),
+                      dict(target, extra=False), dict(target, session_id=0), dict(target, turn_id=" "),
+                      dict(target, session_id=" trailing "), dict(target, turn_id=[]), dict(target, turn_id="\u3164"),
+                      {"version": 1, "session_id": "another"}):
+            with self.subTest(target=value):
+                self.write_json(path, value)
+                self.assertIs(self.invoke("stop", event=other)[1]["continue"], False)
+        self.assertEqual(self.invoke("require-completion")[1]["decision"], "allow")
+        self.write_json(path, target)
+        for event in (dict(other, turn_id=None), dict(other, turn_id=""), dict(other, turn_id=False),
+                      {key: value for key, value in other.items() if key != "turn_id"}):
+            self.assertIs(self.invoke("stop", event=event)[1]["continue"], False)
+        self.assertEqual(self.invoke("stop", event=other), (0, {}))
+
+    def test_target_must_stay_private_and_stable_across_the_check(self):
+        path, target = self.select_turn()
+        link = path.with_suffix(".link")
+        link.symlink_to(path)
+        self.assertIs(stop(self.event, {**self.settings, TARGET: str(link)})["continue"], False)
+        if os.name == "posix":
+            shared = self.directory / "shared"
+            shared.mkdir()
+            shared.chmod(0o755)
+            exposed = shared / "target"
+            self.write_json(exposed, target)
+            exposed.chmod(0o644)
+            self.assertIs(stop(self.event, {**self.settings, TARGET: str(exposed)})["continue"], False)
+            exposed.chmod(0o600)
+            self.assertEqual(stop(self.event, {**self.settings, TARGET: str(exposed)}), {})
+
+        def reselect(*args, **kwargs):
+            self.write_json(path, dict(target, turn_id="later"))
+            return {"decision": "allow"}
+
+        with patch("graphvon.evidence_check.completion_decision", side_effect=reselect):
+            self.assertIs(stop(self.event, self.settings)["continue"], False)
+        self.assertEqual(stop(self.event, self.settings), {})
+
     def test_stop_continues_once_without_retracting_the_emitted_message_then_holds(self):
         self.value["observed"]["delivery"]["residuals"]["receipt"]["result"] = "pending"
         self.persist()
@@ -793,6 +964,7 @@ class RequiredCompletionTests(unittest.TestCase):
                     "runpy.run_module('graphvon.evidence_check',run_name='__main__')",
                     str(GUIDE.parents[2] / "src")]
         env = {**os.environ, **self.settings, "PYTHONDONTWRITEBYTECODE": "1", "TMPDIR": str(self.directory)}
+        env.pop(TARGET, None)
         self.value["observed"]["delivery"]["outcome"]["result"] = "fail"
         self.persist()
         env.update(self.settings)

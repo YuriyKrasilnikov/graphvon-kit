@@ -19,11 +19,13 @@ import re
 import select
 import shlex
 import shutil
+import signal
 import stat
 import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import tomllib
 from time import monotonic
 from urllib.parse import parse_qs, urlsplit
@@ -44,7 +46,11 @@ from graphvon.adoption_state import (
 )
 from graphvon.contracts import Refusal, canonical_json, content_digest, parse_json
 from graphvon.sources import _pages
-from graphvon.transition import Installation as TransitionInstallation, _MATERIAL_MANIFEST, _check_monitor
+from graphvon.transition import (
+    DIRECT_040, DIRECT_041, DIRECT_050, DIRECT_051, DIRECT_052, Installation as TransitionInstallation,
+    Transition, _PREVIEWS_FOR_060,
+    _MATERIAL_MANIFEST, _SharedTransfer, _check_monitor, _confirmed, _reader_access, _reverse_transition,
+)
 
 
 REPOSITORY = "YuriyKrasilnikov/graphvon-kit"
@@ -53,6 +59,18 @@ GIT_ONLY = {"version": 1, "templates": {}, "skills": {}, "codex": False}
 SUPPLY = {"venv", "bundle", "selection.json"}
 RETIREMENT = "user.graphvon.retirement"
 PREPARATION = "user.graphvon.preparation"
+_TRANSITION_NOTICE_SECONDS = 240
+
+# A version label alone cannot authenticate a manual installation.
+# Bind each published manifest to its exact distribution archive.
+_DIRECT = {
+    "0.3.0": (_MATERIAL_MANIFEST, "7ef9caccc9c3114a0ead64c335ccd43cf8c1ef5d5baa5169008c2aa6d2752876"),
+    "0.4.0": (DIRECT_040, "fe63c529b7d90540cfe1713ec066c09be4e6cc8299ca3d090e4288a4b7bf4c6f"),
+    "0.4.1": (DIRECT_041, "91700cc24ee57ef85dcf50f3435adb31038d03ca6ae5a5e6d90834619628617b"),
+    "0.5.0": (DIRECT_050, "ebed3b5f44ee390a65adaef9970789134cd62aa83e24a9291fe2ee6c6953cf83"),
+    "0.5.1": (DIRECT_051, "3915e44923d3eee6a6d5fc67cfd0ea64e6e42399a1b58116ca192c2c657eacee"),
+    "0.5.2": (DIRECT_052, "6b153347a0ccba34abba8dc2f8e3897c20d29ca68ab43fbaa23c9fc5332dd440"),
+}
 
 
 def _entry_identity() -> dict:
@@ -524,6 +542,11 @@ def _prune(path: Path, original: os.stat_result) -> None:
         path.rmdir()
 
 
+def _selection_proof(value: object) -> bool:
+    return (isinstance(value, list) and len(value) == 2 and is_digest(value[0])
+            and (value[1] is None or is_digest(value[1])))
+
+
 @dataclass
 class Preparation:
     """Hold the new directory open across the operator's decision."""
@@ -532,12 +555,15 @@ class Preparation:
     descriptor: int
     seal: str | None = None
     cleanup_seal: str | None = None
+    selection: File | None = None
 
     def check(self) -> None:
         try:
             _private(self.home)
             if (not os.path.samestat(os.fstat(self.descriptor), self.home.lstat())
                     or {p.name for p in self.home.iterdir()} - SUPPLY
+                    or (self.selection is not None
+                        and not same_file(self.selection, read(self.home / "selection.json")))
                     or (self.seal is not None and _seal(self.home) != self.seal)):
                 raise Refusal("Unexpected private files or directory identity.")
         except (OSError, Refusal, RuntimeError) as error:
@@ -648,6 +674,10 @@ class Installation:
     def names(self) -> set[str]:
         return {"pin.json", "selection.json"} if self.manual else SUPPLY | {"pin.json"}
 
+    def direct(self) -> TransitionInstallation:
+        package, = (self.python.parent.parent / "lib").glob("python*/site-packages/graphvon")
+        return TransitionInstallation(self.bundle, Runtime(self.release.version, package, str(self.python)))
+
     def observation(self, profile: Path | None = None) -> str:
         if self.manual is None:
             return _seal(self.home)
@@ -655,26 +685,17 @@ class Installation:
                 or any(not isinstance(value, str) or not Path(value).is_absolute()
                        or ".." in Path(value).parts for value in self.manual.values())):
             raise Refusal("Invalid manual installation reference. Preserve the original inputs.")
-        manifest = _required_file(self.bundle / "manifest.json") if self.release.version in ("0.4.0", "0.4.1", "0.5.0") else None
+        manifest = (None if self.release.version == "0.3.0" else
+                    _required_file(self.bundle / "manifest.json"))
         bundle = Bundle(self.bundle)
-        from graphvon.transition import DIRECT_040, DIRECT_041, DIRECT_050
-        expected = {"0.3.0": _MATERIAL_MANIFEST, "0.4.0": DIRECT_040, "0.4.1": DIRECT_041,
-                    "0.5.0": DIRECT_050}
-        archives = {
-            "0.3.0": "7ef9caccc9c3114a0ead64c335ccd43cf8c1ef5d5baa5169008c2aa6d2752876",
-            "0.4.0": "fe63c529b7d90540cfe1713ec066c09be4e6cc8299ca3d090e4288a4b7bf4c6f",
-            "0.4.1": "91700cc24ee57ef85dcf50f3435adb31038d03ca6ae5a5e6d90834619628617b",
-            "0.5.0": "ebed3b5f44ee390a65adaef9970789134cd62aa83e24a9291fe2ee6c6953cf83",
-        }
-        if (bundle.sha != expected.get(self.release.version) or not self.release.preview
-                or self.release.archive_sha256 != archives.get(self.release.version)
+        if (not self.release.preview
+                or (bundle.sha, self.release.archive_sha256) != _DIRECT.get(self.release.version)
                 or bundle.version != self.release.version
                 or bundle.revision != self.release.revision
                 or digest(bundle.source(bundle.wheel).data) != self.release.wheel_sha256):
-            raise Refusal("Manual takeover requires the matching published 0.3.0, 0.4.0, 0.4.1 or 0.5.0 bundle and record.")
-        package, = (self.python.parent.parent / "lib").glob("python*/site-packages/graphvon")
-        runtime = Runtime(bundle.version, package, str(self.python))
-        observed = TransitionInstallation(self.bundle, runtime).observe(True, materials=True)
+            raise Refusal("Manual takeover requires the matching published bundle and record for "
+                          + ", ".join(_DIRECT) + ".")
+        observed = self.direct().observe(True, materials=True)
         if manifest is not None and not same_file(manifest, read(self.bundle / "manifest.json")):
             raise Refusal("The original manifest changed. Review the direct installation again.")
         inputs = [self.manual, observed, stamp(_required_file(profile or self.home / "selection.json"))]
@@ -769,7 +790,8 @@ def _lookup(args, retained_version: str = "") -> tuple[dict, dict | None]:
 
 def _prepare(args, pending: Preparation, record: dict | None, selection: bytes,
              cache: Path, *, resume: bool = False,
-             checkpoint: Callable[[str], None] | None = None) -> Installation:
+             checkpoint: Callable[[str], None] | None = None, proof: list | None = None,
+             record_selection: Callable[[File, bool], None] | None = None) -> Installation:
     if record is None:
         record, _ = _lookup(args)
     release = Release.select(record, args.version, args.preview)
@@ -780,9 +802,18 @@ def _prepare(args, pending: Preparation, record: dict | None, selection: bytes,
         raise Refusal("Unsealed environment retained. Do not run or delete it. After checking its consumers, "
                       "have its owner move venv outside the preparation, then repeat the same --switch "
                       "with the trusted archive to create a fresh environment.")
-    profile = read(home / "selection.json")
-    if profile is not None and (not resume or profile.data != selection):
-        raise Refusal("Changed preparation selection. Preserve it and restore the approved selection with its owner.")
+    path = home / "selection.json"
+    profile = read(path)
+    if profile is not None:
+        if (not resume or record_selection is None or not _selection_proof(proof) or not _confirmed(proof, profile)
+                or profile != File(selection, 0o600) or path.lstat().st_uid != os.geteuid()):
+            raise Refusal("Prepared selection instance changed or unconfirmed. Keep the preparation. "
+                          "Have its owner reconcile selection.json before retrying the same --switch.")
+        pending.selection = profile
+        if proof[1] is None:
+            record_selection(profile, True)
+    elif proof and proof[1] is not None:
+        raise Refusal("Prepared selection missing. Preserve the evidence and restore the original selection.json.")
 
     def prepared() -> None:
         pending.check()
@@ -793,15 +824,14 @@ def _prepare(args, pending: Preparation, record: dict | None, selection: bytes,
 
     bundle = release.unpack(data, home / "bundle", resume, prepared=prepared)
     if profile is None:
-        with (home / "selection.json").open("xb") as stream:
-            stream.write(selection)
+        pending.selection = _change(path, None, File(selection, 0o600), location="Prepared selection",
+                                    record=record_selection)
     release.unpack(data, home / "bundle", True)
+    pending.check()
     pending.cleanup_seal = _seal(home, partial=True)
 
     def complete() -> None:
         release.unpack(data, home / "bundle", True)
-        if _bytes(home / "selection.json") != selection:
-            raise Refusal("Preparation selection changed during installation. Preserve it before retrying.")
         pending.check()
         seal = _seal(home)
         if checkpoint is not None:
@@ -1138,7 +1168,7 @@ def _adoption_binding(checkout: Checkout, bundle: Bundle, choice: Selection,
     return content_digest([journal.binding, stamps])
 
 
-def _supply(home: Path, fd: int) -> tuple[Installation, Bundle, File]:
+def _supply(home: Path, fd: int, *, switching: bool = False) -> tuple[Installation, Bundle, File]:
     _private(home)
     if not os.path.samestat(home.lstat(), os.fstat(fd)):
         raise Refusal("Installation directory changed. Preserve it and reconcile with its owner.")
@@ -1156,6 +1186,9 @@ def _supply(home: Path, fd: int) -> tuple[Installation, Bundle, File]:
             or not is_digest(release.archive_sha256) or not is_digest(release.wheel_sha256)):
         raise Refusal("Invalid release identity. Inspect the original pin and trusted release record.")
     _version("v" + release.version, release.preview)
+    if switching and installed.manual is None:
+        package, = (installed.python.parent.parent / "lib").glob("python*/site-packages/graphvon")
+        _reader_access(package, release.version)
     installed.check()
     bundle = Bundle(installed.bundle)
     if ((bundle.version, bundle.revision, bundle.wheel) != (release.version, release.revision, release.wheel)
@@ -1289,7 +1322,11 @@ class _Choice:
                 return None
             raise
         data = parse_json(value.decode())
-        if (not isinstance(data, dict) or set(data) != {"scope", "source", "release", "directory", "seal"}
+        fields = {"scope", "source", "release", "directory", "seal"}
+        if (not isinstance(data, dict) or set(data) - {"selection", "discard"} != fields
+                or ("selection" in data and not _selection_proof(data["selection"]))
+                or ("discard" in data and (not is_digest(data["discard"]) or data["directory"] is None
+                                            or data["seal"] not in (None, data["discard"])))
                 or data["scope"] != self.scope or not is_digest(data["source"])
                 or (data["seal"] is not None and not is_digest(data["seal"]))
                 or (data["directory"] is not None and (
@@ -1321,6 +1358,25 @@ class _Choice:
         result = replace(self, staging=data)
         result.check()
         return result
+
+    def discarded(self) -> _Choice:
+        """Retire the cleanup proof only after the recorded target has gone."""
+        self.check()
+        if not self.staging or "discard" not in self.staging:
+            raise Refusal("Missing preparation cleanup evidence. Preserve the selection.")
+        destination = self.home(self.staging["release"]["version"])
+        if destination.exists() or destination.is_symlink():
+            raise Refusal("Preparation directory survived cleanup. Preserve it for its owner.")
+        if self.saved or self.receipt:
+            return self.stage(None)
+        # On a first preview the marker and its otherwise empty directory
+        # must disappear together. An unmarked empty directory is ambiguous.
+        original = self.folder.lstat()
+        self.check()
+        _prune(self.folder, original)
+        if self.folder.exists() or self.folder.is_symlink():
+            raise Refusal("Unconfirmed contents after preparation cleanup. Preserve the release directory.")
+        return replace(self, staging=None)
 
     @classmethod
     def load(cls, initial: Path) -> _Choice:
@@ -1445,6 +1501,11 @@ def _providers(installed: Installation, selection: bytes) -> None:
     package, = (installed.python.parent.parent / "lib").glob("python*/site-packages/graphvon")
     runtime = Runtime(installed.release.version, package, str(installed.python))
     bundle = Bundle(installed.bundle)
+    if (installed.release.version in {"0.5.0", "0.5.1", "0.5.2"}
+            and (not installed.release.preview
+                 or (bundle.sha, installed.release.archive_sha256) != _DIRECT[installed.release.version])):
+        raise Refusal("Restore the published " + installed.release.version + " release and its verified pin.")
+    _reader_access(package, installed.release.version)
     providers = bundle.providers(runtime)
     required = GIT_MODULES | (set() if bundle.sha == _MATERIAL_MANIFEST else {"transition.py"})
     if not required <= providers.keys():
@@ -1489,29 +1550,125 @@ def _settled(checkout: Checkout, installed: Installation, profile: Path | None =
     return binding
 
 
-def _transition(source: Installation, target: Installation, plan: dict | None = None, *,
-                codex_settings: Path | None = None, shared_python: Path | None = None) -> dict:
-    operation = plan["operation"] if plan else "preview"
-    from graphvon.transition import _reverse_transition
+def _read_transition(process: subprocess.Popen, phase: str, target: str) -> bytes:
+    try:
+        output, _ = process.communicate(timeout=_TRANSITION_NOTICE_SECONDS)
+    except subprocess.TimeoutExpired:
+        # Elapsed time says nothing about the writer's publication state.
+        notice = {"status": "switch waiting", "phase": phase, "target": target, "pid": process.pid,
+                  "reason": f"No final response after {_TRANSITION_NOTICE_SECONDS} seconds. Progress is unknown.",
+                  "next": "Wait or press Ctrl-C to interrupt. Do not start another switch."}
+        try:
+            stream = sys.stderr
+            if stream is not None:
+                print(canonical_json(notice), file=stream, flush=True)
+        except (OSError, ValueError):
+            # Losing the diagnostic stream must not stop a publication.
+            pass
+        # communicate returns the complete output, including any earlier bytes.
+        output, _ = process.communicate()
+    return output
 
-    reverse = _reverse_transition(Bundle(source.bundle).sha, Bundle(target.bundle).sha)
+
+def _transition_report(command: list, descriptors: tuple[int, int], phase: str, target: str) -> dict:
+    """Wait for one transition while the caller holds both installations."""
+    step = f"{phase} for {target}"
+    # The CLI owns Ctrl-C only on the main thread with Python's default handler.
+    # Do not change an embedding caller's signal policy or the child's signal mask.
+    manage_interrupt = (threading.current_thread() is threading.main_thread()
+                        and signal.getsignal(signal.SIGINT) is signal.default_int_handler)
+    interrupted = waiting = False
+
+    def interrupt(signum, frame):
+        nonlocal interrupted
+        if not interrupted:
+            interrupted = True
+            if waiting:
+                raise KeyboardInterrupt
+
+    try:
+        try:
+            if manage_interrupt:
+                signal.signal(signal.SIGINT, interrupt)
+            with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                  pass_fds=descriptors) as process:
+                try:
+                    try:
+                        # A signal during launch must wait until we can reap the child.
+                        waiting = True
+                        if interrupted:
+                            raise KeyboardInterrupt
+                        output = _read_transition(process, phase, target)
+                    finally:
+                        waiting = False
+                finally:
+                    # Even a first Ctrl-C while clearing the flag must not skip cleanup.
+                    if process.returncode is None:
+                        process.kill()
+                        process.wait()
+        finally:
+            if manage_interrupt:
+                signal.signal(signal.SIGINT, signal.default_int_handler)
+        if interrupted:
+            # An interrupt during teardown still cancels confirmation.
+            raise KeyboardInterrupt
+    except KeyboardInterrupt as error:
+        raise Refusal(f"Transition unconfirmed. Interrupted during {step}. Changes may already be recorded.") from error
+    except (OSError, subprocess.SubprocessError) as error:
+        raise Refusal(f"Transition unconfirmed. Could not run or read {step}. Check both installations.") from error
+    if process.returncode:
+        outcome = (f"stopped by signal {-process.returncode}" if process.returncode < 0
+                   else f"exited with code {process.returncode}")
+        raise Refusal(f"Transition unconfirmed. {step} {outcome}. Keep both installations "
+                      "and preview the same --switch again.")
+    try:
+        report = parse_json(output.decode())
+    except (UnicodeDecodeError, Refusal) as error:
+        raise Refusal(f"Transition unconfirmed. Invalid response from {step}.") from error
+    if not isinstance(report, dict):
+        raise Refusal(f"Transition unconfirmed. Invalid response from {step}.")
+    return report
+
+
+def _transition(source: Installation, target: Installation, plan: dict | None = None, *,
+                codex_settings: Path | None = None, shared_python: Path | None = None,
+                shared_bundle: Path | None = None, phase: str | None = None) -> dict:
+    operation = plan["operation"] if plan else "preview"
+
+    original, destination = Bundle(source.bundle).sha, Bundle(target.bundle).sha
+    reverse = _reverse_transition(original, destination)
     previous, client = (target, source) if reverse else (source, target)
-    command = [client.python, "-I", "-B", "-m", "graphvon.transition", operation,
-               "--from-python", previous.python, "--from-bundle", previous.bundle,
-               "--bundle", client.bundle, "--profile", source.home / "selection.json"]
-    if reverse:
-        command.append("--reverse")
-    if codex_settings is not None:
-        command.extend(["--codex-settings", codex_settings])
-    if shared_python is not None:
-        command.extend(["--shared-python", shared_python])
-    if plan:
-        command.extend(["--plan", plan["plan_id"], "--coordinated"])
-    result = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                            pass_fds=(source.descriptor, target.descriptor), timeout=240)
-    if result.returncode:
-        raise Refusal("Transition unconfirmed. Keep both installations and preview the same --switch again.")
-    report = parse_json(result.stdout.decode())
+    prior = destination if reverse else original
+    if prior in _PREVIEWS_FOR_060 and client.release.version != "0.6.0":
+        raise Refusal(f"Use the verified 0.6.0 client for the published {_PREVIEWS_FOR_060[prior]} installation.")
+    if {original, destination} == {DIRECT_050, DIRECT_051}:
+        # The original 0.5.1 client requires identical modes across kits.
+        # Run this verified entry's transition with the two original
+        # installations. Each still executes its own provider checks.
+        if _entry_identity()["version"] not in {None, "0.6.0"}:
+            raise Refusal("Use the verified 0.6.0 graphvon-obtain for this release pair.")
+        change = Transition(Path.cwd(), source.direct(), target.direct(), source.home / "selection.json",
+                            entry=Path(__file__), codex_settings=codex_settings,
+                            shared_python=shared_python, shared_bundle=shared_bundle)
+        report = change.change(operation, plan["plan_id"], coordinated=True) if plan else change.preview()
+    else:
+        command = [client.python, "-I", "-B", "-m", "graphvon.transition", operation,
+                   "--from-python", previous.python, "--from-bundle", previous.bundle,
+                   "--bundle", client.bundle, "--profile", source.home / "selection.json"]
+        if reverse:
+            command.append("--reverse")
+        if codex_settings is not None:
+            command.extend(["--codex-settings", codex_settings])
+        if shared_python is not None:
+            command.extend(["--shared-python", shared_python])
+        if shared_bundle is not None:
+            command.extend(["--shared-bundle", shared_bundle])
+        if plan:
+            command.extend(["--plan", plan["plan_id"], "--coordinated"])
+        report = _transition_report(command, (source.descriptor, target.descriptor),
+                                    phase or operation, target.release.version)
+    if shared_bundle is not None and report.get("shared_pair", {}).get("manifest") != Bundle(shared_bundle).sha:
+        raise Refusal("Shared executor release changed. Preserve its original kit and preview again.")
     for role, installation in (("from", source), ("to", target)):
         release = installation.release
         bundle = Bundle(installation.bundle)
@@ -1582,7 +1739,8 @@ def _verify_switch(checkout: Checkout, target: Installation, *, codex_settings: 
 
 
 def _verify_return(checkout: Checkout, choice: _Choice, target: Installation, initial_fd: int,
-                   *, codex_settings: Path | None, shared_python: Path | None) -> None:
+                   *, codex_settings: Path | None, shared_python: Path | None,
+                   shared_bundle: Path | None = None) -> None:
     """Use the newer client for returned mappings and retained shared/client consumers."""
     client_entry = Journal(checkout.root, checkout.git_dir).entries.get("codex")
     with ExitStack() as handles:
@@ -1598,7 +1756,8 @@ def _verify_return(checkout: Checkout, choice: _Choice, target: Installation, in
             choice.check_pin(key)
             client, _, _ = _supply(candidate.home, descriptor)
             _providers(client, _bytes(target.home / "selection.json"))
-            report = _transition(client, target, codex_settings=codex_settings, shared_python=shared_python)
+            report = _transition(client, target, codex_settings=codex_settings, shared_python=shared_python,
+                                 shared_bundle=shared_bundle, phase="return verification")
             _verify_switch(checkout, target, codex_settings=codex_settings, shared_python=shared_python,
                            transition=report)
             choice.check()
@@ -1736,7 +1895,8 @@ def _check_git(args, checkout: Checkout, choice: _Choice, installed: Installatio
     return 0 if matches else 1
 
 
-def _switch(args, checkout: Checkout, choice: _Choice, initial_fd: int) -> int:
+def _switch(args, checkout: Checkout, choice: _Choice, initial_fd: int, *,
+            reference: bytes | None = None) -> int:
     """Lock the original directory first in either direction, then additional supplies by version."""
     active = choice.active
     original = choice.initial
@@ -1744,6 +1904,7 @@ def _switch(args, checkout: Checkout, choice: _Choice, initial_fd: int) -> int:
     settings_path = getattr(args, "codex_settings", None)
     settings = _required_file(settings_path) if settings_path else None
     shared_python = getattr(args, "shared_python", None)
+    shared_bundle = getattr(args, "shared_bundle", None)
     if shared_python is None and (profile_data := read(checkout.profile)):
         shared = parse_json(profile_data.data.decode()).get("shared_executor")
         if shared:
@@ -1752,11 +1913,14 @@ def _switch(args, checkout: Checkout, choice: _Choice, initial_fd: int) -> int:
 
     def controls():
         _switch_controls(checkout, original, initial_fd, handoff=handoff)
+        if reference is not None and os.getxattr(initial_fd, PREPARATION) != reference:
+            raise Refusal("Original manual preparation changed. Preserve both supplies and review the reference.")
 
-    def transition(source, target, plan=None):
+    def transition(source, target, plan=None, *, phase=None):
         if settings is not None and not same_file(settings, read(settings_path)):
             raise Refusal("Reviewed client inventory changed. Preview the handoff again.")
-        return _transition(source, target, plan, codex_settings=settings_path, shared_python=shared_python)
+        return _transition(source, target, plan, codex_settings=settings_path,
+                           shared_python=shared_python, shared_bundle=shared_bundle, phase=phase)
 
     controls()
     choice.check_pin("initial")
@@ -1765,7 +1929,7 @@ def _switch(args, checkout: Checkout, choice: _Choice, initial_fd: int) -> int:
     with ExitStack() as inspection:
         fd = initial_fd if current == original else _hold(current, inspection, exclusive=True)
         choice.check_pin(active)
-        retained, _, _ = _supply(current, fd)
+        retained, _, _ = _supply(current, fd, switching=True)
         pin = _pin_identity(current)
         source_pin = _required_file(current / "pin.json")
         selection = _bytes(current / "selection.json")
@@ -1807,16 +1971,96 @@ def _switch(args, checkout: Checkout, choice: _Choice, initial_fd: int) -> int:
                         or (profile and not same_file(profile, read(args.profile)))):
                     raise Refusal("Inputs changed. Check the retained selection again.")
                 if _returned_consumers(checkout, Bundle(retained.bundle)):
-                    _verify_return(checkout, choice, retained, initial_fd,
-                                   codex_settings=settings_path, shared_python=shared_python)
+                    _verify_return(checkout, choice, retained, initial_fd, codex_settings=settings_path,
+                                   shared_python=shared_python, shared_bundle=shared_bundle)
                 else:
+                    if shared_python:
+                        installations = (retained.direct(),)
+                        peer = None
+                        pair = SharedPair(checkout.common)
+                        if pair.entries and not shared_bundle:
+                            # The other side of the switch can still supply
+                            # the executor. Its version only locates a pin.
+                            version = pair.entries[EVENTS[0]].version
+                            owner = "initial" if version == first.release.version else version
+                            if owner != active and owner in choice.pins:
+                                home = choice.home(owner)
+                                held = initial_fd if owner == "initial" else _hold(home, inspection, exclusive=False)
+                                choice.check_pin(owner)
+                                peer, _, _ = _supply(home, held, switching=True)
+                                _providers(peer, selection)
+                                installations += (peer.direct(),)
+                        current_pair = _SharedTransfer(checkout, Journal(checkout.root, checkout.git_dir),
+                                                       installations, shared_python, shared_bundle)
                     _verify_switch(checkout, retained, codex_settings=settings_path, shared_python=shared_python)
+                    if shared_python:
+                        current_pair.check()
+                        if peer:
+                            choice.check_pin(owner)
+                            peer.check()
+                        choice.check()
             print(canonical_json({"status": "current", "entry": _entry_identity(),
                                   "project": str(checkout.root), "release": asdict(release),
                                   "python": str(retained.python), "events": "not observed"}))
             return 0
 
     destination = choice.home(key)
+
+    def discard(pending: Preparation) -> None:
+        nonlocal choice
+        # A published receipt owns the preparation even if interrupted
+        # before detaching this callback.
+        current_choice = _Choice.load(original)
+        if current_choice.preparing or current_choice.pending:
+            return
+        choice.check()
+        controls()
+        if list(_directory(destination)) != choice.staging["directory"]:
+            raise Refusal("Preparation directory was replaced. Preserve it and consult its owner.")
+        _unused(checkout, destination, settings_path)
+        if (_marker(pending.descriptor) is not None
+                or any((file := read(path)) and os.fsencode(destination) in file.data
+                       for path in checkout.slots.values())):
+            raise Refusal("The preparation may be in use. Keep it and reconcile its consumers.")
+        pending.check()
+        if pending.seal is None and pending.cleanup_seal is None and any(destination.iterdir()):
+            print("Unconfirmed preparation retained with all nested contents. Retry the same target "
+                  "with its trusted archive; preserve any unsealed venv for owner inspection.", file=sys.stderr)
+            return
+        # Only a verified inventory or an observed empty directory can
+        # authorize removal. Never reconstruct a seal from unknown survivors.
+        evidence = pending.seal or _seal(destination, partial=True)
+        if pending.seal is None and (pending.cleanup_seal != evidence
+                                     and (pending.cleanup_seal is not None or any(destination.iterdir()))):
+            raise Refusal("Unconfirmed preparation contents retained. Preserve the changed inventory.")
+        if "discard" not in choice.staging:
+            choice = choice.stage({**choice.staging, "discard": evidence})
+        elif choice.staging["discard"] != evidence:
+            raise Refusal("Preparation changed during cleanup. Preserve its remaining contents.")
+        pending.discard()
+        choice = choice.discarded()
+
+    if choice.staging and "discard" in choice.staging:
+        staged = choice.staging
+        if (choice.preparing or choice.pending or key == "initial" or key in choice.pins
+                or staged["source"] != pin or staged["release"] != asdict(release)):
+            raise Refusal("Unfinished preparation cleanup. Repeat the original release request.")
+        if destination.exists() or destination.is_symlink():
+            if list(_directory(destination)) != staged["directory"]:
+                raise Refusal("Preparation directory was replaced. Preserve it and consult its owner.")
+            with ExitStack() as recovery:
+                held = _hold(destination, recovery, exclusive=True)
+                discard(Preparation(destination, held, staged["seal"], staged["discard"]))
+        else:
+            # The prior discard succeeded. Never repeat the removal.
+            choice = choice.discarded()
+
+    if key != "initial" and key not in choice.pins:
+        print(canonical_json({"preparation": {
+            "owner_uid": os.geteuid(), "directory": str(destination),
+            "lifetime": "Temporary until approved. Keep interrupted work for the same --switch. "
+                        "An approved pin stays available for return.",
+        }}), flush=True)
     with ExitStack() as handles, ExitStack() as cleanup:
         if choice.receipt is None and choice.staging is None:
             choice.folder.mkdir(mode=0o700)
@@ -1827,6 +2071,8 @@ def _switch(args, checkout: Checkout, choice: _Choice, initial_fd: int) -> int:
             if choice.staging is None:
                 choice = choice.stage({"source": pin, "release": asdict(release),
                                        "directory": None, "seal": None})
+                # After this point only the recorded cleanup can release the folder.
+                cleanup.pop_all()
             elif (choice.staging["source"] != pin or choice.staging["release"] != asdict(release)):
                 raise Refusal("Conflicting unfinished preparation. Repeat the original release request.")
             if choice.staging["directory"] is None:
@@ -1837,44 +2083,17 @@ def _switch(args, checkout: Checkout, choice: _Choice, initial_fd: int) -> int:
                 if directory[2] is None:
                     raise Refusal("Preparation recovery requires directory creation identity on this filesystem.")
                 choice = choice.stage({**choice.staging, "directory": list(directory)})
+            elif not destination.exists() and not destination.is_symlink():
+                raise Refusal("Preparation directory missing without cleanup evidence. Restore the original directory.")
             elif list(_directory(destination)) != choice.staging["directory"]:
                 raise Refusal("Preparation directory was replaced. Preserve it and restore the original directory.")
-            cleanup.callback(_prune, destination, destination.lstat())
         descriptors = {"initial": initial_fd}
         for name in sorted({active, key} - {"initial"}):
             descriptors[name] = _hold(choice.home(name), handles, exclusive=True)
         source = replace(retained, descriptor=descriptors[active])
         if fresh:
             pending = Preparation(destination, descriptors[key], choice.staging["seal"])
-
-            def discard() -> None:
-                # An interrupt can arrive after recording approval but before
-                # pop_all. The receipt now depends on this exact preparation.
-                current_choice = _Choice.load(original)
-                if current_choice.preparing or current_choice.pending:
-                    return
-                choice.check()
-                controls()
-                # A handoff permits registered consumers of the source. It
-                # does not authorize deleting an unselected preparation that
-                # acquired a new consumer during approval.
-                _unused(checkout, destination, settings_path)
-                if (_marker(pending.descriptor) is not None
-                        or any((file := read(path)) and os.fsencode(destination) in file.data
-                               for path in checkout.slots.values())):
-                    raise Refusal("The preparation may be in use. Keep it and reconcile its consumers.")
-                if pending.seal is None and pending.cleanup_seal is None and any(destination.iterdir()):
-                    # Keep both the original diagnostic and the creation record.
-                    # No complete inventory was recorded before this interruption.
-                    print("Unconfirmed preparation retained with all nested contents. Retry the same target "
-                          "with its trusted archive; preserve any unsealed venv for owner inspection.", file=sys.stderr)
-                    return
-                pending.discard()
-                choice.stage(None)
-                if choice.saved is None and choice.receipt is None:
-                    _prune(choice.folder, choice.folder.lstat())
-
-            cleanup.callback(discard)
+            cleanup.callback(discard, pending)
             pending.check()
             if pending.seal is None:
                 controls()
@@ -1885,8 +2104,15 @@ def _switch(args, checkout: Checkout, choice: _Choice, initial_fd: int) -> int:
                     controls()
                     choice = choice.stage({**choice.staging, "seal": seal})
 
+                def record_selection(file: File, published: bool) -> None:
+                    nonlocal choice
+                    controls()
+                    proof = [file.birth or file.stamp, file.stamp if published else None]
+                    choice = choice.stage({**choice.staging, "selection": proof})
+
                 target = _prepare(args, pending, record, selection, _cache(checkout, original.parent),
-                                  resume=True, checkpoint=checkpoint)
+                                  resume=True, checkpoint=checkpoint, proof=choice.staging.get("selection"),
+                                  record_selection=record_selection)
             else:
                 target = Installation(destination, release, pending.seal, pending.descriptor)
             target_pin = None
@@ -1897,7 +2123,7 @@ def _switch(args, checkout: Checkout, choice: _Choice, initial_fd: int) -> int:
             target = Installation(destination, release, pending.seal, pending.descriptor)
             target_pin = None
         else:
-            target, _, target_pin = _supply(destination, descriptors[key])
+            target, _, target_pin = _supply(destination, descriptors[key], switching=True)
             if target.release != release:
                 raise Refusal("Conflicting target identity. Reconcile the retained release with the trusted record.")
 
@@ -1944,7 +2170,14 @@ def _switch(args, checkout: Checkout, choice: _Choice, initial_fd: int) -> int:
             raise Refusal("The release journal differs from the pins. Restore the original switch inputs.")
         if choice.preparing:
             action = "finish interrupted preparation"
+        original_kit, destination_kit = plan["from"]["manifest"], plan["to"]["manifest"]
+        client = source if _reverse_transition(original_kit, destination_kit) else target
+        entry_client = {original_kit, destination_kit} == {DIRECT_050, DIRECT_051}
+        executors = {"source": str(source.python), "target": str(target.python),
+                     "transition": sys.executable if entry_client else str(client.python),
+                     "shared": str(shared_python) if shared_python else None}
         print(canonical_json({"action": action, "source": asdict(source.release), "target": asdict(release),
+                              "entry": _entry_identity(), "executors": executors,
                               "keep": [str(current), str(destination)], "plan": plan}), flush=True)
         if not _confirm(args, "switch"):
             return int(args.coordinated)
@@ -1953,7 +2186,7 @@ def _switch(args, checkout: Checkout, choice: _Choice, initial_fd: int) -> int:
         # Keep both supply locks throughout, including in the writer process.
         with writer(checkout.git_dir):
             check()
-            if transition(source, target) != plan:
+            if transition(source, target, phase="approved plan check") != plan:
                 raise Refusal("Switch plan changed. Review a fresh --switch preview.")
             check()
             if choice.pending is None:
@@ -1973,11 +2206,20 @@ def _switch(args, checkout: Checkout, choice: _Choice, initial_fd: int) -> int:
                 # Finish any interrupted receipt publication before Git can change.
                 choice = choice.record()
             check()
+            if reference is not None:
+                # The durable pending choice now owns this exact pin, even
+                # if the process stops before the first project change.
+                if (not source.manual or active != "initial" or choice.pending != key
+                        or choice.pins.get("initial") != pin):
+                    raise Refusal("Unconfirmed manual handoff. Keep both pins and retry the same --switch.")
+                os.removexattr(initial_fd, PREPARATION)
+                os.fsync(initial_fd)
+                reference = None
         if plan["status"] == "ready":
             transition(source, target, plan)
         with writer(checkout.git_dir):
             check()
-            verified_transition = transition(source, target)
+            verified_transition = transition(source, target, phase="final verification")
             if verified_transition["status"] != "unchanged":
                 raise Refusal("Switch incomplete. Preview the same target again before resuming Git events.")
             _verify_switch(checkout, target, codex_settings=settings_path, shared_python=shared_python,
@@ -2331,6 +2573,10 @@ def _run(args) -> int:
         if fd is None and (choice.active != "initial" or ("initial" in choice.pins and not finalizing)) and not (
                 getattr(args, "withdraw", False) and "initial" not in choice.pins):
             raise Refusal("Missing original installation. Restore both pinned supplies before retrying.")
+        if fd is not None and PREPARATION in os.listxattr(fd):
+            if not switch or not getattr(args, "from_bundle", None):
+                raise Refusal("Manual reference pending. Repeat --switch with the original direct inputs.")
+            return _takeover(args, checkout, choice, missing, descriptor=fd)
         if switch:
             if fd is None:
                 if getattr(args, "from_bundle", None):
@@ -2414,7 +2660,8 @@ def _tool_python(environment: Path, data: bytes) -> Path:
     return python
 
 
-def _global_current(args, environment: Path, release: Release, env: dict) -> bool:
+def _global_current(args, environment: Path, release: Release, env: dict,
+                    retained: File | None = None) -> bool:
     """Verify uv's installed files and exported commands without changing its receipt."""
     if not environment.exists() and not environment.is_symlink():
         return False
@@ -2427,7 +2674,7 @@ def _global_current(args, environment: Path, release: Release, env: dict) -> boo
         raise Refusal("The global interpreter is missing. Preserve the tool and reconcile it with uv.")
     origin = parse_json(distribution.read_text("direct_url.json") or "{}")
     hashes = parse_qs(urlsplit(origin.get("url", "")).fragment).get("sha256", [])
-    expected = None
+    wheel = retained.data if retained else None
     if hashes:
         if hashes != [release.wheel_sha256]:
             raise Refusal("The installed global wheel differs from the trusted release. Preserve both identities.")
@@ -2446,6 +2693,8 @@ def _global_current(args, environment: Path, release: Release, env: dict) -> boo
             wheel = supplied.extractfile(members[0]).read()
         if digest(wheel) != release.wheel_sha256:
             raise Refusal("Wheel SHA-256 mismatch.")
+    expected = None
+    if wheel is not None:
         with ZipFile(BytesIO(wheel)) as supplied:
             expected = {name: supplied.read(name) for name in supplied.namelist()
                         if not name.endswith("/") and not name.endswith(".dist-info/RECORD")}
@@ -2514,6 +2763,28 @@ def _global_current(args, environment: Path, release: Release, env: dict) -> boo
     return True
 
 
+def _tool_wheel(path: Path, release: Release, tools: Path, cache: Path) -> File:
+    """Keep the verified input separate from uv's replaceable state."""
+    if path.name != release.wheel:
+        raise Refusal(f"Use the retained {release.wheel} for this release.")
+    wheel = _required_file(path)
+    if digest(wheel.data) != release.wheel_sha256:
+        raise Refusal("The retained tool wheel differs from the trusted release. Restore it and preview again.")
+    if any(path.resolve().is_relative_to(root.resolve()) for root in (tools, cache)):
+        raise Refusal("Keep the retained wheel outside uv tool and cache storage.")
+    # read() excludes links. Protect the name through uv's later open too.
+    # A sticky temporary directory protects the owner's private child.
+    info = path.lstat()
+    if info.st_uid != os.geteuid() or info.st_mode & 0o022:
+        raise Refusal("Use an owner-controlled tool wheel without group or other write access.")
+    for parent in path.parents:
+        info = parent.lstat()
+        if (info.st_uid not in (0, os.geteuid())
+                or (info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX)):
+            raise Refusal("Keep the tool wheel in a directory protected against replacement.")
+    return wheel
+
+
 def _global_tool(args) -> int:
     """Let uv own the global command; project supplies remain separately selected."""
     trusted = _required_file(args.record) if args.record else None
@@ -2531,7 +2802,15 @@ def _global_tool(args) -> int:
     directory = subprocess.check_output(["uv", "tool", "dir", "--no-config"], env=env,
                                         timeout=30, text=True).strip()
     environment = Path(directory) / "graphvon"
-    if _global_current(args, environment, release, env):
+    path = args.tool_wheel
+    retained = _tool_wheel(path, release, environment.parent, cache) if path else None
+
+    def check_source() -> None:
+        if retained and not same_file(retained, _tool_wheel(path, release, environment.parent, cache)):
+            raise Refusal("The retained tool wheel changed. Check the supply and preview again.")
+
+    if _global_current(args, environment, release, env, retained):
+        check_source()
         if trusted and not same_file(trusted, read(args.record)):
             raise Refusal("The trusted release record changed. Review global selection again.")
         print(canonical_json({"status": "global tool current", "entry": entry, "release": asdict(release),
@@ -2542,18 +2821,21 @@ def _global_tool(args) -> int:
     with tempfile.TemporaryDirectory(prefix="graphvon-tool-") as directory:
         scratch = Path(directory)
         bundle = release.unpack(archive, scratch / "bundle")
+        if retained and retained.data != bundle.source(bundle.wheel).data:
+            raise Refusal("The retained tool wheel differs from the verified archive.")
         with ZipFile(bundle.folder / bundle.wheel) as wheel:
             if "graphvon/obtain.py" not in wheel.namelist():
                 raise Refusal("This release has no obtain entry. Keep a newer entry for project return to 0.3.0.")
         env.update(TMPDIR=str(scratch), TEMP=str(scratch), TMP=str(scratch))
         command = ["uv", "tool", "install", "--reinstall", "--no-config", "--no-python-downloads",
                    "--python", Path(sys.executable).resolve(strict=True), "--no-build", "--link-mode", "copy",
-                   *sources, "graphvon @ " + (bundle.folder / bundle.wheel).as_uri()
+                   *sources, "graphvon @ " + (path or bundle.folder / bundle.wheel).as_uri()
                    + "#sha256=" + release.wheel_sha256]
         if args.offline:
             command.append("--offline")
         print(canonical_json({"action": "select the global command with uv tool install",
                               "release": asdict(release), "project_pins": "independent",
+                              "tool_wheel": str(path) if path else "temporary archive extraction",
                               "confirmation": "Coordinate users of the global tool before replacement."}), flush=True)
         if not _confirm(args, "tool"):
             return int(args.coordinated)
@@ -2561,28 +2843,103 @@ def _global_tool(args) -> int:
             raise Refusal("The trusted release record changed. Review global selection again.")
         release.unpack(archive, bundle.folder, True)
         _unused(None, environment)
-        subprocess.run(command, cwd=scratch, env=env, check=True, timeout=240)
+        check_source()
+        try:
+            subprocess.run(command, cwd=scratch, env=env, check=True, timeout=240)
+        except (OSError, subprocess.SubprocessError, KeyboardInterrupt) as error:
+            raise Refusal("Global tool installation unconfirmed. Inspect uv tool list and the resolved "
+                          "commands before retrying or restoring the previous release.") from error
+        finally:
+            # A failed install may already have replaced the environment.
+            try:
+                check_source()
+            except (OSError, Refusal) as error:
+                raise Refusal("Tool wheel unavailable or changed during installation. "
+                              "Inspect uv tool list and restore the supply before retrying.") from error
         package, = (environment / "lib").glob("python*/site-packages/graphvon")
         providers = bundle.providers(Runtime(release.version, package, str(environment / "bin/python")))
         if "obtain.py" not in providers:
             raise Refusal("Global package selection is unconfirmed. Inspect uv tool list before retrying.")
-        if not _global_current(args, environment, release, env):
+        if not _global_current(args, environment, release, env, retained):
             raise Refusal("The selected global entry could not start. Inspect the uv tool installation.")
+    # Provider checks and command startup may take time after installation.
+    # Reconcile the selected inputs again before reporting a usable tool.
+    try:
+        check_source()
+        if trusted and not same_file(trusted, read(args.record)):
+            raise Refusal("The trusted release record changed.")
+    except (OSError, Refusal) as error:
+        raise Refusal("Global selection is unconfirmed. Inspect uv tool list and verify the "
+                      "release record and tool wheel before retrying.") from error
     print(canonical_json({"status": "global tool selected", "entry": entry,
                           "release": asdict(release), "python": str(environment / "bin/python"),
                           "next": "Open a fresh shell and check the resolved graphvon-obtain command."}))
     return 0
 
 
-def _takeover(args, checkout: Checkout, choice: _Choice, missing: list[Path]) -> int:
+def _manual_selection(home: Path, fd: int, profile: File, source: str, *, resume: bool) -> tuple[File, bytes]:
+    """Before a pin exists, only this directory and our own publication may be reused."""
+    path = home / "selection.json"
+    _private(home)
+    if (not os.path.samestat(home.lstat(), os.fstat(fd))
+            or set(os.listdir(fd)) - {"selection.json", "pin.json"}):
+        raise Refusal("Unconfirmed manual preparation. Preserve every name and reconcile its owner.")
+    inspect_destination(path, "Manual selection")
+    saved = read(path)
+    scope = content_digest([str(home), _directory(home), source])
+    offered = File(profile.data, 0o600)
+    if resume:
+        marker = os.getxattr(fd, PREPARATION)
+        data = parse_json(marker.decode())
+        proof = data.get("file") if isinstance(data, dict) else None
+        if (not _selection_proof(proof) or type(data.get("discard")) is not bool
+                or data != {"source": scope, "file": proof, "discard": data["discard"]}):
+            raise Refusal("Manual preparation changed. Keep the reference and restore its original inputs.")
+        if saved is not None:
+            if (saved != offered or path.lstat().st_uid != os.geteuid() or not _confirmed(proof, saved)):
+                raise Refusal("Manual selection instance changed. Preserve the reference for its owner.")
+            if data["discard"] or proof[1] is None:
+                # A fresh request can reuse this exact surviving selection.
+                # Bind its full stamp after a lost publication readback.
+                resumed = {**data, "file": [proof[0], saved.stamp], "discard": False}
+                marker = canonical_json(resumed).encode()
+                os.setxattr(fd, PREPARATION, marker, os.XATTR_REPLACE)
+                os.fsync(fd)
+            return saved, marker
+        if (proof[1] is not None and not data["discard"]) or "pin.json" in os.listdir(fd):
+            raise Refusal("Missing published manual selection. Restore the original reference.")
+    else:
+        marker = None
+
+    def record(file: File, published: bool) -> None:
+        nonlocal marker
+        if marker is not None and os.getxattr(fd, PREPARATION) != marker:
+            raise Refusal("Manual preparation changed. Keep the original reference.")
+        proof = [file.birth or file.stamp, file.stamp if published else None]
+        value = canonical_json({"source": scope, "file": proof, "discard": False}).encode()
+        os.setxattr(fd, PREPARATION, value, os.XATTR_CREATE if marker is None else os.XATTR_REPLACE)
+        os.fsync(fd)
+        marker = value
+
+    saved = _change(path, None, offered, location="Manual selection", record=record)
+    return saved, marker
+
+
+def _takeover(args, checkout: Checkout, choice: _Choice, missing: list[Path], *,
+              descriptor: int | None = None) -> int:
     """Borrow a proved manual supply; only the new reference belongs to obtain."""
     if choice != _Choice(choice.initial, "initial", None, {}, None):
-        raise Refusal("Unsettled obtain records. Restore the original selection before takeover.")
+        # A crash can leave a verified manual reference alongside the
+        # target preparation, receipt, or first pending choice.
+        if (descriptor is None or choice.active != "initial" or choice.retiring
+                or not (choice.staging or choice.preparing or choice.pending)
+                or set(os.listdir(descriptor)) != {"selection.json", "pin.json"}):
+            raise Refusal("Unsettled obtain records. Restore the original selection before takeover.")
     record = _required_file(args.from_record)
     data = parse_json(record.data.decode())
     release = Release.select(data, "", True)
-    if release.version not in ("0.3.0", "0.4.0", "0.4.1", "0.5.0"):
-        raise Refusal("Select the exact published direct 0.3.0, 0.4.0, 0.4.1 or 0.5.0 installation.")
+    if release.version not in _DIRECT:
+        raise Refusal("Select the exact published direct installation for " + ", ".join(_DIRECT) + ".")
     profile = _required_file(args.profile)
     python = args.from_python
     if python is None:
@@ -2600,13 +2957,20 @@ def _takeover(args, checkout: Checkout, choice: _Choice, missing: list[Path]) ->
     # directory or starting an installer. An empty adoption is never a source.
     observed = source.observation(args.profile)
     binding = _settled(checkout, source, args.profile)
+    print(canonical_json({"preparation": {
+        "owner_uid": os.geteuid(), "directory": str(choice.initial),
+        "lifetime": "Temporary reference until approval, retained for return after switching. "
+                    "Repeat an interrupted --switch with the same inputs. Original supplies stay independent.",
+    }}), flush=True)
     with ExitStack() as handles, ExitStack() as cleanup:
         for parent in missing:
             parent.mkdir(mode=0o700)
             cleanup.callback(_prune, parent, parent.lstat())
-        fd = _hold(choice.initial, handles, exclusive=True)
-        saved = _change(choice.initial / "selection.json", None, File(profile.data, 0o600),
-                        location="Manual selection")
+        fd = descriptor if descriptor is not None else _hold(choice.initial, handles, exclusive=True)
+        basis = content_digest([asdict(release), observed, binding, stamp(record)])
+        saved, marker = _manual_selection(choice.initial, fd, profile, basis, resume=descriptor is not None)
+        if descriptor is not None:
+            cleanup.callback(_prune, choice.initial, choice.initial.lstat())
 
         def discard() -> None:
             # Pending preparation or publication keeps the exact reference for
@@ -2615,28 +2979,40 @@ def _takeover(args, checkout: Checkout, choice: _Choice, missing: list[Path]) ->
             if current.saved or current.receipt or current.staging:
                 return
             if (set(os.listdir(fd)) - {"selection.json", "pin.json"}
+                    or not os.path.samestat(os.fstat(fd), choice.initial.lstat())
+                    or os.getxattr(fd, PREPARATION) != marker
                     or not same_file(saved, read(choice.initial / "selection.json"))
                     or not same_file(pin, read(choice.initial / "pin.json"))):
                 raise Refusal("Manual reference changed. Preserve the unknown contents for their owner.")
-            if pin:
-                _change(choice.initial / "pin.json", pin, None, location="Manual reference")
+            # Leave this proof on the directory until _prune removes the
+            # empty directory. Either unlink may be the last observed effect.
+            retiring = canonical_json({**parse_json(marker.decode()), "discard": True}).encode()
+            os.setxattr(fd, PREPARATION, retiring, os.XATTR_REPLACE)
+            os.fsync(fd)
+            _change(choice.initial / "pin.json", pin, None, location="Manual reference")
             _change(choice.initial / "selection.json", saved, None, location="Manual selection")
 
-        pin = None
-        cleanup.callback(discard)
         if (source.observation(args.profile) != observed
                 or _settled(checkout, source, args.profile) != binding
                 or not same_file(record, read(args.from_record))
-                or not same_file(profile, read(args.profile))):
+                or not same_file(profile, read(args.profile))
+                or not same_file(saved, read(choice.initial / "selection.json"))
+                or os.getxattr(fd, PREPARATION) != marker):
             raise Refusal("Manual inputs changed. Review the original adoption before retrying.")
         source = replace(source, descriptor=fd, seal=source.observation())
-        _save_record(choice.initial, fd, "pin.json",
-                     {"release": asdict(release), "seal": source.seal, "manual": source.manual})
+        if "pin.json" not in os.listdir(fd):
+            _save_record(choice.initial, fd, "pin.json",
+                         {"release": asdict(release), "seal": source.seal, "manual": source.manual})
         pin = _required_file(choice.initial / "pin.json")
+        if ("instance" not in _record(choice.initial, "pin.json") or _pinned(choice.initial, fd) != source
+                or not same_file(saved, read(choice.initial / "selection.json"))
+                or os.getxattr(fd, PREPARATION) != marker):
+            raise Refusal("Unconfirmed manual pin. Preserve the preparation and inspect the original inputs.")
+        cleanup.callback(discard)
         print(canonical_json({"action": "take over the confirmed manual selection",
                               "python": str(source.python), "bundle": str(source.bundle),
                               "ownership": "Original supplies remain independently owned."}), flush=True)
-        return _switch(args, checkout, choice, fd)
+        return _switch(args, checkout, choice, fd, reference=marker)
 
 
 def _entry(args, checkout, home, descriptor, missing, choice) -> int:
@@ -2880,6 +3256,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--record", type=Path, help="independently trusted GitHub release JSON")
     parser.add_argument("--offline", type=Path, metavar="DIR",
                         help="local supply, only --record is read for --check-update")
+    parser.add_argument("--tool-wheel", type=Path, metavar="PATH",
+                        help="reuse the verified absolute wheel path with --global-tool and --offline")
     action = parser.add_mutually_exclusive_group()
     action.add_argument("--check-update", action="store_true",
                         help="compare release metadata using the retained selection without installing or running hooks")
@@ -2895,11 +3273,13 @@ def main(argv: list[str] | None = None) -> int:
                         help="preview a compatible v2 Git switch using the recorded selection. "
                              "Add --coordinated for approval. Retry the same target after interruption. "
                              "Keep both installations and select the earlier release to return")
-    parser.add_argument("--from-bundle", type=Path, help="confirmed direct 0.3.0, 0.4.0, 0.4.1 or 0.5.0 bundle for takeover")
+    parser.add_argument("--from-bundle", type=Path, help="verified original bundle for takeover")
     parser.add_argument("--from-python", type=Path, help="original manual environment's absolute bin/python")
-    parser.add_argument("--from-record", type=Path, help="trusted direct 0.3.0, 0.4.0, 0.4.1 or 0.5.0 release JSON for takeover")
+    parser.add_argument("--from-record", type=Path,
+                        help="trusted release JSON for takeover of " + ", ".join(_DIRECT))
     parser.add_argument("--codex-settings", type=Path, help="reviewed client inventory for the coordinated switch")
     parser.add_argument("--shared-python", type=Path, help="verified common Git executor; retained on a group switch")
+    parser.add_argument("--shared-bundle", type=Path, help="verified release of a retained common Git executor")
     parser.add_argument("--shared-owner", action="store_true", help="confirm ownership for initial shared pair setup")
     action.add_argument("--apply", action="store_true", help="confirm changes interactively and run pre-commit")
     action.add_argument("--withdraw", action="store_true", help="preview full withdrawal and private retirement")
@@ -2910,10 +3290,14 @@ def main(argv: list[str] | None = None) -> int:
     manual = (args.from_bundle, args.from_python, args.from_record)
     if any(manual) and (not args.from_bundle or not args.from_record or not args.switch or not args.profile):
         parser.error("manual takeover requires --switch, --from-bundle, --from-record and --profile")
+    if args.shared_bundle and not (args.switch and args.shared_python):
+        parser.error("--shared-bundle requires --switch and --shared-python")
     if args.shared_owner and (not args.shared_python or not (args.apply or args.withdraw) or not args.coordinated):
         parser.error("--shared-owner requires --shared-python, --apply or --withdraw, and --coordinated")
     if args.starter and args.codex_settings:
         parser.error("--starter disables Codex; opt in with a reviewed --profile and --codex-settings")
+    if args.tool_wheel and not (args.global_tool and args.offline and args.tool_wheel.is_absolute()):
+        parser.error("--tool-wheel requires --global-tool, --offline and an absolute wheel path")
     if args.global_tool and (_selected(args) or args.shared_python or args.codex_settings):
         parser.error("global tool selection takes no project selection or consumer inputs")
     if not (args.global_tool or args.check_update or args.check_git or args.switch or args.apply or _selected(args)):
@@ -2936,7 +3320,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.version or args.preview:
             _version("v" + args.version, args.preview)
         for key in ("record", "offline", "profile", "message", "from_bundle", "from_python", "from_record",
-                    "codex_settings", "shared_python"):
+                    "codex_settings", "shared_python", "shared_bundle"):
             if path := getattr(args, key):
                 setattr(args, key, path.absolute())
         return _run(args)

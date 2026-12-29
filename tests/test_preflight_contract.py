@@ -28,7 +28,9 @@ from graphvon.contracts import (
 )
 from graphvon.installation import Installation, resolve_installation
 from graphvon.patches import Effect, inspect_patch
-from graphvon.sources import check_source_basis, load_context, observe_basis
+from graphvon.sources import (
+    ReadDeadline, ReadFailure, StaleAssignment, check_source_basis, load_context, observe_basis,
+)
 
 
 def synthetic_basis():
@@ -321,7 +323,7 @@ class SourceReadTests(unittest.TestCase):
                 changed = dict(self.responses[endpoint], title="Changed")
                 return subprocess.CompletedProcess([], 0, json.dumps(changed), "")
 
-        with self.assertRaisesRegex(Refusal, "changed during observation"):
+        with self.assertRaisesRegex(StaleAssignment, "changed during observation"):
             self.observe(reply)
         self.assertEqual(self.calls.count(self.issue), 3)
 
@@ -331,7 +333,7 @@ class SourceReadTests(unittest.TestCase):
                 return self.eof(endpoint)
 
         stderr = io.StringIO()
-        with redirect_stderr(stderr), self.assertRaises(Refusal) as refusal:
+        with redirect_stderr(stderr), self.assertRaises(ReadFailure) as refusal:
             self.observe(reply)
         self.assertNotIn(self.issue, str(refusal.exception) + stderr.getvalue())
         self.assertCountEqual(self.calls, [*self.responses, self.issue])
@@ -345,7 +347,7 @@ class SourceReadTests(unittest.TestCase):
                 self.assertEqual(timeout, 1.0)
                 self.now = 106.0
 
-        with self.assertRaisesRegex(Refusal, "deadline"):
+        with self.assertRaisesRegex(ReadDeadline, "deadline"):
             self.observe(reply)
         self.assertCountEqual(self.calls[:7], self.responses.keys())
         self.assertEqual(len(self.calls), 8)
@@ -361,7 +363,7 @@ class SourceReadTests(unittest.TestCase):
                     return subprocess.CompletedProcess([], status, output, message)
 
             self.calls.clear()
-            with self.subTest(message=message), self.assertRaises(Refusal) as refusal:
+            with self.subTest(message=message), self.assertRaises(ReadFailure if status else Refusal) as refusal:
                 self.observe(reply)
             self.assertNotIn(message, str(refusal.exception))
             self.assertEqual(self.calls.count(self.comments), 1)
@@ -626,6 +628,19 @@ class ReadBudgetTests(unittest.TestCase):
                                            "--issue", "2", "--pull", "4"]), 1)
                 resolve.assert_not_called()
                 observe.assert_not_called()
+
+    def test_resuming_uses_the_projects_own_instructions(self):
+        installation = Installation(Path("/private/context"),
+                                    context_from_dict(synthetic_context(Path("/example"))), None)
+        event = {"hook_event_name": "SessionStart", "source": "resume", "cwd": "/example"}
+        with (patch.object(hook, "resolve_installation", return_value=installation),
+              patch("sys.stdin", io.StringIO(json.dumps(event)))):
+            message = hook._session_start()["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("project's current instructions", message)
+        self.assertNotIn("$graphvon-", message)
+        self.assertIn("current assignment", message)
+        self.assertIn("actual checkout effects", message)
+        self.assertIn("grant no new authority", message)
 
     def test_snapshot_and_startup_share_the_selected_deadline(self):
         installation = Installation(Path("/private/context"),
@@ -947,6 +962,67 @@ class HookTests(LocalFixture):
                     self.assert_denied(output)
                     self.assertIn("deadline expired", output["hookSpecificOutput"]["permissionDecisionReason"])
         self.assertEqual(self.sample.read_text(), "before\n")
+
+    def test_refusal_identifies_deadline_read_stale_assignment_and_separate_project_check(self):
+        changed = synthetic_basis()
+        changed["issue"]["content_sha256"] = "0" * 64
+        for arguments, expected in (
+            ({"on_read": hook.ReadDeadline(str(self.locator))}, "deadline expired"),
+            ({"on_read": hook.ReadFailure(str(self.locator))}, "read a required input"),
+            ({"basis": changed}, "assignment is stale"),
+            ({"event_changes": {"tool_name": "other"}}, "native PreToolUse"),
+        ):
+            with self.subTest(expected=expected):
+                result = self.invoke(self.command, **arguments)[0]
+                self.assert_denied(result)
+                self.assertIn(expected, result["hookSpecificOutput"]["permissionDecisionReason"])
+        self.project_action.side_effect = Refusal(str(self.locator))
+        denied = self.invoke(self.command)[0]
+        self.assert_denied(denied)
+        self.assertIn("project check", denied["hookSpecificOutput"]["permissionDecisionReason"])
+        self.project_action.side_effect = None
+        self.assertEqual(self.invoke(self.command)[0], {})
+        self.assertEqual(self.sample.read_text(), "before\n")
+
+    def test_slow_input_and_project_failure_are_not_reported_as_a_malformed_event(self):
+        with patch.object(hook.time, "monotonic", return_value=100.0) as clock:
+            def delayed(*args):
+                clock.return_value = 106.0
+                return "{"
+
+            with patch("sys.stdin") as stream:
+                stream.read.side_effect = delayed
+                output = hook._check_hook()
+            self.assertIn("deadline expired", output["hookSpecificOutput"]["permissionDecisionReason"])
+            clock.return_value = 100.0
+
+            def late_failure(*args):
+                delayed()
+                raise ValueError(str(self.locator))
+
+            self.project_action.side_effect = late_failure
+            output = self.invoke(self.command)[0]
+            self.assert_denied(output)
+            self.assertIn("deadline expired", output["hookSpecificOutput"]["permissionDecisionReason"])
+
+    def test_local_scope_observation_does_not_disclose_decision_or_contact_sources(self):
+        from graphvon.inspection import _assignment
+
+        self.admit()
+        with patch("graphvon.sources.observe_basis", side_effect=AssertionError("unexpected remote read")):
+            before = _assignment(self.root)
+            self.assertEqual(before["state"], "locally bound")
+            self.assertNotIn(str(self.locator), json.dumps(before))
+            self.assertNotIn("worker-1", json.dumps(before))
+            self.assertNotIn("Task authority", json.dumps(before))
+            self.record["generation"] = "later"
+            self.admit()
+            after = _assignment(self.root)
+            self.assertNotEqual(before["assignment_sha256"], after["assignment_sha256"])
+            self.decision.unlink()
+            self.assertEqual(_assignment(self.root)["state"], "unavailable")
+            with patch.dict(os.environ, {"GRAPHVON_READ_BUDGET_SECONDS": "nan"}):
+                self.assertEqual(_assignment(self.root)["state"], "invalid budget")
 
     def test_io_timeout_is_unavailable_control_not_a_deadline_or_bad_event(self):
         self.admit()

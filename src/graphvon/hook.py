@@ -17,6 +17,9 @@ from .installation import Installation, resolve_installation
 from .patches import inspect_patch
 from .sources import (
     COORDINATOR_ADMISSION,
+    ReadDeadline,
+    ReadFailure,
+    StaleAssignment,
     check_checkout,
     check_coordinator_admission,
     check_source_basis,
@@ -40,7 +43,10 @@ _REFUSAL_REASONS = {
     "admission": "Ask the coordinator to verify the active decision, assignment and dedicated session before retrying.",
     "checkout": "Graphvon could not confirm the admitted checkout boundary.",
     "patch": "The patch is unsupported or exceeds the admitted operations and paths.",
-    "sources": "Graphvon could not confirm the current admission basis; reassess the assignment.",
+    "sources": "Graphvon could not read and validate the current source basis. Check source access and retry.",
+    "stale": "The assignment is stale. Ask the coordinator to reassess it against the current sources and decision.",
+    "read": "Graphvon could not read a required input. Restore access in the hook environment and retry.",
+    "project": "Graphvon could not complete the independent project check. Reconcile it with the project owner.",
 }
 
 
@@ -54,15 +60,19 @@ def _deny(reason: str) -> dict[str, Any]:
     }
 
 
-def _read_deadline() -> float:
-    start = time.monotonic()
+def _read_budget(start: float) -> float:
     setting = os.environ.get("GRAPHVON_READ_BUDGET_SECONDS")
     seconds = READ_BUDGET_SECONDS if setting is None else float(setting)
     deadline = start + seconds
     if (not 0 < seconds <= _MAX_POLL_SECONDS or not math.isfinite(deadline)
             or not 0 < deadline - start <= _MAX_POLL_SECONDS):
         raise ValueError("Invalid read budget.")
-    return deadline
+    return seconds
+
+
+def _read_deadline() -> float:
+    start = time.monotonic()
+    return start + _read_budget(start)
 
 
 def _within_deadline(deadline: float) -> None:
@@ -121,15 +131,19 @@ def _check_assignment(
             current = resolve_installation(cwd, deadline)
             if (current != installation
                     or check_coordinator_admission(current.context, current.context_path, session_id) != decision):
-                raise Refusal("The active assignment changed during source observation.")
+                raise StaleAssignment("The active assignment changed during source observation.")
             _within_deadline(deadline)
         return installation
-    except _DeadlineExpired:
+    except (_DeadlineExpired, ReadDeadline):
         raise Refusal(_DEADLINE_REASON) from None
     except (Refusal, ValueError, TypeError, OSError) as error:
         # Exception text can contain a private locator or source payload.
         if not isinstance(error, TimeoutError) and time.monotonic() >= deadline:
             raise Refusal(_DEADLINE_REASON) from None
+        if isinstance(error, StaleAssignment):
+            phase = "stale"
+        elif isinstance(error, (ReadFailure, OSError)):
+            phase = "read"
         raise Refusal(_REFUSAL_REASONS[phase]) from None
 
 
@@ -185,42 +199,48 @@ def _check_hook() -> dict[str, Any]:
     except (ValueError, OverflowError):
         return _deny("Graphvon requires a positive, representable read budget in seconds.")
     try:
-        event = parse_json(sys.stdin.read())
+        raw = sys.stdin.read()
+        _within_deadline(deadline)
+        event = parse_json(raw)
         cwd, command = _event_fields(event)
         _within_deadline(deadline)
         dedicated = COORDINATOR_ADMISSION in os.environ
         try:
             installation = _check_assignment(cwd, event.get("session_id"), deadline, command)
+        except Refusal as error:
+            # _check_assignment has already replaced private details.
+            return _deny(str(error))
+        phase = "project"
+        try:
             _within_deadline(deadline)
             result = check_edit(cwd, installation.context.root, command)
             _within_deadline(deadline)
             if result["status"] == "held":
                 return _deny(" ".join(result["problems"]))
             if dedicated:
-                try:
-                    current = resolve_installation(cwd, deadline)
-                    if current != installation:
-                        raise Refusal("The assignment changed during the project check.")
-                    check_coordinator_admission(current.context, current.context_path, event.get("session_id"))
-                    _within_deadline(deadline)
-                except _DeadlineExpired:
-                    raise
-                except (Refusal, ValueError, TypeError, OSError) as error:
-                    if not isinstance(error, TimeoutError):
-                        _within_deadline(deadline)
-                    return _deny(_REFUSAL_REASONS["admission"])
+                phase = "admission"
+                current = resolve_installation(cwd, deadline)
+                if current != installation:
+                    raise StaleAssignment("The assignment changed during the project check.")
+                check_coordinator_admission(current.context, current.context_path, event.get("session_id"))
             _within_deadline(deadline)
-        except _DeadlineExpired:
+        except (_DeadlineExpired, ReadDeadline):
             return _deny(_DEADLINE_REASON)
-        except Refusal as error:
-            return _deny(str(error))
-        except (ValueError, TypeError, OSError):
-            return _deny("Graphvon could not complete the project check; treat the control as unavailable.")
+        except (Refusal, ValueError, TypeError, OSError) as error:
+            if not isinstance(error, TimeoutError):
+                _within_deadline(deadline)
+            if isinstance(error, StaleAssignment):
+                phase = "stale"
+            elif isinstance(error, (ReadFailure, OSError)):
+                phase = "read"
+            return _deny(_REFUSAL_REASONS[phase])
         return {}
     except _DeadlineExpired:
         return _deny(_DEADLINE_REASON)
-    except (Refusal, ValueError, TypeError, OSError):
-        return _deny(_REFUSAL_REASONS["event"])
+    except OSError:
+        return _deny(_REFUSAL_REASONS["read"])
+    except (Refusal, ValueError, TypeError):
+        return _deny(_DEADLINE_REASON if time.monotonic() >= deadline else _REFUSAL_REASONS["event"])
     except Exception:
         # An unexpected adapter failure is unavailable control, never approval.
         return _deny("Graphvon could not complete its checks; treat the control as unavailable.")
@@ -248,7 +268,8 @@ def _session_start() -> dict[str, Any]:
         message = (
             "Graphvon private continuation references (local session only; do not publish): "
             + json.dumps(references, ensure_ascii=True)
-            + "\nUse $graphvon-start-work. Reconcile the current assignment, prior tool results "
+            + "\nFollow the project's current instructions for resuming work. Reconcile the "
+            "current assignment, prior tool results "
             "and actual checkout effects before continuing writes. Read current working state "
             "only as needed; these references grant no new authority or generation. "
             "An explicit override supplies no registered working-record reference."
