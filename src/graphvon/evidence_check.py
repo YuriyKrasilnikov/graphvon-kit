@@ -1,10 +1,12 @@
-"""Report consistency and supplied applicability, without deciding acceptance."""
+"""Check supplied evidence and manage explicit local reservations without deciding acceptance."""
 
 from __future__ import annotations
 
 import argparse
 from collections.abc import Iterator
+from contextlib import contextmanager
 import json
+import os
 from os import environ
 from pathlib import Path
 import sys
@@ -13,13 +15,14 @@ import unicodedata
 from .contracts import Refusal, parse_json
 from .evidence_contracts import (assessment, completion_delivery, completion_subject, fields,
                                  identity, root, string, strings)
-from .evidence_sources import (completion_sources, current, git_change, historical, receipt,
+from .evidence_sources import (_file_version, completion_sources, current, git_change, historical, receipt,
                                reconciliation_inputs, select)
 
 
 _INVENTORY = "GRAPHVON_COMPLETION_INVENTORY"
 _INVENTORY_SHA256 = "GRAPHVON_COMPLETION_INVENTORY_SHA256"
 _INPUT = "GRAPHVON_COMPLETION_INPUT"
+_TARGET = "GRAPHVON_COMPLETION_TARGET"
 
 
 def _selection(row, reader):
@@ -748,6 +751,52 @@ def _stop_hold(reason: str) -> dict:
             "systemMessage": "Completion remains unaccepted. Stop cannot retract a message already delivered."}
 
 
+def _turn_identity(record: dict) -> tuple[str, str]:
+    session, turn = record.get("session_id"), record.get("turn_id")
+    _require_visible(session)
+    _require_visible(turn)
+    if any(item != item.strip() or not item.isprintable() for item in (session, turn)):
+        raise Refusal("Invalid native session or turn identity.")
+    return session, turn
+
+
+def _target_version(location: str) -> tuple[int, ...]:
+    version = _file_version("completion target", location)
+    if os.name == "posix":
+        path = Path(location)
+        file, parent = path.stat(), path.parent.stat()
+        private_parent = parent.st_uid == os.geteuid() and not parent.st_mode & 0o077
+        if file.st_uid != os.geteuid() or (file.st_mode & 0o077 and not private_parent):
+            raise Refusal("Keep the completion target private.")
+    return version
+
+
+def _completion_target(location: str) -> tuple[tuple[str, str], str]:
+    """Validate the selected callback and bind inspection without exposing IDs."""
+    version = _target_version(location)
+    text = receipt(location)
+    target = fields(parse_json(text), {"version", "session_id", "turn_id"})
+    if type(target["version"]) is not int or target["version"] != 1:
+        raise Refusal("Expected version 1 of the completion target.")
+    selected = _turn_identity(target)
+    if _target_version(location) != version:
+        raise Refusal("The selected completion target changed.")
+    return selected, identity("graphvon.completion.target.v1", [location, list(version), text])
+
+
+@contextmanager
+def _stop_selection(event: dict, settings) -> Iterator[bool]:
+    """The host can select a delivery turn independently of the emitted text."""
+    if _TARGET not in settings:
+        yield True
+        return
+    location = settings[_TARGET]
+    selected, binding = _completion_target(location)
+    yield _turn_identity(event) == selected
+    if settings.get(_TARGET) != location or _completion_target(location)[1] != binding:
+        raise Refusal("The selected completion target changed.")
+
+
 def stop(event: dict, settings=None) -> dict:
     """Adapt the native Stop event, allowing at most one authorized continuation.
 
@@ -764,22 +813,46 @@ def stop(event: dict, settings=None) -> dict:
         cwd = string(event.get("cwd"))
         if not Path(cwd).is_absolute():
             raise Refusal("The Stop event must identify its checkout.")
-        if not any(key in settings for key in (_INPUT, _INVENTORY, _INVENTORY_SHA256)):
+        if not any(key in settings for key in (_INPUT, _INVENTORY, _INVENTORY_SHA256, _TARGET)):
             return {}
         selected = [settings.get(key) for key in (_INPUT, _INVENTORY, _INVENTORY_SHA256)]
         if not all(isinstance(item, str) and item.strip() for item in selected):
             return _stop_hold("Configure the input and both independent inventory settings before retrying.")
-        decision = completion_decision(*selected, cwd=cwd)
+        try:
+            with _stop_selection(event, settings) as applies:
+                if not applies:
+                    return {}
+                decision = completion_decision(*selected, cwd=cwd)
+        except Refusal:
+            return _stop_hold(
+                f"Check the native session and turn IDs and {_TARGET}. Select an absolute private "
+                "version 1 target file with session_id and turn_id and keep it stable during the check."
+            )
         if decision["decision"] == "allow":
             return {}
         if decision.get("error"):
             return _stop_hold(decision["reason"])
+        # Identify pending report sections without broadcasting private records.
+        report = decision["report"]
+        pending = [f"report.{group}" for group in ("issues", "branches")
+                   if any(row["status"] != "complete" for row in report[group].values())]
+        if report["scope_differences"]:
+            pending.append("report.scope_differences")
+        if report["delivery"]["status"] != "complete":
+            pending.append("report.delivery")
+        guidance = f"Run graphvon-evidence require-completion privately and review {', '.join(pending)}. "
+        if report["continuation"]["status"] != "authorized":
+            return _stop_hold(
+                "No current authority permits continuation. " + guidance +
+                "Ask the project coordinator to check report.continuation for the reason, owner, next step "
+                "and retry condition. Confirm current authority before resuming."
+            )
         if event["stop_hook_active"]:
-            return _stop_hold("The authorized continuation did not complete reconciliation; coordinator action is required.")
-        if decision["report"]["continuation"]["status"] != "authorized":
-            return _stop_hold("No current authority permits continuation; resolve the recorded hold with its owner.")
+            return _stop_hold("The authorized continuation did not complete reconciliation. " + guidance +
+                              "Coordinator action is required.")
         return {"decision": "block", "reason": (
-            "Graphvon completion is incomplete. Continue the authorized work, reconcile every remaining "
+            "Graphvon completion is incomplete. " + guidance +
+            "Continue the authorized work, reconcile every remaining "
             "criterion, resource and whole-delivery obligation, and rerun require-completion before final delivery. "
             "Report partial progress and holds accurately. This continuation does not retract the message already delivered."
         )}
@@ -795,7 +868,7 @@ class _Parser(argparse.ArgumentParser):
 
 def _single(values: list[str] | None, option: str) -> str:
     if not values or len(values) != 1:
-        raise Refusal(f"Supply {option} exactly once for reconciliation.")
+        raise Refusal(f"Supply {option} exactly once.")
     return values[0]
 
 
@@ -841,11 +914,36 @@ def _coordinate(args):
     return _print_completion(coordinate(order, state))
 
 
+def _reservations(args: argparse.Namespace) -> int:
+    from .claims import claim_request
+
+    if args.inventory or args.inventory_sha256 or args.order or args.state or args.basis:
+        raise Refusal("Use reservations with --store, --input and optionally --write.")
+    store = _single(args.store, "--store")
+    if not Path(store).is_absolute():
+        raise Refusal("Supply an absolute --store path.")
+    path = _single(args.input, "--input")
+    operation = _single(args.write, "--write") if args.write else "inspect"
+    try:
+        request = parse_json(receipt(path))
+    except Refusal:
+        raise Refusal("Supply --input as an absolute path to a readable JSON reservation request.") from None
+    if not isinstance(request, dict) or request.get("operation") != operation:
+        raise Refusal("Use inspect without --write. For a change, match --write to the request operation.")
+    print(json.dumps(claim_request(request, store), indent=2))
+    return 0
+
+
 def main(argv=None):
-    parser = _Parser(description="Read-only committed-change and completion reports.", allow_abbrev=False,
+    parser = _Parser(description="Check evidence and completion or manage local reservations.", allow_abbrev=False,
                      epilog=f"Set {_INVENTORY} and {_INVENTORY_SHA256} together to reconcile "
-                            "completion against the project inventory.")
-    parser.add_argument("operation", choices=["check", "completion", "reconcile", "require-completion", "stop", "coordinate"])
+                            f"completion against the project inventory. For Stop, {_TARGET} can "
+                            "select one native session and turn using a private JSON file.")
+    parser.add_argument("operation", choices=["check", "completion", "reconcile", "require-completion", "stop",
+                                              "coordinate", "reservations"])
+    parser.add_argument("--store", action="append", help="Absolute path to the private reservations database")
+    parser.add_argument("--write", action="append", choices=("initialize", "claim", "release"),
+                        help="Confirm the matching reservations operation. Omit for inspection only.")
     parser.add_argument("--order", action="append", help="Absolute path to the delivery order")
     parser.add_argument("--state", action="append", help="Absolute path to the delivery snapshot")
     parser.add_argument("--basis", action="count", default=0, help="Print the binding for new observations")
@@ -858,13 +956,18 @@ def main(argv=None):
         args = parser.parse_args(argv)
         if args.operation == "stop":
             try:
-                if args.input or args.inventory or args.inventory_sha256 or args.order or args.state or args.basis:
+                if (args.input or args.inventory or args.inventory_sha256 or args.order or args.state
+                        or args.basis or args.store or args.write):
                     raise Refusal("Stop uses project settings.")
                 result = stop(parse_json(sys.stdin.read()))
             except Exception:
                 result = _stop_hold("The Stop event or configuration is invalid; reconcile setup before retrying.")
             print(json.dumps(result))
             return 0
+        if args.operation == "reservations":
+            return _reservations(args)
+        if args.store or args.write:
+            raise Refusal("Use --store and --write with reservations only.")
         if args.operation == "coordinate":
             return _coordinate(args)
         if args.order or args.state or args.basis:

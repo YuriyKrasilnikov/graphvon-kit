@@ -5,6 +5,7 @@ with PyYAML. The fixture versions and revisions belong only to these tests.
 """
 
 import fcntl
+from dataclasses import replace
 from functools import cache
 import hashlib
 from importlib import metadata
@@ -19,6 +20,8 @@ import subprocess
 import tarfile
 import tempfile
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 import venv
 
 import yaml
@@ -120,6 +123,342 @@ def observed(path):
     return info.st_ino, info.st_ctime_ns, info.st_mode, path.read_bytes()
 
 
+class GitControlTests(unittest.TestCase):
+    def test_pair_diagnosis_requires_both_project_handlers_and_matching_digests(self):
+        from graphvon.transition import Checkout, Entry, Refusal, Selection, _check_controls
+
+        root = Path("/project")
+        git = root / ".git"
+        handlers = {"pre-commit": {"sha256": "a" * 64}, "commit-msg": {"sha256": "b" * 64}}
+        slots = {key: git / "hooks" / key for key in handlers}
+        checkout = Checkout(root, git, git / "graphvon/adoption/profile.json", slots, False, False, git, (root,))
+
+        def entry(key, owner):
+            identity = {**handlers[key], "mode": 0o755} if key in handlers else {"sha256": "c" * 64, "mode": 0o600}
+            target = "hooks/" + key if key in handlers else "graphvon/adoption/profile.json"
+            source = "integrations/git/" + key if key in handlers else "manifest.json"
+            return Entry(target, owner, source, OLD, "a" * 40, "b" * 64, "c" * 64, {},
+                         identity if owner == "project" else None, identity, identity, identity, "installed")
+
+        profile = entry("profile", "graphvon")
+        pair = {key: entry(key, "project") for key in handlers}
+        for event in handlers:
+            other = next(key for key in handlers if key != event)
+            for case, selected, records in (
+                ("single", {event: handlers[event]}, {event: pair[event]}),
+                ("changed", {**handlers, event: {"sha256": "d" * 64}}, pair),
+                ("mixed", {**handlers, other: None}, {**pair, other: entry(other, "graphvon")}),
+            ):
+                with self.subTest(case=case, event=event):
+                    selection = Selection("method.toml", {}, {}, selected, [], {}, False, frozenset(), "", {}, {})
+                    with self.assertRaises(Refusal) as held:
+                        _check_controls(checkout, selection, {"profile": profile, **records})
+                    self.assertIn("recorded ownership", str(held.exception))
+                    self.assertNotIn("project ownership", str(held.exception))
+
+
+
+class SharedTransferPublicationTests(unittest.TestCase):
+    """Exercise real journals without building kits or changing Git registration.
+
+    The old SharedPair reader remains independent of the transition writer.
+    Installed executor events and the full release route have separate tests.
+    """
+
+    def setUp(self):
+        from graphvon import adoption_state, transition
+
+        self.state, self.transition = adoption_state, transition
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.base = Path(temporary.name).resolve()
+        self.neighbor_root = self.base / "neighbor"
+        self.neighbor_root.mkdir()
+        self.common = self.neighbor_root / ".git"
+        self.common.mkdir()
+        self.root = self.base / "local"
+        self.root.mkdir()
+        self.git_dir = self.common / "worktrees/local"
+        self.git_dir.mkdir(parents=True)
+        self.executor = "e" * 64
+        self.neighbor = self.make_journal(self.neighbor_root, self.common)
+        hooks = {}
+        for event in self.state.EVENTS:
+            value = self.state.File(b"#!/bin/sh\nexit 1\n", 0o755)
+            entry = self.state.Entry("hooks/" + event, "graphvon", "integrations/git/" + event,
+                                     OLD, "a" * 40, "b" * 64, self.executor, {}, None,
+                                     value.identity(), value.identity())
+            self.neighbor.install(event, self.common / entry.target, entry, value, lambda: None)
+            hooks[event] = entry
+        self.neighbor.release_change = {
+            "files": {event: [entry.prepared, entry.published] for event, entry in hooks.items()},
+        }
+        self.neighbor.save()
+        self.neighbor.entries = {"profile": self.neighbor.entries["profile"]}
+        binding = self.state.SharedPair.dependency(self.neighbor)
+        hooks = {event: replace(entry, dependencies=binding.copy()) for event, entry in hooks.items()}
+        pair = self.state.SharedPair(self.common)
+        pair.inherit(self.neighbor, hooks, recheck=self.neighbor.check_current)
+        self.neighbor.release_change = None
+        self.neighbor.save()
+        self.local = self.make_journal(self.root, self.git_dir)
+        pair.update_selection(self.local, removing=False)
+        self.previous = pair.dependency(self.local)
+        self.neighbor_binding = pair.dependency(self.neighbor)
+        self.pair_path = pair.path
+        self.protected = {
+            path: self.file_snapshot(path) for path in (
+                self.neighbor.path, self.common / "graphvon/adoption/profile.json",
+                self.git_dir / "graphvon/adoption/profile.json",
+                *(self.common / "hooks" / event for event in self.state.EVENTS),
+            )
+        }
+        self.assert_neighbor()
+
+    def make_journal(self, root, git_dir):
+        journal = self.state.Journal(root, git_dir)
+        journal.observe_private_hooks()
+        value = self.state.File(json.dumps({"project": root.name}).encode(), 0o600)
+        entry = self.state.Entry("graphvon/adoption/profile.json", "graphvon", "manifest.json",
+                                 OLD, "a" * 40, "b" * 64, "c" * 64,
+                                 {"shared_git": self.executor}, None, value.identity(), value.identity())
+        journal.install("profile", git_dir / entry.target, entry, value, lambda: None)
+        return journal
+
+    @staticmethod
+    def file_snapshot(path):
+        info = path.stat()
+        return (info.st_dev, info.st_ino, info.st_ctime_ns, info.st_mode,
+                info.st_uid, info.st_gid, info.st_nlink, path.read_bytes())
+
+    def snapshot(self):
+        return {path: self.file_snapshot(path) for path in self.base.rglob("*") if path.is_file()}
+
+    def pair(self):
+        # The fallback lets the unchanged reader/writer expose the regression.
+        pair_type = getattr(self.transition, "_TransferPair", self.state.SharedPair)
+        return pair_type(self.common)
+
+    def assert_neighbor(self):
+        pair = self.state.SharedPair(self.common)
+        neighbor = self.state.Journal(self.neighbor_root, self.common)
+        pair.check_slots()
+        self.assertTrue(pair.selected(neighbor))
+        self.assertEqual({key: pair.members[key] for key in self.neighbor_binding}, self.neighbor_binding)
+        self.assertEqual({path: self.file_snapshot(path) for path in self.protected}, self.protected)
+        return pair
+
+    def prepare(self):
+        self.local.release_change = {
+            "files": {}, "shared": {"members": self.previous, "inherited": False},
+        }
+        self.local.save()
+        self.local.entries["profile"] = replace(self.local.entries["profile"], version=NEW, choice="d" * 64)
+        return self.state.SharedPair.dependency(self.local)
+
+    def write_membership(self, pair=None, *, recheck=None):
+        with self.state.writer(self.common), self.state.writer(self.git_dir):
+            (pair or self.pair()).replace_selection(
+                self.local, self.previous, recheck=recheck or self.local.check_current)
+
+    def transition_call(self, *, repeat=False):
+        # Keep the production mutation ordering and both writer locks. The
+        # installed-runtime/Git checks are outside this storage-unit fixture.
+        value = object.__new__(self.transition.Transition)
+        value.operation, value.plan_id = "apply", "p" * 64
+        value.journal, value.common = self.local, self.common
+        value.checkout = SimpleNamespace(git_dir=self.git_dir)
+        value.shared_transfer = SimpleNamespace(pair=self.pair(), previous=self.previous, inherited=False)
+        value.repeat, value.order, value.proofs = repeat, [], {}
+        value._recovery_basis = lambda: {}
+        value.preview = lambda: {"status": "unchanged"}
+
+        def guard():
+            for directory in (self.common, self.git_dir):
+                with self.assertRaisesRegex(self.state.Refusal, "in progress"):
+                    with self.state.writer(directory):
+                        pass
+        value._guard = guard
+        return value
+
+    def test_known_cross_device_staging_holds_before_local_intent(self):
+        value = self.transition_call()
+        before = self.snapshot()
+        native_lstat = Path.lstat
+
+        def other_device(path, *args, **kwargs):
+            info = native_lstat(path, *args, **kwargs)
+            if path == self.local.path.parent:
+                return SimpleNamespace(st_dev=info.st_dev + 1, st_ino=info.st_ino,
+                                       st_mode=info.st_mode, st_uid=info.st_uid)
+            return info
+
+        # Only mount identity is simulated. Do not let the existing directory
+        # identity check turn this into an unrelated stale-journal refusal.
+        with patch.object(Path, "lstat", other_device), \
+                patch.object(self.local, "check_current"), \
+                patch.object(self.local, "save", side_effect=AssertionError("Local intent was reached")) as save:
+            with self.assertRaisesRegex(self.state.Refusal, "same filesystem"):
+                value.change("apply", value.plan_id, coordinated=True)
+            save.assert_not_called()
+        self.assertIsNone(self.local.release_change)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_unchanged_transition_requires_no_staging_or_intent(self):
+        value = self.transition_call(repeat=True)
+        before = self.snapshot()
+        with patch.object(self.local, "save", side_effect=AssertionError("Unexpected intent")) as save, \
+                patch.object(value.shared_transfer.pair, "check_staging", create=True,
+                             side_effect=AssertionError("Unexpected staging requirement")) as staging:
+            self.assertEqual(value.change("apply", value.plan_id, coordinated=True), {"status": "unchanged"})
+            save.assert_not_called()
+            staging.assert_not_called()
+        self.assertEqual(self.snapshot(), before)
+
+    def crash_at_replacement(self, *, after):
+        receive, send = os.pipe()
+        child = os.fork()
+        if child == 0:
+            os.close(receive)
+            native_replace = os.replace
+
+            def cut(source, destination, *args, **kwargs):
+                if Path(destination) == self.pair_path:
+                    os.write(send, os.fsencode(source))
+                    if after:
+                        native_replace(source, destination, *args, **kwargs)
+                    os._exit(73)
+                return native_replace(source, destination, *args, **kwargs)
+
+            try:
+                os.replace = cut
+                self.write_membership()
+            except BaseException as error:
+                os.write(send, ("ERROR " + repr(error)).encode())
+            os._exit(74)
+        os.close(send)
+        with os.fdopen(receive, "rb") as stream:
+            source = stream.read()
+        _, status = os.waitpid(child, 0)
+        self.assertEqual(os.waitstatus_to_exitcode(status), 73, source)
+        return Path(os.fsdecode(source))
+
+    def test_exit_before_replacement_keeps_neighbor_readable_and_local_residue(self):
+        self.prepare()
+        original = self.file_snapshot(self.pair_path)
+        source = self.crash_at_replacement(after=False)
+        self.assert_neighbor()
+        self.assertEqual(self.file_snapshot(self.pair_path), original)
+        self.assertEqual(source.parent, self.local.path.parent)
+        self.assertTrue(source.name.startswith(".adopt-"))
+        self.assertFalse(list(self.pair_path.parent.glob(".adopt-*")))
+        residue = self.file_snapshot(source)
+        with self.assertRaisesRegex(self.state.Refusal, "staging name"):
+            self.state.Journal(self.root, self.git_dir, recover_release=True)
+        self.assertEqual(self.file_snapshot(source), residue)
+        self.assertIn("release_change", json.loads(self.local.path.read_bytes()))
+
+    def test_exit_after_replacement_preserves_neighbor_and_repeat_does_not_publish(self):
+        expected = self.prepare()
+        source = self.crash_at_replacement(after=True)
+        self.assertEqual(source.parent, self.local.path.parent)
+        self.assertFalse(source.exists())
+        pair = self.assert_neighbor()
+        self.assertEqual(pair.members, {**self.neighbor_binding, **expected})
+        original = self.file_snapshot(self.pair_path)
+        with self.assertRaisesRegex(self.state.Refusal, "Release change pending"):
+            self.state.Journal(self.root, self.git_dir)
+        with patch.object(os, "replace", side_effect=AssertionError("Repeated publication")):
+            self.write_membership()
+        self.assertEqual(self.file_snapshot(self.pair_path), original)
+        self.local.release_change = None
+        self.local.save()
+        self.assertTrue(self.assert_neighbor().selected(self.state.Journal(self.root, self.git_dir)))
+
+    def test_replacement_changes_only_membership_and_syncs_both_directories(self):
+        expected = self.prepare()
+        original = json.loads(self.pair_path.read_bytes())
+        before_mode = self.pair_path.stat().st_mode
+        published, synced = [], []
+        native_replace, native_fsync = os.replace, os.fsync
+
+        def replace_file(source, destination, *args, **kwargs):
+            published.append((Path(source), Path(destination)))
+            return native_replace(source, destination, *args, **kwargs)
+
+        def sync(fd):
+            info = os.fstat(fd)
+            synced.append((info.st_dev, info.st_ino))
+            return native_fsync(fd)
+
+        with patch.object(os, "replace", replace_file), patch.object(os, "fsync", sync):
+            self.write_membership()
+        self.assertEqual(len(published), 1)
+        self.assertEqual(published[0][0].parent, self.local.path.parent)
+        self.assertEqual(published[0][1], self.pair_path)
+        for directory in (self.local.path.parent, self.pair_path.parent):
+            info = directory.stat()
+            self.assertIn((info.st_dev, info.st_ino), synced)
+        changed = json.loads(self.pair_path.read_bytes())
+        for event in self.state.EVENTS:
+            self.assertEqual(changed["items"][event]["dependencies"], {**self.neighbor_binding, **expected})
+            changed["items"][event]["dependencies"] = original["items"][event]["dependencies"]
+        changed.pop("sha256")
+        original.pop("sha256")
+        self.assertEqual(changed, original)
+        self.assertEqual(self.pair_path.stat().st_mode, before_mode)
+        self.assertEqual(self.pair_path.stat().st_nlink, 1)
+        self.assertFalse(list(self.local.path.parent.glob(".adopt-*")))
+        self.assertFalse(list(self.pair_path.parent.glob(".adopt-*")))
+        self.assert_neighbor()
+        before = self.snapshot()
+        with patch.object(os, "replace", side_effect=AssertionError("Repeated publication")):
+            self.write_membership()
+        self.assertEqual(self.snapshot(), before)
+
+    def test_unknown_preparation_in_either_directory_is_preserved(self):
+        self.prepare()
+        for directory in (self.local.path.parent, self.pair_path.parent):
+            with self.subTest(directory=directory.name):
+                pair = self.pair()
+                foreign = directory / ".adopt-unrelated"
+                foreign.write_bytes(b"Unconfirmed preparation from another operation\n")
+                foreign.chmod(0o600)
+                before = self.snapshot()
+                with self.assertRaises(self.state.Refusal):
+                    self.write_membership(pair)
+                self.assertEqual(self.snapshot(), before)
+                foreign.unlink()  # This test created and retained this exact file.
+        self.assert_neighbor()
+
+    def test_replace_error_keeps_local_preparation_and_original_common_record(self):
+        import errno
+
+        self.prepare()
+        original = self.file_snapshot(self.pair_path)
+        native_replace = os.replace
+        attempts = []
+
+        def cross_device(source, destination, *args, **kwargs):
+            if Path(destination) == self.pair_path:
+                attempts.append(Path(source))
+                raise OSError(errno.EXDEV, "Mount rejected replacement")
+            return native_replace(source, destination, *args, **kwargs)
+
+        with patch.object(os, "replace", cross_device), self.assertRaises(self.state.Refusal):
+            self.write_membership()
+        self.assertEqual(len(attempts), 1)
+        source = attempts[0]
+        self.assertEqual(source.parent, self.local.path.parent)
+        self.assertTrue(source.is_file())
+        self.assertEqual(self.file_snapshot(self.pair_path), original)
+        self.assert_neighbor()
+        before = self.snapshot()
+        with self.assertRaisesRegex(self.state.Refusal, "staging name"):
+            self.state.Journal(self.root, self.git_dir, recover_release=True)
+        self.assertEqual(self.snapshot(), before)
+
+
 class _Recipients(unittest.TestCase):
     earlier = False
 
@@ -164,7 +503,7 @@ class _Recipients(unittest.TestCase):
 
     def run_process(self, command, *, status=0, cwd=None):
         result = subprocess.run(command, cwd=cwd or self.root, env=self.env, text=True,
-                                capture_output=True, timeout=90)
+                                capture_output=True, timeout=getattr(self, "command_timeout", 90))
         self.assertEqual(result.returncode, status, result.stderr + result.stdout)
         return result
 
@@ -974,6 +1313,39 @@ sys.exit(transition.main())
         hooks = self.root / ".git/hooks"
         return [observed(p) for p in (self.state, self.state.with_name("profile.json"),
                                       hooks / "pre-commit", hooks / "commit-msg")]
+
+    def test_project_git_pair_stays_with_its_owners_during_transfer_preview(self):
+        self.run_process(["git", "init", "-q", "--template="])
+        hooks = self.root / ".git/hooks"
+        hooks.mkdir(exist_ok=True)
+        handlers = {}
+        for event in ("pre-commit", "commit-msg"):
+            hook = hooks / event
+            hook.write_text("#!/bin/sh\nexit 0\n")
+            hook.chmod(0o755)
+            handlers[event] = {"sha256": build.sha256(hook.read_bytes())}
+        self.select_materials(handlers=handlers)
+        reason = self.check_refusal()
+        for term in ("project ownership", *handlers, "Keep the handlers", "hook owners", "project maintainer"):
+            self.assertIn(term, reason)
+        for term in ("shared", "configured", "partial"):
+            self.assertNotIn(term, reason)
+
+        self.run_process(["git", "config", "core.hooksPath", ".git/hooks"])
+        configured = self.check_refusal()
+        self.assertIn("configured", configured)
+        self.assertNotIn("project ownership", configured)
+
+    def test_selected_digests_do_not_establish_project_ownership(self):
+        self.install(git=True)
+        selection = json.loads(self.profile.read_text())
+        for event in selection["handlers"]:
+            hook = self.root / ".git/hooks" / event
+            selection["handlers"][event] = {"sha256": build.sha256(hook.read_bytes())}
+        self.profile.write_text(json.dumps(selection))
+        reason = self.check_refusal()
+        self.assertIn("recorded ownership", reason)
+        self.assertNotIn("project ownership", reason)
 
     def test_both_git_environments_need_live_transitive_dependencies(self):
         self.install(git=True)

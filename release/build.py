@@ -40,7 +40,7 @@ COMPONENTS = {
 PYTHON_NOTICE = "src/graphvon/LICENSE"
 MODULES = (
     "__init__", "adopt", "adoption_state", "ai_docs", "contracts",
-    "obtain", "recovery", "delivery", "learning", "priorities",
+    "obtain", "recovery", "claims", "delivery", "dispatch", "learning", "priorities",
     "draft_check", "draft_contracts", "draft_sources", "evidence_check",
     "evidence_contracts", "evidence_sources", "git_docs", "hook", "inspection", "installation",
     "issue_check", "issue_contracts", "issue_publish", "issue_records", "method",

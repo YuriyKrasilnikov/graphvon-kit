@@ -118,7 +118,7 @@ class NoticeTests(unittest.TestCase):
         self.assertEqual(set(release.COMPONENTS),
                          {"guides", "method", "adopt", "documentation", "templates", "git", "codex"})
         self.assertEqual(release.COMPONENTS["guides"], ("README.md", "release/README.md"))
-        self.assertEqual(current, "0.5.2")
+        self.assertEqual(current, "0.6.0")
         for version in ("0.2.0", "0.3.0", "0.4.0", "0.4.1", "0.5.0", "0.5.1", "0.5.2"):
             release.check_build_configuration(configuration.replace(
                 f'version = "{current}"'.encode(), f'version = "{version}"'.encode(), 1))
@@ -482,9 +482,9 @@ class ReleaseTests(unittest.TestCase):
             listed = {line.strip() for line in root_notice.decode().splitlines() if line.startswith("  ")}
             self.assertEqual(listed, DATA - {"LICENSE", "src/graphvon/LICENSE", "docs/method/NOTICE"})
             self.assertIn("setuptools", manifest["build"]["backend"])
-            self.assertIn("README.md", manifest["build"]["inputs"])
-            self.assertIn("LICENSE", manifest["build"]["inputs"])
-            self.assertIn("src/graphvon/LICENSE", manifest["build"]["inputs"])
+            modules = {path.relative_to(ROOT).as_posix() for path in (ROOT / "src/graphvon").glob("*.py")}
+            inputs = modules | {"pyproject.toml", "README.md", "LICENSE", "src/graphvon/LICENSE"}
+            self.assertEqual(manifest["build"]["inputs"], sorted(inputs))
             expected = []
             for name in sorted(DATA | {wheel}):
                 data = self.wheel if name == wheel else self.source.files[name]
@@ -537,8 +537,19 @@ class ReleaseTests(unittest.TestCase):
             self.assertTrue(separator, "Keep an explicit boundary before development-only instructions.")
             prose = re.sub(r"^```[^\n]*\n.*?^```[ \t]*$", "", recipient,
                            flags=re.MULTILINE | re.DOTALL)
+            links = re.findall(r"(?<![!\\])\[[^\]\n]+\]\(([^)\n]+)\)", prose)
+            guide = (bundle / "release/README.md").read_text()
+            for kind in ("stable release", "preview"):
+                heading = f"Bootstrap an exact {kind} with standard tools"
+                self.assertIn(f"## {heading}", guide.splitlines())
+                self.assertIn("release/README.md#" + heading.lower().replace(" ", "-"), links)
+            version = re.escape(manifest["version"])
+            for text in (recipient, guide):
+                examples = "\n".join(re.findall(r"^```bash\n(.*?)\n```$", text, re.MULTILINE | re.DOTALL))
+                self.assertRegex(examples, rf"--stable {version}(?:\s|$)")
+                self.assertNotRegex(examples, rf"--preview {version}(?:\s|$)")
             reached = set()
-            for link in re.findall(r"(?<![!\\])\[[^\]\n]+\]\(([^)\n]+)\)", prose):
+            for link in links:
                 destination = urlsplit(link)
                 if destination.scheme or destination.netloc or not destination.path:
                     continue
@@ -642,6 +653,8 @@ class ReleaseTests(unittest.TestCase):
         for name, change in [
             ("graphvon/other.py", {"extra": True}),
             ("graphvon/adopt.py", {"remove": True}),
+            ("graphvon/claims.py", {"remove": True}),
+            ("graphvon/dispatch.py", {}),
             ("graphvon/LICENSE", {}),
             ("graphvon/LICENSE", {"remove": True}),
             (prefix + "licenses/LICENSE", {}),

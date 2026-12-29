@@ -8,13 +8,18 @@ Synthetic records exercise selection without claiming a public release observati
 from argparse import Namespace
 from contextlib import chdir, redirect_stderr, redirect_stdout
 from dataclasses import asdict, replace
+import base64
 import errno
+import fcntl
+import hashlib
 import io
 import json
 import os
 from pathlib import Path
+import select
 import shlex
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -32,6 +37,16 @@ try:
     from release import build
 finally:
     del sys.path[:2]
+
+
+PUBLISHED_ARCHIVES = {
+    "0.3.0": "7ef9caccc9c3114a0ead64c335ccd43cf8c1ef5d5baa5169008c2aa6d2752876",
+    "0.4.0": "fe63c529b7d90540cfe1713ec066c09be4e6cc8299ca3d090e4288a4b7bf4c6f",
+    "0.4.1": "91700cc24ee57ef85dcf50f3435adb31038d03ca6ae5a5e6d90834619628617b",
+    "0.5.0": "ebed3b5f44ee390a65adaef9970789134cd62aa83e24a9291fe2ee6c6953cf83",
+    "0.5.1": "3915e44923d3eee6a6d5fc67cfd0ea64e6e42399a1b58116ca192c2c657eacee",
+    "0.5.2": "6b153347a0ccba34abba8dc2f8e3897c20d29ca68ab43fbaa23c9fc5332dd440",
+}
 
 
 def record(version="0.2.0", preview=True, number=1):
@@ -71,22 +86,19 @@ class DirectObservationTests(unittest.TestCase):
         self.observer.return_value = {"checked": True}
 
     def installation(self, version):
-        from graphvon.transition import DIRECT_040, DIRECT_041, DIRECT_050
+        from graphvon.transition import DIRECT_040, DIRECT_041, DIRECT_050, DIRECT_051, DIRECT_052
 
         self.kit.version = version
         self.kit.sha = {"0.3.0": obtain._MATERIAL_MANIFEST, "0.4.0": DIRECT_040, "0.4.1": DIRECT_041,
-                        "0.5.0": DIRECT_050}[version]
-        archive = {"0.3.0": "7ef9caccc9c3114a0ead64c335ccd43cf8c1ef5d5baa5169008c2aa6d2752876",
-                   "0.4.0": "fe63c529b7d90540cfe1713ec066c09be4e6cc8299ca3d090e4288a4b7bf4c6f",
-                   "0.4.1": "91700cc24ee57ef85dcf50f3435adb31038d03ca6ae5a5e6d90834619628617b",
-                   "0.5.0": "ebed3b5f44ee390a65adaef9970789134cd62aa83e24a9291fe2ee6c6953cf83"}[version]
+                        "0.5.0": DIRECT_050, "0.5.1": DIRECT_051, "0.5.2": DIRECT_052}[version]
+        archive = PUBLISHED_ARCHIVES[version]
         release = replace(obtain.Release.select(record(version), version, True),
                           archive_sha256=archive, wheel_sha256=obtain.digest(b"wheel"))
         return obtain.Installation(self.root, release, "", -1,
                                    {"bundle": str(self.bundle), "python": str(self.root / "venv/bin/python")})
 
     def test_archive_identity_is_checked_for_each_original_release_before_provider_use(self):
-        for version in ("0.3.0", "0.4.0", "0.4.1", "0.5.0"):
+        for version in PUBLISHED_ARCHIVES:
             with self.subTest(version=version):
                 installed = self.installation(version)
                 self.assertTrue(installed.observation())
@@ -98,12 +110,34 @@ class DirectObservationTests(unittest.TestCase):
                 self.observer.assert_not_called()
                 self.assertEqual(snapshot(self.root), before)
 
-    def test_050_rejects_unpublished_manifest_before_provider_use(self):
-        installed = self.installation("0.5.0")
-        self.kit.sha = "0" * 64
-        with self.assertRaisesRegex(Refusal, "matching published"):
-            installed.observation()
-        self.observer.assert_not_called()
+    def test_rejects_unpublished_manifest_before_provider_use(self):
+        for version in ("0.5.0", "0.5.1", "0.5.2"):
+            with self.subTest(version=version):
+                installed = self.installation(version)
+                self.kit.sha = "0" * 64
+                with self.assertRaisesRegex(Refusal, "matching published"):
+                    installed.observation()
+                self.observer.assert_not_called()
+
+    def test_pinned_hotfix_rejects_mixed_release_inputs_before_provider_use(self):
+        installed = replace(self.installation("0.5.2"), manual=None)
+        manifest = self.kit.sha
+        previous = self.installation("0.5.1")
+        old_manifest = self.kit.sha
+        self.kit.version = "0.5.2"
+        release = installed.release
+        for identity, record_input in (
+            (old_manifest, release),
+            (manifest, replace(release, archive_sha256=previous.release.archive_sha256)),
+            (manifest, replace(release, preview=False)),
+        ):
+            with self.subTest(identity=identity, record=record_input):
+                self.kit.sha = identity
+                before = snapshot(self.root)
+                with self.assertRaisesRegex(Refusal, "published 0.5.2"):
+                    obtain._providers(replace(installed, release=record_input), self.profile.read_bytes())
+                self.kit.providers.assert_not_called()
+                self.assertEqual(snapshot(self.root), before)
 
     def test_041_keeps_original_selection_and_manifest_bound(self):
         installed = self.installation("0.4.1")
@@ -148,6 +182,208 @@ class DirectObservationTests(unittest.TestCase):
         self.observer.side_effect = change
         with self.assertRaisesRegex(Refusal, "manifest changed"):
             installed.observation()
+
+
+class TransitionProcessTests(unittest.TestCase):
+    def test_waits_for_the_same_child_and_parses_only_the_final_stdout(self):
+        # Hold back the rest of the response until the notice has been flushed.
+        script = """
+import os, select, sys
+gate, other = map(int, sys.argv[1:])
+os.fstat(other)
+assert sys.stdin.buffer.read() == b""
+os.write(1, b'{"pid":')
+if not select.select([gate], [], [], 5)[0] or os.read(gate, 1) != b"g":
+    sys.exit(73)
+print(str(os.getpid()) + "}")
+"""
+        self.assertEqual(obtain._TRANSITION_NOTICE_SECONDS, 240)
+        for phase in ("preview", "approved plan check", "apply", "resume",
+                      "final verification", "return verification"):
+            read_fd, write_fd = os.pipe()
+            with (self.subTest(phase=phase), os.fdopen(read_fd, "rb") as gate,
+                  os.fdopen(write_fd, "wb") as release, open(os.devnull, "rb") as other):
+                descriptors = gate.fileno(), other.fileno()
+                command = [sys.executable, "-I", "-B", "-c", script, *map(str, descriptors)]
+                notices = io.StringIO()
+                waits = []
+
+                class Child(subprocess.Popen):
+                    def communicate(child, input=None, timeout=None):
+                        waits.append((child.pid, timeout))
+                        if len(waits) == 1:
+                            # Exclude interpreter startup from the short test threshold.
+                            self.assertTrue(select.select([child.stdout], [], [], 5)[0])
+                        else:
+                            self.assertEqual(len(waits), 2)
+                            self.assertTrue(notices.flush.called)
+                            self.assertEqual(output.getvalue(), "")
+                            self.assertIsNone(child.poll())
+                            release.write(b"g")
+                            release.flush()
+                        return super().communicate(input, timeout)
+
+                with (patch.object(subprocess, "Popen", side_effect=Child) as start,
+                      patch.object(obtain, "_TRANSITION_NOTICE_SECONDS", 0.05),
+                      patch.object(notices, "flush", wraps=notices.flush),
+                      redirect_stderr(notices), redirect_stdout(io.StringIO()) as output):
+                    report = obtain._transition_report(command, descriptors, phase, "0.6.0")
+                start.assert_called_once_with(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                              pass_fds=descriptors)
+                pid = waits[0][0]
+                self.assertEqual(waits, [(pid, 0.05), (pid, None)])
+                self.assertEqual(report, {"pid": pid})
+                self.assertEqual(output.getvalue(), "")
+                warning = json.loads(notices.getvalue())
+                self.assertEqual((warning["status"], warning["phase"], warning["target"], warning["pid"]),
+                                 ("switch waiting", phase, "0.6.0", pid))
+                self.assertIn("unknown", warning["reason"])
+                self.assertIn("Do not start another switch", warning["next"])
+
+    def test_unavailable_notice_does_not_abort_the_writer(self):
+        with (patch.object(subprocess, "Popen") as start,
+              patch.object(sys, "stderr") as diagnostics):
+            child = start.return_value
+            child.__enter__.return_value = child
+            child.pid, child.returncode = 42, 0
+            child.communicate.side_effect = [subprocess.TimeoutExpired([], 240, output=b'{"status":'),
+                                             (b'{"status":"done"}', None)]
+            diagnostics.write.side_effect = OSError("closed")
+            report = obtain._transition_report(["client"], (), "apply", "0.6.0")
+            self.assertTrue(diagnostics.write.called)
+            start.assert_called_once()
+            self.assertEqual(report, {"status": "done"})
+            child.kill.assert_not_called()
+
+    def test_absent_stderr_keeps_the_wait_notice_off_stdout(self):
+        child = Mock(pid=42)
+        child.communicate.side_effect = [subprocess.TimeoutExpired([], 240), (b"done", None)]
+        with patch.object(sys, "stderr", None), redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(obtain._read_transition(child, "apply", "0.6.0"), b"done")
+        self.assertEqual(output.getvalue(), "")
+        self.assertEqual(child.communicate.call_count, 2)
+
+    def test_interrupt_and_read_failure_reap_the_unresponsive_child(self):
+        for error in (KeyboardInterrupt(), OSError("read failed")):
+            processes = []
+
+            class Child(subprocess.Popen):
+                def communicate(child, input=None, timeout=None):
+                    processes.append(child)
+                    if timeout is not None:
+                        raise subprocess.TimeoutExpired(child.args, timeout)
+                    raise error
+
+            command = [sys.executable, "-I", "-B", "-c", "import time; time.sleep(5)"]
+            with (self.subTest(error=error), patch.object(subprocess, "Popen", Child),
+                  redirect_stderr(io.StringIO()), self.assertRaisesRegex(Refusal, "Transition unconfirmed") as held):
+                obtain._transition_report(command, (), "resume", "0.5.1")
+            first, second = processes
+            self.assertIs(first, second)
+            self.assertEqual(first.returncode, -signal.SIGKILL)
+            with self.assertRaises(ChildProcessError):
+                os.waitpid(first.pid, os.WNOHANG)
+            if isinstance(error, KeyboardInterrupt):
+                self.assertIn("Interrupted during resume for 0.5.1", str(held.exception))
+
+    def test_sigint_during_launch_wait_and_cleanup_leaves_no_writer(self):
+        # Signal the parent only. A surviving child would write after we return.
+        script = """
+import os, sys, time
+source, target = map(int, sys.argv[1:3])
+os.fstat(source)
+os.fstat(target)
+if sys.argv[3] == 'after wait':
+    print('{}')
+else:
+    os.write(1, b'{')
+    deadline = time.monotonic() + 5
+    while not os.path.exists('released'):
+        if time.monotonic() >= deadline:
+            sys.exit(73)
+        time.sleep(0.01)
+    os.write(target, b'late publication')
+"""
+        prior = signal.signal(signal.SIGINT, signal.default_int_handler)
+        self.addCleanup(signal.signal, signal.SIGINT, prior)
+        for boundary in ("launched", "waiting", "before kill", "after wait"):
+            with self.subTest(boundary=boundary), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                paths = (root / "source", root / "target")
+                sent, children = [], []
+
+                def interrupt(point):
+                    if point not in sent and (boundary == point or
+                                             (boundary == "before kill" and point == "waiting")):
+                        sent.append(point)
+                        os.kill(os.getpid(), signal.SIGINT)
+
+                class Child(subprocess.Popen):
+                    def __init__(child, *args, **kwargs):
+                        super().__init__(*args, cwd=root, **kwargs)
+                        children.append(child)
+                        self.assertTrue(select.select([child.stdout], [], [], 5)[0])
+                        interrupt("launched")
+
+                    def communicate(child, *args, **kwargs):
+                        interrupt("waiting")
+                        return super().communicate(*args, **kwargs)
+
+                    def kill(child):
+                        interrupt("before kill")
+                        super().kill()
+
+                    def wait(child, *args, **kwargs):
+                        status = super().wait(*args, **kwargs)
+                        interrupt("after wait")
+                        return status
+
+                try:
+                    with paths[0].open("xb") as source, paths[1].open("xb") as target:
+                        descriptors = source.fileno(), target.fileno()
+                        for fd in descriptors:
+                            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        command = [sys.executable, "-I", "-B", "-c", script, *map(str, descriptors), boundary]
+                        with (patch.object(subprocess, "Popen", Child),
+                              self.assertRaisesRegex(Refusal, "Interrupted")):
+                            obtain._transition_report(command, descriptors, "apply", "0.6.0")
+                        self.assertIs(signal.getsignal(signal.SIGINT), signal.default_int_handler)
+                        self.assertEqual(sent, ["waiting", "before kill"] if boundary == "before kill" else [boundary])
+                        child, = children
+                        self.assertTrue(child.stdout.closed)
+                        with self.assertRaises(ChildProcessError):
+                            os.waitpid(child.pid, os.WNOHANG)
+                        for path in paths:
+                            with path.open("rb") as competing, self.assertRaises(BlockingIOError):
+                                fcntl.flock(competing, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    (root / "released").touch()
+                    for path in paths:
+                        with path.open("rb") as competing:
+                            fcntl.flock(competing, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                            self.assertEqual(competing.read(), b"")
+                except KeyboardInterrupt:
+                    self.fail("SIGINT escaped the transition")
+                finally:
+                    for child in children:
+                        if child.poll() is None:
+                            subprocess.Popen.kill(child)
+                            subprocess.Popen.wait(child, timeout=5)
+                        child.stdout.close()
+
+    def test_bad_exit_wins_over_stdout_and_unreadable_success_is_unconfirmed(self):
+        for script, reason in (
+            ("print('{}'); raise SystemExit(2)", "exited with code 2"),
+            ("import os, signal; os.kill(os.getpid(), signal.SIGTERM)", "stopped by signal 15"),
+            ("print('[]')", "Invalid response"),
+            ("print('{')", "Invalid response"),
+            ("import os; os.write(1, bytes([255]))", "Invalid response"),
+        ):
+            command = [sys.executable, "-I", "-B", "-c", script]
+            with (self.subTest(script=script), self.assertRaisesRegex(Refusal, "Transition unconfirmed") as held):
+                obtain._transition_report(command, (), "apply", "0.6.0")
+            self.assertIn(reason, str(held.exception))
+            self.assertIn("apply", str(held.exception))
+            self.assertIn("0.6.0", str(held.exception))
 
 
 class SelectionTests(unittest.TestCase):
@@ -486,6 +722,88 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(json.loads(obtain._requested_selection(run.call_args.args[0])),
                          {"version": 1, "codex": False})
 
+    def test_tool_wheel_requires_global_offline_selection_and_a_stable_absolute_path(self):
+        for flags in (["--git", "--offline", "supply", "--tool-wheel", "/input.whl"],
+                      ["--global-tool", "--tool-wheel", "/input.whl"],
+                      ["--global-tool", "--offline", "supply", "--tool-wheel", "input.whl"]):
+            with (self.subTest(flags=flags), redirect_stderr(io.StringIO()),
+                  patch.object(obtain, "_run") as run, self.assertRaises(SystemExit) as result):
+                obtain.main(["--stable", "0.4.0", *flags])
+            self.assertEqual(result.exception.code, 2)
+            run.assert_not_called()
+
+    def test_global_tool_rechecks_selected_inputs_after_command_inspection(self):
+        for change in ("wheel", "record", None):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory).resolve()
+                tools = root / "tools"
+                (tools / "graphvon/lib/python3/site-packages/graphvon").mkdir(parents=True)
+                wheel = root / "graphvon-0.2.0-py3-none-any.whl"
+                with obtain.ZipFile(wheel, "w") as archive:
+                    archive.writestr("graphvon/obtain.py", b"")
+                release = record()
+                release["body"] = release["body"].replace("c" * 64, obtain.digest(wheel.read_bytes()))
+                trusted = root / "release.json"
+                trusted.write_text(json.dumps(release))
+                args = Namespace(tool_wheel=wheel, offline=root, record=trusted, version="0.2.0",
+                                 preview=True, coordinated=True)
+                bundle = Mock(folder=root, wheel=wheel.name)
+                bundle.source.return_value = obtain.read(wheel)
+                bundle.providers.return_value = {"obtain.py": "verified"}
+
+                def inspect(*args):
+                    if not install.called:
+                        return False
+                    if change == "wheel":
+                        wheel.unlink()
+                    elif change == "record":
+                        trusted.write_text(json.dumps(release) + "\n")
+                    return True
+
+                with (patch.dict(os.environ, {"HOME": str(root)}, clear=True),
+                      patch.object(obtain.Release, "obtain", return_value=b"archive"),
+                      patch.object(obtain.Release, "unpack", return_value=bundle),
+                      patch.object(obtain, "_confirm", return_value=True),
+                      patch.object(subprocess, "check_output", return_value=str(tools)),
+                      patch.object(subprocess, "run") as install,
+                      patch.object(obtain, "_global_current", side_effect=inspect),
+                      redirect_stdout(io.StringIO()) as output):
+                    if change is None:
+                        self.assertEqual(obtain._global_tool(args), 0)
+                        self.assertIn("global tool selected", output.getvalue())
+                    else:
+                        with self.assertRaisesRegex(Refusal, "Inspect uv tool list"):
+                            obtain._global_tool(args)
+                        self.assertNotIn("global tool selected", output.getvalue())
+                install.assert_called_once()
+
+    def test_tool_wheel_rejects_links_writable_inputs_and_replaceable_uv_storage(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        release = replace(obtain.Release.select(record(), "0.2.0", True), wheel_sha256=obtain.digest(b"data"))
+        folder = root / "bundle"
+        folder.mkdir(mode=0o755)
+        path = folder / release.wheel
+        path.write_bytes(b"data")
+        path.chmod(0o644)
+        tools, cache = root / "tools", root / "cache"
+        self.assertEqual(obtain._tool_wheel(path, release, tools, cache).data, b"data")
+        for name in (tools, cache):
+            name.mkdir()
+            target = name / release.wheel
+            target.write_bytes(b"data")
+            with self.assertRaises(Refusal):
+                obtain._tool_wheel(target, release, tools, cache)
+        for entry in (folder, path):
+            mode = entry.stat().st_mode
+            entry.chmod(mode | stat.S_IWOTH)
+            with self.assertRaises(Refusal):
+                obtain._tool_wheel(path, release, tools, cache)
+            entry.chmod(mode)
+        path.unlink()
+        path.symlink_to(target)
+        with self.assertRaises(Refusal):
+            obtain._tool_wheel(path, release, tools, cache)
+
     def test_missing_or_ambiguous_origin_and_record_fields(self):
         original = record()
         for change in [
@@ -530,14 +848,15 @@ def fixture(version, preview, *, materials=None):
     return metadata, inventory, archive
 
 
-def original_fixture():
-    data = Path(os.environ["GRAPHVON_TEST_030_ARCHIVE"]).read_bytes()
-    if build.sha256(data) != "7ef9caccc9c3114a0ead64c335ccd43cf8c1ef5d5baa5169008c2aa6d2752876":
-        raise ValueError("Expected the published 0.3.0 tar.")
+def original_fixture(version="0.3.0"):
+    variable = "GRAPHVON_TEST_" + version.replace(".", "") + "_ARCHIVE"
+    data = Path(os.environ[variable]).read_bytes()
+    if build.sha256(data) != PUBLISHED_ARCHIVES[version]:
+        raise ValueError(f"Expected the published {version} tar.")
     with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as archive:
         files = {p.name: archive.extractfile(p).read() for p in archive if p.isfile()}
     manifest = json.loads(files["manifest.json"])
-    metadata = record("0.3.0", True)
+    metadata = record(version, True)
     metadata["body"] = (metadata["body"].replace("a" * 40, manifest["revision"])
                         .replace("b" * 64, build.sha256(data))
                         .replace("c" * 64, build.sha256(files[manifest["wheel"]])))
@@ -609,14 +928,14 @@ class ObtainTests(unittest.TestCase):
         self.assertEqual(result.returncode, status, result.stderr)
         return result
 
-    def call(self, *options, root=None, reply="", status=0, repeat=False):
+    def call(self, *options, root=None, reply="", status=0, repeat=False, umask=-1):
         env = self.env.copy()
         env.update(PYTHONPATH=str(self.root), UV_PROJECT_ENVIRONMENT=str(self.root / "wrong"))
         if repeat:
             env.update(PATH=str(self.no_tools), UV_CACHE_DIR=str(self.base / "absent"))
         result = subprocess.run([sys.executable, "-I", "-B", self.entry, *options],
                                 cwd=root or self.root, env=env, input=reply, capture_output=True,
-                                text=True, timeout=getattr(self, "command_timeout", 120))
+                                text=True, umask=umask, timeout=getattr(self, "command_timeout", 120))
         self.assertEqual(result.returncode, status, result.stdout + result.stderr)
         return result
 
@@ -639,9 +958,9 @@ class ObtainTests(unittest.TestCase):
         trusted = self.supply_release(self.stable)
         return original, ("--stable", "0.1.0", "--record", trusted, "--offline", self.supply)
 
-    def switch(self, *target, reply="switch\n", status=0, repeat=False):
+    def switch(self, *target, reply="switch\n", status=0, repeat=False, umask=-1):
         flags = ["--coordinated"] if reply is not None else []
-        return self.call("--switch", *target, *flags, reply=reply or "", status=status, repeat=repeat)
+        return self.call("--switch", *target, *flags, reply=reply or "", status=status, repeat=repeat, umask=umask)
 
     def assert_active(self, home, target, selection=("--git",)):
         pin = json.loads((home / "pin.json").read_bytes())
@@ -1046,16 +1365,26 @@ raise SystemExit(obtain.main())
         args = Namespace(switch=True, coordinated=True, version=target[1], preview=target[0] == "--preview",
                          offline=self.supply, record=target[3], git=False, profile=None)
 
-        def interrupt(owner, method):
+        def interrupt(owner, method, effect=KeyboardInterrupt):
             with (patch.dict(os.environ, self.env, clear=True), chdir(self.root),
                   patch("builtins.input", return_value="switch"), redirect_stdout(io.StringIO()),
-                  patch.object(owner, method, side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt)):
+                  patch.object(owner, method, autospec=True, side_effect=effect),
+                  self.assertRaises(KeyboardInterrupt)):
                 obtain._run(args)
             self.assertEqual((snapshot(self.root), snapshot(original)), before)
             self.assertIn("pre-commit: passed", self.git(self.root, "hook", "run", "pre-commit").stderr)
 
         # Cancel between publication of approval and disarming preview cleanup.
-        interrupt(obtain.ExitStack, "pop_all")
+        record = obtain._Choice.record
+
+        def after_approval(current, **kwargs):
+            saved = record(current, **kwargs)
+            if saved.preparing == target[1]:
+                raise KeyboardInterrupt
+            return saved
+
+        interrupt(obtain._Choice, "record", after_approval)
+        self.assertEqual(json.loads(original.with_suffix(".switch").read_bytes())["target"], target[1])
         self.assertFalse((candidate / "pin.json").exists())
         self.assertFalse(choice.exists())
         self.assertTrue((candidate / "venv/bin/python").is_file())
@@ -1182,37 +1511,39 @@ raise SystemExit(obtain.main())
         self.assertTrue(obtain.same_file(obtain.read(method), files[0]))
 
     def interrupt_switch(self, target, after, *, operation=None):
-        # Stop the installed writer immediately after a real journal publication.
+        # Stop the installed writer on either side of a real journal publication.
         script = f"""
 import os, sys
 from graphvon import transition
 save = transition.Journal.save
 def stop(journal, **kwargs):
-    save(journal, **kwargs)
-    pending = journal.release_change
     key = {after!r}
-    if (key is None and pending is None) or (
+    pending = journal.release_change
+    initial = pending is not None and not pending["files"]
+    if key == "before journal" and initial:
+        os._exit(73)
+    save(journal, **kwargs)
+    if (key == "initial journal" and initial) or (key is None and pending is None) or (
             pending and key in pending["files"] and pending["files"][key][1]):
         os._exit(73)
 transition.Journal.save = stop
 sys.exit(transition.main())
 """
-        run = subprocess.run
+        start = subprocess.Popen
         operations = []
 
         def interrupt(command, **kwargs):
             if command[3:5] == ["-m", "graphvon.transition"] and command[5] != "preview":
                 operations.append(command[5])
-                result = run([*command[:3], "-c", script, *command[5:]], **kwargs)
-                self.assertEqual(result.returncode, 73)
-                return result
-            return run(command, **kwargs)
+                command = [*command[:3], "-c", script, *command[5:]]
+            return start(command, **kwargs)
 
         args = Namespace(switch=True, coordinated=True, version=target[1], preview=False,
                          offline=self.supply, record=target[3], git=False, profile=None)
         with (patch.dict(os.environ, self.env, clear=True), chdir(self.root),
               patch("builtins.input", return_value="switch"), redirect_stdout(io.StringIO()),
-              patch.object(subprocess, "run", interrupt), self.assertRaisesRegex(Refusal, "Transition unconfirmed")):
+              patch.object(subprocess, "Popen", interrupt),
+              self.assertRaisesRegex(Refusal, "Transition unconfirmed.*exited with code 73")):
             args.preview = target[0] == "--preview"
             obtain._run(args)
         self.assertEqual(operations, [operation or ("apply" if after == "pre-commit" else "resume")])
@@ -1244,15 +1575,66 @@ sys.exit(transition.main())
         self.interrupt_switch(target, None, operation="apply")
         replay(settled, target)
         self.assertIn("switch pending", self.compare(*target, status=2)["reason"])
-        self.assertIn("confirm the already published", self.switch(*target, repeat=True).stdout)
+        published = snapshot(self.root)
+        self.confirm_published(target)
+        self.assertEqual(snapshot(self.root), published)
         self.assert_active(choice.parent / target[1], target)
+
+    def confirm_published(self, target, *, hold=False):
+        args = Namespace(switch=True, coordinated=True, version=target[1], preview=False,
+                         offline=self.supply, record=target[3], git=False, profile=None)
+        report = obtain._transition_report
+
+        def confirm_only(command, descriptors, phase, version):
+            self.assertEqual(command[5], "preview")
+            result = report(command, descriptors, phase, version)
+            self.assertEqual(result["status"], "unchanged")
+            return result
+
+        with (patch.dict(os.environ, {**self.env, "PATH": str(self.no_tools)}, clear=True),
+              chdir(self.root), patch("builtins.input", return_value="switch"),
+              patch.object(obtain, "_transition_report", side_effect=confirm_only) as previews,
+              redirect_stdout(io.StringIO()) as output):
+            if hold:
+                with (patch.object(obtain, "_verify_switch", side_effect=Refusal("verification held")),
+                      self.assertRaisesRegex(Refusal, "verification held")):
+                    obtain._run(args)
+                self.assertNotIn('"status":"switched"', output.getvalue())
+            else:
+                self.assertEqual(obtain._run(args), 0)
+                self.assertEqual(json.loads(output.getvalue().splitlines()[-1])["status"], "switched")
+        self.assertEqual([call.args[2] for call in previews.call_args_list],
+                         ["preview", "approved plan check", "final verification"])
+        self.assertIn("confirm the already published release", output.getvalue())
 
     def test_switch_resumes_both_publications_then_confirms_only_the_settled_destination(self):
         original, target = self.switch_inputs()
         previous = ("--preview", "0.2.0", "--record", self.metadata)
         journal = self.root / ".git/graphvon/adoption/state.json"
+        choice = original.with_suffix(".versions") / "choice.json"
+        project = snapshot(self.root)
+        self.interrupt_switch(target, "before journal", operation="apply")
+        self.assertEqual(snapshot(self.root), project)
+        pending = json.loads(choice.read_bytes())
+        self.assertEqual((pending["active"], pending["pending"]), ("initial", target[1]))
+        self.assertEqual(set(pending["pins"]), {"initial", target[1]})
+        self.interrupt_switch(target, "initial journal", operation="apply")
+        self.assertEqual(json.loads(journal.read_bytes())["release_change"]["files"], {})
+        self.assertEqual(json.loads(choice.read_bytes()), pending)
+        paths = {event: self.root / ".git/hooks" / event for event in obtain.EVENTS}
+        paths["profile"] = journal.parent / "profile.json"
+        confirmed = {}
         for boundary in ("pre-commit", "profile", None):
-            self.interrupt_switch(target, boundary)
+            self.interrupt_switch(target, boundary, operation="resume")
+            for key, prior in confirmed.items():
+                self.assertTrue(obtain.same_file(prior, obtain.read(paths[key])), key)
+            partial = json.loads(journal.read_bytes()).get("release_change", {})
+            for key, (_, stamp) in partial.get("files", {}).items():
+                if stamp and key in paths:
+                    observed = obtain.read(paths[key])
+                    self.assertEqual(observed.stamp, stamp)
+                    confirmed[key] = observed
+            self.assertEqual(json.loads(choice.read_bytes()), pending)
             state = json.loads(journal.read_bytes())
             if boundary:
                 self.assertTrue(state["release_change"]["files"][boundary][1])
@@ -1290,7 +1672,13 @@ sys.exit(transition.main())
         self.switch(*target[:2], "--record", other, status=2, repeat=True)
         self.assertEqual(snapshot(self.base), before)
         published = snapshot(self.root)
-        self.switch(*target, repeat=True)
+        self.assertEqual(set(confirmed), set(paths))
+        self.confirm_published(target, hold=True)
+        self.assertEqual(json.loads(choice.read_bytes()), pending)
+        self.assertEqual(snapshot(self.root), published)
+        result = self.switch(*target, repeat=True)
+        self.assertIn("confirm the already published release", result.stdout)
+        self.assertEqual(json.loads(result.stdout.splitlines()[-1])["status"], "switched")
         self.assertEqual(snapshot(self.root), published)
         self.assert_active(candidate, target)
         self.switch(*previous, repeat=True)
@@ -1590,6 +1978,126 @@ sys.exit(transition.main())
         repeat()
         self.assertEqual(snapshot(self.base), unchanged)
         self.assertEqual((snapshot(self.root), snapshot(self.storage)), before)
+
+    def test_global_tool_uses_the_selected_wheel_on_each_change_and_checks_it_on_repeat(self):
+        tools = self.base / "tools"
+        self.env.update(UV_TOOL_DIR=str(tools), UV_TOOL_BIN_DIR=str(self.base / "bin"))
+        retained = self.base / "release wheels"
+        retained.mkdir()
+        choices = []
+        for kit in (self.stable, fixture("0.1.1", False)):
+            metadata, inventory, _ = kit
+            version = metadata["tag_name"][1:]
+            wheel = retained / json.loads(inventory["manifest.json"])["wheel"]
+            wheel.write_bytes(inventory[wheel.name])
+            wheel.chmod(0o644)
+            options = ("--global-tool", "--stable", version, "--record", self.supply_release(kit),
+                       "--offline", self.supply, "--tool-wheel", wheel)
+            choices.append(options)
+        before = snapshot(retained), snapshot(self.supply), snapshot(self.root)
+        for options in choices * 2:
+            wheel = options[-1]
+            preview = self.call(*options, root=self.base)
+            self.assertEqual(json.loads(preview.stdout.splitlines()[0])["tool_wheel"], str(wheel))
+            selected = self.call(*options, "--coordinated", reply="tool\n", root=self.base)
+            self.assertEqual(json.loads(selected.stdout.splitlines()[-1])["status"], "global tool selected")
+            origin, = (tools / "graphvon/lib").glob("python*/site-packages/graphvon-*.dist-info/direct_url.json")
+            self.assertEqual(json.loads(origin.read_text())["url"],
+                             wheel.as_uri() + "#sha256=" + build.sha256(wheel.read_bytes()))
+        self.assertEqual((snapshot(retained), snapshot(self.supply), snapshot(self.root)), before)
+        unchanged = snapshot(tools)
+        result = self.call(*options, root=self.base)
+        self.assertEqual(json.loads(result.stdout)["status"], "global tool current")
+        wheel.write_bytes(b"changed")
+        self.call(*options, root=self.base, status=2)
+        wheel.unlink()
+        self.call(*options, root=self.base, status=2)
+        self.assertEqual(snapshot(tools), unchanged)
+
+    def test_global_tool_checks_installed_bytes_even_with_consistent_local_metadata(self):
+        self.env.update(UV_TOOL_DIR=str(self.base / "tools"), UV_TOOL_BIN_DIR=str(self.base / "bin"))
+        release = obtain.Release.select(self.stable[0], "0.1.0", False)
+        wheel = self.base / release.wheel
+        wheel.write_bytes(self.stable[1][wheel.name])
+        wheel.chmod(0o644)
+        options = ("--global-tool", "--stable", release.version, "--record", self.supply_release(self.stable),
+                   "--offline", self.supply, "--tool-wheel", wheel)
+        self.call(*options, "--coordinated", reply="tool\n", root=self.base)
+        site, = (self.base / "tools/graphvon/lib").glob("python*/site-packages")
+        module = site / "graphvon/obtain.py"
+        receipt, = site.glob("graphvon-*.dist-info/RECORD")
+        changed = module.read_bytes() + b"\n# changed\n"
+        module.write_bytes(changed)
+        digest = base64.urlsafe_b64encode(hashlib.sha256(changed).digest()).decode().rstrip("=")
+        rows = receipt.read_text().splitlines()
+        receipt.write_text("".join(f"graphvon/obtain.py,sha256={digest},{len(changed)}\n"
+                                   if row.startswith("graphvon/obtain.py,") else row + "\n" for row in rows))
+        before = snapshot(self.base / "tools")
+        result = self.call(*options, "--coordinated", reply="tool\n", root=self.base, status=2)
+        self.assertIn("Installed files differ from the verified wheel", result.stderr)
+        self.assertEqual(snapshot(self.base / "tools"), before)
+
+    def test_global_tool_checks_the_retained_wheel_even_when_uv_fails(self):
+        tools = self.base / "tools"
+        self.env.update(UV_TOOL_DIR=str(tools), UV_TOOL_BIN_DIR=str(self.base / "bin"))
+        release = obtain.Release.select(self.stable[0], "0.1.0", False)
+        wheel = self.base / release.wheel
+        args = Namespace(tool_wheel=wheel, offline=self.supply, version=release.version, preview=False,
+                         record=self.supply_release(self.stable), coordinated=True)
+        for failure, remove in ((None, True), (subprocess.CalledProcessError(1, "uv"), True),
+                                (subprocess.TimeoutExpired("uv", 240), False)):
+            def install(command, **kwargs):
+                self.assertEqual(command[:3], ["uv", "tool", "install"])
+                if remove:
+                    wheel.unlink()
+                if failure:
+                    raise failure
+
+            wheel.write_bytes(self.stable[1][wheel.name])
+            wheel.chmod(0o644)
+            reason = "Tool wheel unavailable" if remove else "installation unconfirmed"
+            with (self.subTest(failure=failure, remove=remove), patch.dict(os.environ, self.env, clear=True),
+                  patch.object(obtain, "_confirm", return_value=True),
+                  patch.object(subprocess, "check_output", return_value=str(tools)),
+                  patch.object(subprocess, "run", side_effect=install) as run, redirect_stdout(io.StringIO()),
+                  self.assertRaisesRegex(Refusal, reason + ".*Inspect uv tool list")):
+                obtain._global_tool(args)
+            run.assert_called_once()
+
+    def test_global_tool_never_falls_back_when_the_selected_file_changes(self):
+        tools = self.base / "tools"
+        self.env.update(UV_TOOL_DIR=str(tools), UV_TOOL_BIN_DIR=str(self.base / "bin"))
+        trusted = self.supply_release(self.stable)
+        inventory = self.stable[1]
+        wheel = self.base / json.loads(inventory["manifest.json"])["wheel"]
+        args = Namespace(tool_wheel=wheel, offline=self.supply, version="0.1.0", preview=False,
+                         record=trusted, coordinated=True)
+        for change in ("remove", "modify", "replace"):
+            def confirm(*_):
+                wheel.unlink()
+                if change != "remove":
+                    wheel.write_bytes(b"wrong" if change == "modify" else inventory[wheel.name])
+                    wheel.chmod(0o644)
+                return True
+
+            wheel.write_bytes(inventory[wheel.name])
+            wheel.chmod(0o644)
+            options = ("--global-tool", "--stable", "0.1.0", "--record", trusted,
+                       "--offline", self.supply, "--tool-wheel", wheel)
+            self.call(*options, root=self.base)
+            wheel.unlink()
+            self.call(*options, "--coordinated", reply="tool\n", status=2, root=self.base)
+            wheel.write_bytes(inventory[wheel.name])
+            wheel.chmod(0o644)
+            with (self.subTest(change=change), patch.dict(os.environ, self.env, clear=True),
+                  patch.object(obtain, "_confirm", side_effect=confirm) as approval,
+                  patch.object(subprocess, "check_output", return_value=str(tools)),
+                  patch.object(subprocess, "run") as run, redirect_stdout(io.StringIO()),
+                  self.assertRaises(Refusal)):
+                obtain._global_tool(args)
+            approval.assert_called_once_with(args, "tool")
+            run.assert_not_called()
+            self.assertFalse(tools.exists())
 
     def test_global_repeat_holds_changed_files_commands_and_wheel_identity(self):
         self.env.update(UV_TOOL_DIR=str(self.base / "tools"), UV_TOOL_BIN_DIR=str(self.base / "bin"))
@@ -2580,9 +3088,7 @@ class EarlierObtainTests(unittest.TestCase):
         trusted = self.supply_release(self.stable)
         return original, ("--stable", "0.4.0", "--record", trusted, "--offline", self.supply)
 
-    def manual_inputs(self, *, codex=False, full=False, previous="0.3.0", destination="0.4.0"):
-        """Install and adopt with the published wheel, without invoking obtain."""
-        manual = self.base / "manual"
+    def install_preview(self, manual, previous, *, umask=-1):
         manual.mkdir()
         release = obtain.Release.select(self.preview[0], previous, True)
         bundle = release.unpack(self.preview[2], manual / "bundle")
@@ -2594,8 +3100,15 @@ class EarlierObtainTests(unittest.TestCase):
             ["uv", "pip", "install", "--no-config", "--offline", "--python", python,
              "--find-links", self.supply, "--link-mode", "copy", bundle.folder / bundle.wheel],
         ):
-            result = subprocess.run(command, env=environment, capture_output=True, text=True, timeout=120)
+            result = subprocess.run(command, env=environment, capture_output=True, text=True, timeout=120, umask=umask)
             self.assertEqual(result.returncode, 0, result.stderr)
+        return bundle, python
+
+    def manual_inputs(self, *, codex=False, full=False, previous="0.3.0", destination="0.4.0", umask=-1):
+        """Install and adopt with the published wheel, without invoking obtain."""
+        manual = self.base / "manual"
+        bundle, python = EarlierObtainTests.install_preview(self, manual, previous, umask=umask)
+        environment = {**self.env, "TMPDIR": str(self.base), "PYTHONDONTWRITEBYTECODE": "1"}
         selection = self.base / "manual-selection.json"
         material = {"version": 1} if full else obtain.GIT_ONLY
         selection.write_text(json.dumps({**material, "codex": codex, "documents": [

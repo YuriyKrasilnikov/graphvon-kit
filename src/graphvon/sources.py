@@ -30,6 +30,18 @@ from .contracts import (
 COORDINATOR_ADMISSION = "GRAPHVON_COORDINATOR_ADMISSION"
 
 
+class StaleAssignment(Refusal):
+    """A completed comparison disagreed with the assignment."""
+
+
+class ReadDeadline(Refusal):
+    """An operation exhausted its own read budget."""
+
+
+class ReadFailure(Refusal):
+    """A required source could not be read."""
+
+
 def _read_record(locator: Path) -> tuple[bytes, os.stat_result]:
     if not locator.is_absolute():
         raise Refusal("The record locator must be absolute.")
@@ -49,7 +61,9 @@ def load_context(path: str | Path) -> Context:
     try:
         data, _ = _read_record(Path(path))
         return context_from_dict(parse_json(data.decode("utf-8")))
-    except (OSError, ValueError, TypeError, RecursionError):
+    except OSError:
+        raise ReadFailure("The context record could not be read.") from None
+    except (ValueError, TypeError, RecursionError):
         raise Refusal("The context record could not be read or validated.") from None
 
 
@@ -66,7 +80,7 @@ def check_coordinator_decision(value: Any, context: Context, session_id: str | N
     assignment = {k: v for k, v in value.items() if k not in {"decision", "basis", "worker"}}
     assignment["admission"] = asdict(context.admission)
     if context_from_dict(assignment) != context:
-        raise Refusal("The coordinator decision covers a different assignment.")
+        raise StaleAssignment("The coordinator decision covers a different assignment.")
 
 
 def check_coordinator_admission(
@@ -87,10 +101,12 @@ def check_coordinator_admission(
                 raise Refusal("Use separate regular files outside the checkout without links.")
         data, info = _read_record(locator)
         if hashlib.sha256(data).hexdigest() != context.admission.sha256:
-            raise Refusal("The active coordinator decision changed.")
+            raise StaleAssignment("The active coordinator decision changed.")
         check_coordinator_decision(parse_json(data.decode("utf-8")), context, session_id)
         return info.st_dev, info.st_ino, info.st_ctime_ns
-    except (OSError, ValueError, TypeError, RuntimeError):
+    except OSError:
+        raise ReadFailure("The coordinator decision could not be read.") from None
+    except (ValueError, TypeError, RuntimeError):
         raise Refusal("The coordinator decision could not be read or validated.") from None
 
 
@@ -99,11 +115,11 @@ def _remaining(deadline: float) -> float:
         raise Refusal("Invalid read deadline.")
     remaining = deadline - time.monotonic()
     if remaining <= 0:
-        raise Refusal("Source checking reached its deadline.")
+        raise ReadDeadline("Source checking reached its deadline.")
     return remaining
 
 
-class _InterruptedGet(Refusal):
+class _InterruptedGet(ReadFailure):
     """An incomplete GitHub GET that can be restarted from its first page."""
 
 
@@ -112,9 +128,9 @@ def _run(arguments: list[str], deadline: float, operation: str) -> str:
         result = subprocess.run(arguments, capture_output=True, text=True, encoding="utf-8",
                                 timeout=_remaining(deadline), check=False)
     except subprocess.TimeoutExpired:
-        raise Refusal(f"{operation} reached its deadline.") from None
+        raise ReadDeadline(f"{operation} reached its deadline.") from None
     except (OSError, UnicodeError):
-        raise Refusal(f"{operation} could not run.") from None
+        raise ReadFailure(f"{operation} could not run.") from None
     _remaining(deadline)
     if result.returncode != 0:
         # stderr may contain credentials or a private local locator.
@@ -123,7 +139,7 @@ def _run(arguments: list[str], deadline: float, operation: str) -> str:
                 and re.fullmatch(r'(?:Get "https://api\.github\.com/[^"\s]+": )?(?:unexpected )?EOF',
                                  result.stderr.strip())):
             raise _InterruptedGet(message)
-        raise Refusal(message)
+        raise ReadFailure(message)
     return result.stdout
 
 
@@ -318,7 +334,7 @@ def observe_basis(repository: str, issue_number: int, pull_number: int, deadline
     second = _observe_once(repository, issue_number, pull_number, deadline)
     _remaining(deadline)
     if first != second:
-        raise Refusal("GitHub sources changed during observation; reassess the assignment.")
+        raise StaleAssignment("GitHub sources changed during observation; reassess the assignment.")
     return second
 
 
@@ -377,4 +393,4 @@ def check_source_basis(context: Context, deadline: float) -> None:
         raise Refusal("Implementation evidence is missing.")
     current = observe_basis(context.repository.name, implementation.issue_number, implementation.pull_number, deadline)
     if parse_basis(current) != implementation.basis:
-        raise Refusal("The current native basis differs from the admitted basis; reassessment is required.")
+        raise StaleAssignment("The current native basis differs from the admitted basis; reassessment is required.")

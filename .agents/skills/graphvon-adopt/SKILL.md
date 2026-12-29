@@ -64,7 +64,7 @@ Use the project’s actual values and keep exactly one selected practice for eac
 
 ## Follow the ordered work
 
-If the project chooses `graphvon-evidence coordinate`, bind it to the selected workflow steps. Identify each caller and decision. Follow “Check priorities and learn from a missed case” in the matching method guide. Recover the owner's order independently of the current plan. Use absolute paths in `graphvon-evidence coordinate --order "$order" --state "$state"`. Add `--basis` before work to obtain the string from the returned `basis` field for new observations. Run the full comparison with current evidence at intake, before assigning or changing work, at review, on return and before reporting readiness. A missed required run holds its decision. Check the caller actually honors the hold.
+If the project chooses `graphvon-evidence coordinate`, bind it to the selected workflow steps. Identify each caller and decision. Follow “Check priorities and learn from a missed case” in the matching method guide. Recover the owner's order independently of the current plan. Use absolute paths in `graphvon-evidence coordinate --order "$order" --state "$state"`. Run with `--basis` before a new attempt. For version 1, use the string in `basis`. For version 2, select the string for the action ID from the `basis` map. Preserve the original value for that attempt across retries and reconciliation. Run the full comparison with current evidence at intake, before assigning or changing work, at review, on return and before reporting readiness. A missed required run holds its decision. Check the caller actually honors the hold.
 
 Investigate missing obligations as soon as they appear. Confirm skills, competing writes, permission, active work and independent review. Distinguish forecast delays, deadlines beyond reach under the stated assumptions and observed overruns, even after completion. Give the owner options for conflicts and continue eligible work in priority order. Verify delivered behavior and the intended recipient directly before claiming success. A complete snapshot grants no authority and leaves separate delivery checks in force.
 
@@ -87,15 +87,20 @@ For a genuine gap, **begin the permitted preparation now**. Draft a concrete pro
 After confirming there is no existing practice, offer the selected starter version for this task. In an established project fill only the uncovered part. Follow the selected path for each form below. An equivalent project record works directly.
 
 - **Task.** In the existing record or a short `task` form, give the user, problem, desired result, scope, constraints, priority if known, open choice and observable example. Connect each step to a check. Keep joint obligations across a split.
-- **Architecture.** For a material choice use the existing decision record or the `decision` form. Identify the owner of state, its contract, consumers, allowed dependencies, what changes together and why, a viable alternative, transition cost and when to revisit. Let the project define component boundaries.
+- **Architecture.** For a material choice use the existing decision record or the `decision` form. Identify the owner of state, its contract, consumers, allowed dependencies, what changes together and why, a viable alternative, transition cost and when to revisit. Let the project define component boundaries. At a system boundary identify the state owner, users and allowed dependencies. Within that boundary trace the components that read, write and decide. Change one rule at its owner and look for consumers that still apply an earlier decision. In a disposable example, try a disallowed dependency that produces the expected output and a valid internal refactor. See “Check who makes the decision” in the method guide.
 - **Trial.** Here, propose that the report reader interpret saved filters once for both preview and export. Compare an older filtered report in both views with the original selected rows. A new report opening successfully misses data loss on upgrade. Keep the old-format check open until observed and accepted.
 - **Choice.** Obtain the responsible person’s choice, reason, scope, source revision and review trigger. Record it once in the chosen source when authorized. If deciding the rule was the whole request, finish there. Otherwise carry its implications into the plan and checks. For each substantive change, use the project’s documentation procedure or select and invoke `$graphvon-documentation` to follow the change through its reader materials.
 
 ## Make the choice usable
 
-Try the existing procedure on the task first. When it covers the requirement, keep it and identify the evidence. For a close fit, specialize the smallest part that differs and exercise previous users too. Bind each procedure to the source it reads, its version, who maintains it, when to invoke it and the check for the consuming action.
+Use any of the three procedures below directly. Here a factory is a procedure a maintainer can follow to prepare a skill or hook. Start with the accepted requirement, source revision, responsible person, affected action, intended result and a case that must fail. If the choice is still open, prepare the alternatives and identify who can decide. Return the candidate, what already works, the observed gap, affected consumers, test cases and way back. A proposal has no effect on adoption, trust or permission.
 
-**Skills.** For a recurring unmet need, try a suitable supplied skill. If none fits, create the missing skill when authorized or start that work with the project’s designated author. In the chosen skill directory give it a distinct folder and a `SKILL.md` with a matching name, specific trigger, source lookup, action, result and handling for missing input. Adapt this example to a project that has chosen a saved report policy.
+For each route, try the current practice and a suitable supplied alternative against those cases. Preserve an adequate equivalent. Extend the smallest uncovered part with its owner. Create the missing practice only for a demonstrated gap. Use the matching distribution's `docs/method/README.md` under “Prepare one project practice” for independent setup examples. Follow “Apply and resume safely” below before writing.
+
+### Skill factory
+
+1. Ask which recurring decision the worker needs to make. Inspect the selected skills, their resources and the actual sources visible to that worker. Try an explicit invocation on the task. For instance, a review of new reports can work for new saves and miss compatibility with the previous writer. Keep the new-save check and extend the review if its maintainer can cover the missing case.
+2. When a new skill is warranted, have the authorized author prepare a distinct directory in the project's chosen skill location. Give `SKILL.md` a matching name, precise trigger, source lookup, procedure, expected result and recovery for missing input. Include only required resources with permission to distribute them. For a project that adopted a saved report policy, adapt this example.
 
 ```markdown
 ---
@@ -103,27 +108,31 @@ name: check-saved-reports
 description: Check compatibility when a change affects stored reports or how they are read.
 ---
 
-Read the project’s accepted report policy and name its revision. For each supported
-format, identify a saved sample, its expected rows and the readers that must agree.
-Compare their output with those rows. Report differences and missing samples per
-format. If policy coverage is unclear, ask its owner and leave that claim open.
+Read `reports/policy.md` and name the accepted revision. For each supported
+format, open the listed sample and compare preview and export with the
+expected rows. Report each mismatch or missing sample by format. If the
+policy is unavailable, ask the records steward for it. Keep affected claims
+open until the policy is clear and the missing comparison passes.
 ```
 
-Check the package structure and every required resource from the recipient’s location. Explicitly invoke the selected skill on the task and observe which revision ran and what decision it produced. For instance, if policy 3 covers the current format and policy 4 adds its predecessor, repeat the same request after adopting 4. Expect a comparison with the older sample or a visible gap. A current-only pass would now be stale. Verify the original case still works. Discovery alone leaves use unconfirmed.
+3. Have a recipient with only the selected project materials check the package and invoke `$check-saved-reports Compare preview and export for the proposed reader`. Observe the source and version used, samples actually read and decision per format. Try one omitted sample and one export that drops a row. Expect an open comparison and a mismatch respectively. Replay both good cases after repair. Check implicit discovery separately if promised.
+4. When policy 4 adds an earlier writer to policy 3, repeat the request. A current-only pass is now incomplete. Update the selected resources, bindings and reader guidance. Before merging skills or retiring the old one, exercise every retained trigger from the recipient's location and verify which version still answers each request.
 
-**Choose the factory by its output.** Use the project's authorized procedure for creating or adapting each control. Identify its provider and maintainer. Check the product of each factory through its intended caller.
+### Client hook factory
 
-- A skill factory supplies the procedure and resources. Invoke the resulting skill as above and compare the decision with the task.
-- A Git hook factory supplies a handler for a specific event. Verify the actual Git invocation, index or message, return status and resulting commit state.
-- A client hook factory supplies a definition for a supported tool event. Have the client owner confirm trust and observe the native request, decision and effect.
+1. Derive the tool, event and decision time from the operation. To keep an agreed form available through native Codex edits, check the proposed result at synchronous `PreToolUse` for `^apply_patch$`. Ask the client owner to inspect all active settings and the loaded handlers. Verify any local equivalent on that operation. Preserve separate assignment checks. Resolve unknown overlaps before registration.
+2. Extend the selected forms through the project profile when that closes the gap. For a missing check, prepare a direct `graphvon.adopt` selection with `"handlers":{}` and `"codex":true` for client-only use. Supply the reviewed `--codex-settings` inventory. Inspect the proposed `graphvon.ai_docs` registration, interpreter, timeout and any additional event such as `Stop`. Get approval for the actual changes. For an unsupported tool or decision, identify the unmet condition for the client owner.
+3. Have that owner verify consent and the effective definition in `/hooks` in a fresh session. In an authorized disposable trial, observe the actual event, handler revision and response. Check a permitted edit on disk. Try removing the required form, require this handler's explicit denial, compare all targets with their original bytes and confirm reads still work. Repeat with the call absent and inspect the effect independently. A skipped or timed-out handler can leave an edit in place.
+4. Recheck the rule, bindings, overlap and trust on change. Repeat the three trials after reconnecting or returning to the previous registration. Verify restored settings and other handlers before retiring the old environment. `Stop` can request continuation after a message is visible. It cannot establish refusal before delivery.
 
-With direct `graphvon.adopt` setup, select the needed Git events in `handlers`. A value of `null` selects the supplied handler and `{"sha256":"…"}` identifies an existing equivalent by its full digest. Bind Git action checks only to selected events. For client-only setup use `handlers: {}` with `codex: true`. Shared Git setup and automatic obtain require the supplied pair. Keep unsupported combinations pending. Never infer coverage of an omitted event.
+### Git hook factory
 
-**Other controls.** When the project selects a check, match the action to an existing or supplied mechanism and its integrator. Confirm who may configure it. Preserve the working chain until any replacement is verified. Leave unsupported cases visible.
+1. Ask the Git hook owner which forms and artifacts must remain valid, when to block or warn and which slots each worktree actually uses. Inspect the effective path, executables, consumers and existing checks. Test equivalence against the actual index and message before recording a digest. Keep working neighbors, including separate send checks.
+2. Map required forms to `templates`, staged headings to `documents` at `pre-commit` and message requirements to `message` at `commit-msg`. Extend the selected rules if adequate. For a missing handler, prepare a direct selection with that event set to `null` in `handlers` and `codex` set to `false` for Git alone. A reviewed equivalent uses `{"sha256":"…"}` with its full digest. Direct setup supports one event in its own slot. Shared installation and automatic obtain require both supplied events. Leave occupied slots and unsupported combinations with their owner.
+3. After approved activation, exercise a real commit in a disposable checkout. Try a required template missing only from the index and an invalid message separately, restoring a valid index between attempts. For each selected blocking rule require the right event and reason, failure and unchanged HEAD. For a warning verify the diagnostic and check whether Git proceeded. Correct the change, retry and inspect the resulting tree and message. Observe retained handlers once when due and test a missing invocation independently.
+4. After rule or provider changes repeat the staged, message and missing-call cases across affected checkouts. Before withdrawal check the selected dependencies and shared users. Keep the supplied pair together where required. Verify retained handlers and unselected neighbors after restoration.
 
-- For Git, check required templates and structure against the index at `pre-commit` and the supplied message file at `commit-msg`. Test a valid change, a required template missing only from the index and an invalid message. Observe actual Git results and that earlier handlers still run as intended.
-- For a Codex patch check, confirm the trusted `PreToolUse` definition for `apply_patch` in the intended client. Check the proposed result, including removals. In authorized trials observe the handler version, a permitted edit, an explicit refusal with an unchanged target and continued read access.
-- Check the effective connection separately so a disconnected handler is detectable. Record skips, timeouts and unknown outcomes. Keep dependent work pending if a mandatory check cannot be confirmed.
+An omitted event supplies no coverage. Bind Git action checks only to their selected events. Verify send and integration checks separately for the agreed destination. A missed required check or incomplete independent review holds its dependent action. Verify the real caller honors that hold before effect.
 
 ## Apply and resume safely
 
@@ -132,5 +141,7 @@ Before **any** write, including the first decision, check authority and existing
 Keep preparation private until its intended use is authorized. A preview leaves the project unchanged. Recheck inputs before acting. Apply only the approved part with ready dependencies. Read back the effect. After interruption compare prior, intended and actual state. Reuse a completed result, retry an unchanged step only while still authorized, and preserve any intervening edit for its owner to reconcile. Never replace local work on a guess.
 
 Leave the requirement, selected source and provider revisions, decision, actual change, checks and limits, acceptance status and next check with its owner and trigger in the existing records. Keep restricted details with their audience. On return, reread those records and current sources without reinstalling. Reopen only conclusions affected by changed rules, providers or evidence, even at the same commit.
+
+For the next operator give the supported version, prerequisites, first action, expected result, symptom of a missed check, recovery and a way to confirm it. Test those instructions as the recipient. Verify the exact text, examples, links, rendered and distributed copies, attachments and notices against the approved audience. Keep local diagnostics separate. Record acceptance and any later verification of published materials separately from local execution.
 
 When practice fails, distinguish a wrong rule, selection, invocation, implementation or inadequate check. Record the observation and owner’s decision to keep, change or retire the procedure. Repeat the failing case and a valid neighboring case. Before combining or withdrawing skills, account for all consumers, preserve unique decisions and recovery, verify the replacement or agreed end of use, and confirm work can continue. Removal needs its own authority.
