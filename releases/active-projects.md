@@ -1,38 +1,180 @@
-# Graphvon 0.5.2 release notes
+# Graphvon 0.6.0 release notes
 
-<a id="graphvon-051-release-notes"></a>
+Use `--stable 0.6.0` for this exact version once the publisher confirms
+`v0.6.0`. If the release record or any required asset is unavailable, stop. All seven previews through 0.5.2
+keep their original identities, channels and recovery inputs.
 
-<a id="graphvon-050-release-notes"></a>
+- [Start without a source checkout](../guide/installation.md#start-060-without-a-source-checkout) with a verified installation archive.
+- [Update from 0.5.2 or 0.5.1 and return offline](../guide/maintenance.md#operate-and-return-from-060) from the same checkout.
+- [Check which handler ran](../guide/maintenance.md#checkout-inspection) before relying on a control.
 
-<a id="graphvon-041-release-notes"></a>
+## First use and project selection
 
-**Preview for active Git projects.**
-If the v0.5.2 record or required assets are unavailable, stop. For a first installation, use the command under **First installation** in the v0.5.2 release record. For offline use, save its full REST record and follow the archive guide with those published inputs.
-The installation files are `graphvon-0.5.2.tar` and
-`graphvon-0.5.2.tar.sha256`. Obtain them from the v0.5.2 release when available and compare
-the archive, manifest, source revision and wheel with the independently trusted
-record. A file name, version label or companion checksum alone does not
-establish origin or release acceptance.
+Download `graphvon-0.6.0.tar`, `graphvon-0.6.0.tar.sha256` and the launcher
+wheel `graphvon-0.6.0-py3-none-any.whl`. Save the full REST release record
+for offline use. Check the tag, publisher and stable channel. Verify the tar
+and companion checksum against **Archive SHA-256** before extraction.
+Check the manifest, full **Source revision** and every listed file. Verify
+the separate wheel and the wheel in the tar against **Wheel SHA-256**.
+Use `cmp` to confirm they are identical. Stop on any mismatch.
 
-<a id="what-changed-in-051"></a>
+The [source-free starter](../guide/installation.md#short-source-free-starter)
+uses `uv tool run --from "$wheel"` with the trusted launcher,
+`--stable 0.6.0`, the saved record and local supply. Preview the effects
+before adding `--apply`. Review the notice, method and project inputs before
+staging them. The first check can refuse when the method is absent from the
+index. Stage the approved files and retry both Git events.
 
-<a id="what-changed-in-050"></a>
+- `--starter` selects the method, both Git checks, the adoption and
+  documentation skills and all supplied template roles. Codex stays disabled.
+- `--git` selects the method and Git pair without skills or templates.
+- `--profile` uses the project's reviewed selection with the supplied pair.
+  Add the applicable `--codex-settings` inventory for separately approved
+  client integration. Use direct adoption for an individual event, a verified
+  local handler or a client alone.
 
-## What changed in 0.5.2
+Keep the launcher, the project's selected release and the requested target
+distinct. A user-level `--global-tool` change leaves project pins unchanged.
+An empty stable channel never selects a preview. On first use, a bare
+`--stable` can select a later release. Request previews by their exact
+version and confirm the selection before applying.
 
-Graphvon 0.5.2 can retry a GitHub GET once if the connection ends unexpectedly (EOF). The retry runs only after the failed attempt ends and uses the time left in the original budget. Preflight still requires two complete observations and refuses the action if they disagree or time runs out.
+When replacing the user command, keep both releases’ supplies. For an offline
+`--global-tool` change, the optional `--tool-wheel` lets you reuse the verified
+wheel at a stable absolute path. Check the storage and ownership
+requirements in the archive guide before choosing the path.
+The launcher rechecks the selected local wheel and supplied record after
+checking the installed commands. If the result is unconfirmed, inspect
+`uv tool list` and resolve the commands in a fresh shell. The command may
+already have changed. Restore verified inputs before previewing again.
 
-Keep the verified 0.5.1 preview and its recovery inputs. For a pinned 0.5.1 installation, preview `graphvon-obtain --switch --preview 0.5.2`. For a direct 0.5.1 installation, use `graphvon.transition` with both verified installations. The `--from-bundle` option does not accept 0.5.1. For 0.5.0, first complete and verify the move to 0.5.1 using its own guide. Review each switch and its return separately.
+The installation tar retains the seven companion groups and their MIT
+notice. The `guides` group contains `README.md` and `release/README.md`.
+The method guide belongs to the `method` group. The installation and
+maintenance pages, these notes and the [first release notes](first-release.md)
+are outside the installation tar. Use the archive guide offline.
 
-## Shared Git withdrawal in 0.5.1
+## What changed in 0.6.0
 
-Graphvon 0.5.1 fixed a problem when the last worktree stops using shared Git hooks. If the checkout and the shared interpreter used different Graphvon versions, removal could delete both hooks and then stop with the local profile still installed. If removal left the profile but both hooks are missing, pause commits across the affected worktrees. A remaining profile cannot enforce those checks. Keep the original checkout, interpreters, profile and journal. Follow [Finish shared Git withdrawal](../guide/maintenance.md#finish-shared-git-withdrawal) before retrying.
+### Check the installation and its actual effects
+
+A file on disk can belong to a check that never ran. For example, a
+successful manual test of a documentation rule can coexist with an
+automatic edit that skipped the rule. Start with the checks the project
+requires. Observe an allowed edit, a refusal before any change and a
+corrected retry in the actual client.
+
+Graphvon 0.6.0 retains the 0.5.2 preflight behavior. Preflight can retry a GitHub GET once after an unexpected end of the connection (EOF). The retry starts after the failed attempt ends and uses only the remaining time. Both complete observations must still agree.
+
+Use the verified 0.6.0 launcher with `--switch --stable 0.6.0`, the target
+`--record` and `--offline` supply to preview the change from 0.5.2 or 0.5.1.
+For a pinned project, first compare metadata with `--check-update`. For a
+direct installation, provide the original `--from-bundle`, `--from-python`,
+`--from-record` and `--profile`. For active clients, include the reviewed
+`--codex-settings` inventory.
+The 0.6.0 transition client handles both directions. Once the entry records
+a pin, omit the manual inputs on return and on the next forward switch.
+To keep both installations direct, follow the [version 2 journal procedure](../guide/maintenance.md#switch-versions-or-return-to-a-previous-selection). A third release serving
+existing common hooks needs its own `--shared-python` and `--shared-bundle`.
+Replacing the common executor requires separate agreement with all consumers.
+
+A preview can create temporary private installation data while leaving the
+project and active selection unchanged. Compare the reported releases,
+executors, ownership, bindings and proposed effects. Identical reader code
+can have different permitted file modes, for example `0600` and `0644`.
+The installed Python sources must be regular files owned and readable by
+the current user, without execute or special bits or group or other write
+access. Resolve access, code and binding problems separately with the owner.
+Restore verified inputs and repeat the preview before activation.
+
+Use [checkout inspection](../guide/maintenance.md#checkout-inspection) to compare
+local files with operator observations for the current inspection binding.
+Versions 2 and 3 distinguish automatic and explicit calls in existing and
+fresh processes. Version 3 adds an advance plan of required `PreToolUse`
+cases. The `automatic_coverage` result compares the supplied plan with
+reported automatic effects. It can flag a case absent from both processes.
+Preserve the original plan digest separately. Compare it with `automatic_coverage.plan_sha256`
+and examine each gap. After the binding changes, make a new plan and
+repeat the affected observations.
+Versions 1 and 2 remain readable and leave plan coverage unknown. A complete
+comparison alone cannot establish trust, control of a write or permission
+to proceed. For each selected handler, check its loaded identity,
+applicable trust, invocation, decision, elapsed time and actual effect.
+A skipped handler still needs investigation when a neighbor passes. Earlier
+observations keep their original scope. The inspector runs no hooks and
+cannot establish what another process loaded on its own.
+
+Check `configured_on_failure` for each `PreToolUse` handler. An omitted
+setting leaves the applicable failure policy to the client. A configured
+policy alone cannot establish what happens when the handler fails or the
+client skips it. Check the decision and the resulting files in both cases.
 
 ### Priorities and project choices
 
-Graphvon 0.5.2 can compare an owner's priorities with a separate plan. It suggests eligible work, estimates completion and flags missing steps for investigation. Estimates depend on the supplied durations, workers and handoffs. A predicted delay can change with a different schedule.
+Before committing time or excluding an option, read the original request
+and its approved changes. Identify the recipient, any choices still open
+and a case that could fail despite an apparently complete plan.
 
-To try it, open **Check priorities and learn from a missed case** in `docs/method/README.md` inside the verified installation tar. Use the verified 0.5.2 environment's `graphvon-evidence coordinate` command. Remove the step that opens the earlier report from the example plan. Leave the order intact. Look for `missing_action`, restore the step and check the independent review. The command runs once on supplied data. It cannot dispatch work, approve a proposal or replace the required delivery check.
+[Compare the plan with the original order](../guide/installation.md#check-the-plan-before-review)
+using `graphvon-evidence coordinate`. Version 2 coordination inputs distinguish
+attempts and their original write targets. A change of priority, a reset or a
+predicted finish time cannot free an occupied worker. Preserve the original
+version 1 inputs when carrying older work forward. Reconcile ambiguous
+history before assigning anything that might overlap.
+
+Compare serial and overlapping schedules under both duration estimates.
+Check whether a faster start leaves an independent reviewer available and
+when each recipient could accept the result. Inspect search limits and
+compare forecasts with actual observations. Treat repeated reports of one
+incident separately from independent recurrences. The rule owner decides
+whether to try, narrow or retire a proposed change. Evaluate an approved change
+on an unseen case and an unaffected neighbor before drawing conclusions.
+
+For example, a review already on hold may be outside the assignments in
+the earlier proposal. `compare` can show zero repeats for that proposal
+while work elsewhere remains unaccounted for. Check the actions covered
+by `measure` and inspect both reports for gaps. Even when `comparable` is
+true, a missing attempt can leave `repeat_work` unknown. A missing review
+can also leave `repeat_checks` unknown. Reconcile affected records with
+their owner. Keep counts supported by independent observations.
+
+Try the version 1 example in the archive's `docs/method/README.md`. Remove
+the `open` action from the plan and leave the owner's order intact. Look for
+`missing_action`. Restore the plan and verify the correct recipient and
+independent review.
+
+### Direct assignments and recovery
+
+The comparison runs once on supplied inputs. It cannot submit work. The
+separate `graphvon.dispatch` library lets a cooperating application inspect
+or attempt direct assignments in a running or recovered session. The
+application must supply current authority, stop controls, complete events,
+the actual worker and evidence from the intended recipient. It must coordinate
+revocation with submission. All cooperating senders must use the same
+private local SQLite database with reliable locking and sync. Pin its identity separately
+and use consistent worker and target identifiers across projects. A claim
+reserves resources within that group only. It confers no permission and
+cannot confirm delivery. See **Run and resume direct assignments in a
+local client** in the archive's `docs/method/README.md`. Let the application
+reserve its own attempts. Do not reserve them manually first.
+
+Queued delivery and unloaded or closed sessions are outside this route. This
+library starts no background service. After interruption, inspect the actual
+recipient and match the attempt, submission, effect and independent decision.
+Keep unknown results pending. Reuse a confirmed effect. Before retrying,
+confirm absence, stop prior senders and writers, rule out late delivery and
+recheck permission and the reservation.
+
+For the next contributor, follow **Resume from a user outcome** in the
+archive's `.agents/skills/graphvon-documentation/SKILL.md`. Start with the
+current requirement and decision even when a newer summary looks complete.
+Keep the last verified effect, uncertainty, priority and next permitted check
+available to the responsible role. An update or return preserves the project's
+authority over its own decisions.
+
+Ask the next operator to use the handoff. Two interrupted jobs can have
+the same list of completed tasks but require different next steps. Confirm the operator can resume each from the
+last verified effect.
 
 ### Choose the checks your project uses
 
@@ -40,36 +182,44 @@ In a version 1 selection, new skill and template roles can reference an existing
 
 With direct `graphvon.adopt`, select either or both Git events in `handlers`. Use `null` for a supplied handler or an object with `sha256` for an existing equivalent. For a client alone, choose `"handlers":{}` and `"codex":true` and review its settings and trust separately. Bind Git action checks only to selected events. Shared Git setup and `graphvon-obtain` require the supplied pair. Verify permitted, refused and skipped cases through the real caller. An omitted event has no coverage from that selection.
 
-## First use and project selection
+<a id="graphvon-052-release-notes"></a>
 
-Follow the [source-free starter](../guide/installation.md#short-source-free-starter).
-Standard `uv tool run --from "$wheel"` launches the verified wheel without a
-Graphvon checkout or global command installation. Select the exact target with
-`--preview 0.5.2` and provide its trusted record and local supply. Preview the
-effects before approving `--apply`. Look for the separate launcher wheel
-`graphvon-0.5.2-py3-none-any.whl`. It must match the wheel in the archive.
+<a id="graphvon-051-release-notes"></a>
 
-- `--starter` selects the method, both Git checks, the adoption/documentation
-  skills and all supplied template roles. Codex stays disabled pending its
-  separate reviewed activation.
-- `--git` is minimal: method and Git pair, without skills or templates.
-- `--profile` keeps the project's reviewed selection. Use it with the applicable
-  `--codex-settings` inventory when choosing client integration; do not combine
-  that inventory with `--starter`.
-- `--global-tool` selects the user-level command through uv. Each project's
-  selected release remains independent of that command installation.
+<a id="graphvon-050-release-notes"></a>
 
-Keep the entry version, project-selected release and requested target distinct.
-An empty stable channel does not select a preview. The archive's self-contained
-`release/README.md` includes bootstrap, verification and recovery, with seven
-companion groups. The `guides` group contains only `README.md` and
-`release/README.md`; the method guide is in the `method` group. The separate
-installation and maintenance pages, these notes and the historical first-release
-notes remain in the source documentation, outside the installation tar.
-The companion inventory and notice remain unchanged.
-The [original 0.2.0 procedure](../guide/installation.md#original-020-manual-installation)
-and [first release notes](first-release.md) retain their historical identity.
-Existing 0.3.0 archives retain their original commands and recovery inputs.
+<a id="graphvon-041-release-notes"></a>
+
+## Earlier previews and recovery
+
+<a id="what-changed-in-050"></a>
+
+### What changed in 0.5.2
+
+The 0.5.2 preview added one sequential retry for each interrupted GitHub GET when the CLI reports a recognized EOF. It discards partial results and restarts paginated reads at the first page. The original deadline and both complete observations still apply.
+
+### What changed in 0.5.1
+
+The 0.5.1 preview corrected a failure during the last withdrawal of shared
+Git hooks. With different checkout and shared interpreter versions,
+removal could stop after deleting both hooks and leave the profile in
+place. A remaining profile cannot enforce the missing checks. Pause
+commits across the affected worktrees. Keep the original interpreters,
+profile and journal. The [earlier withdrawal procedure](../guide/maintenance.md#finish-shared-git-withdrawal)
+covers only the last original 0.4.1 or 0.5.0 selection with its recorded
+0.4.0 shared executor. For other combinations use the matching client and
+supplies to reassess the result with the owners.
+
+### Update and return by original version
+
+| Original version | What to retain and check |
+| --- | --- |
+| 0.5.2 | Keep the published preview’s own archive, manifest, interpreter, profile, journal and trusted supply for `--switch --preview 0.5.2`. Verify both Git events on return and repeat the forward preview. The 0.5.1 record and files cannot substitute for 0.5.2. |
+| 0.5.1 | Keep the published preview, trusted record, exact archive, profile, interpreter and journal for `--switch --preview 0.5.1`. Keep the 0.6.0 launcher for return. |
+| 0.5.0 | Go through 0.5.1. Use the verified 0.6.0 `graphvon-obtain --switch` entry with PyYAML between 0.5.0 and 0.5.1 in both directions. The original 0.5.1 client requires matching reader modes. Keep all three installations. Verify each step before proceeding and reverse the sequence for return. |
+| 0.4.0 and 0.4.1 | Only original direct installations on the same checkout path can use [in-place recovery](../guide/maintenance.md#recover-the-original-040-installation-in-place). Preserve prior evidence. Review `--recover` separately from an approved `--accept-current PLAN --coordinated` request. |
+| 0.3.0 | Retain the original archive, selection and recovery inputs. Use a newer verified launcher for `graphvon-obtain`. The original wheel lacks that command. |
+| 0.2.0 | Follow the [original manual installation](../guide/installation.md#original-020-manual-installation) and retain its own client for removal or restoration. |
 
 ## Required completion and optional reports
 
@@ -78,10 +228,12 @@ version 2 completion record, an independently selected version 2 delivery
 inventory and its approved digest. That inventory preserves the original
 outcome, intended recipient, scope revision, project root, requirement sources,
 current policy, coordinator acceptance and remaining whole-delivery obligations.
-Every criterion needs current coordinator acceptance, including already closed
-Issues. Explicitly requested personal acceptance is separate.
+Every criterion needs current coordinator acceptance, including those of
+already closed Issues. Explicitly requested personal acceptance is separate.
 
-Use the interpreter from the verified 0.5.2 installation and absolute private input paths:
+Set `python` to the verified 0.6.0 interpreter. Set `inventory` and
+`completion_input` to the absolute paths of the private records and
+`inventory_sha256` to the approved inventory digest.
 
 ```bash
 GRAPHVON_COMPLETION_INVENTORY="$inventory" \
@@ -92,7 +244,7 @@ GRAPHVON_COMPLETION_INVENTORY_SHA256="$inventory_sha256" \
 
 The check rereads the selected sources, policy and acceptance record. Missing,
 changed, withdrawn or mismatched inputs hold completion. Exit 0 means this
-required check passed; any nonzero exit holds the dependent action. The caller
+required check passed. Any nonzero exit holds the dependent action. The caller
 must honor that result before the effect and preserve the checked inputs.
 Passing grants no authority and does not authenticate records, prove actual
 coordinator independence, lock files or query live tracker state.
@@ -100,69 +252,96 @@ coordinator independence, lock files or query live tracker state.
 `completion` and `reconcile` remain optional read-only reports. A version 1
 report can say `complete` for matching submitted lists while omitting the
 original outcome or other obligations. Such a pass does not satisfy required
-completion. The method mapping itself remains version 1; its starter practices
+completion. The method mapping itself remains version 1. Its starter practices
 remain proposals. The matching bundle's `docs/method/README.md` distinguishes
 these formats and the project's responsibility for current independent inputs.
 
 ## Controls before action
 
 Select each critical action against the project's own method and authority.
-Graphvon 0.5.2 has checks for native documentation patches, the supplied Git
-`pre-commit` and `commit-msg` events, selected Git sends and an explicit
-integration check. Their actual invocation and refusal need verification in
-the intended client or Git path; installing a definition does not activate it.
+Graphvon 0.6.0 offers checks for native documentation patches, the supplied
+Git `pre-commit` and `commit-msg` events, selected Git sends and integration.
+Verify invocation and refusal in the intended client or Git path. Installing a definition does not activate it.
 
 The integration command `python -I -B -m graphvon.git_docs integrate` is an
 on-demand check. It can require version 2 completion when selected. It does not
-perform a merge or configure hosting controls: the native caller must run it
+perform a merge or configure hosting controls. The native caller must run it
 before integration, honor a hold and preserve the checked index and parents.
 A Git send check does not cover arbitrary messages or other publication tools.
 
-Stop runs after an assistant message is visible to the transport. With current
-authority it can request one continuation, then report a hold if work remains
-incomplete. An earlier native-client trial observed this sequence while the task stayed
-unaccepted. Stop cannot retract the first message or replace the explicit
-required check before delivery. A skipped or failed handler leaves coverage
-unconfirmed even when another check reports success.
-
-## Operation and recovery
-
-The entry provides on-demand switching for pinned and identified manual
-0.3.0, 0.4.0 or 0.4.1 installations, with the full project profile and applicable client inventory.
-Shared setup and transfer identify their common executor separately from each
-local release. Use only a freshly reviewed plan for the actual consumers;
-available CLI parameters do not establish qualification of every combination.
-
-Follow [maintenance](../guide/maintenance.md) to retain both installations,
-trusted records, dependency supply, selected method, profile and recovery
-evidence. After interruption, reconcile the surviving effect before retrying
-the same request. Complete a pending transition before returning. Recheck
-actual events after either direction. Preserve uncertain or still-used
-material until its owner can reconcile it.
-
-A recipient handoff includes verified input identities, selected versions and
-bindings, observed checks and limits, retained recovery inputs and each
-remaining action with its owner and retry condition. Keep private paths and
-diagnostics outside shared instructions. Release acceptance remains pending
-until that recipient can obtain the authorized bytes and repeat the required
-checks.
-
-## Release qualification
-
-Check the installation in the worktrees and clients your project actually uses. Verify each project's selection and index, including any worktree added after setup. Before an update, rehearse interruption and offline return. Check that changed requirements, withdrawn authority and missing checks hold the affected operation. Keep recovery inputs, shared resources still in use and third-party files intact. These scenarios describe what to verify in your environment. The release does not establish coverage of every combination.
+Stop can request continuation after a message is already visible to the
+transport. It cannot retract that message or replace the required check
+before delivery. Where the host reports the actual session and turn, an
+operator can use `GRAPHVON_COMPLETION_TARGET` to select one delivery turn.
+Other valid turns can then pass without a continuation request. A quiet
+Stop cannot establish acceptance. See **Required completion before
+delivery** in the method guide for the inputs and limits.
 
 <a id="changes-in-041"></a>
 
-## Preflight settings introduced in 0.4.1
+<a id="preflight-settings-introduced-in-041"></a>
 
-Graphvon 0.4.1 introduced a configurable time budget for preflight. Existing project registrations keep their own commands
-and limits until their owner updates them. Installation alone does not grant
-trust, authorize an edit or establish delivery.
+## Configurable preflight timing
 
-For a preflight command that needs more time, its owner can select
-`GRAPHVON_READ_BUDGET_SECONDS=30` in the command environment and set the
-client timeout to 45 seconds. Without a selection the internal budget is
-six seconds. The supplied documentation check has its own 45-second
-client timeout. Verify both handlers in the active client, including an
-allowed operation and a refusal before effect. Retain the existing controls
-until the change is approved.
+Graphvon 0.4.1 introduced `GRAPHVON_READ_BUDGET_SECONDS`. The default
+remains 6 seconds. Select a positive, finite, representable budget.
+One deadline covers the entire operation, including both complete source
+observations and final assignment checks. Hold the action if the budget
+is invalid, the deadline expires or a required check is unavailable.
+Verify whether the caller actually blocked the change. Distinguish a
+deadline from a failed read, stale assignment, malformed event or an
+independent project refusal before changing a timeout.
+
+Check each selected action's outer client timeout separately. The archive guide
+shows a 30-second preflight budget with a 45-second outer timeout. The
+supplied documentation `PreToolUse` handler also uses 45 seconds. It cannot
+select the budget for an independently configured preflight command.
+Review existing timing choices and check each handler’s actual invocation.
+
+## Operation and recovery
+
+Before approving `--coordinated`, check the actual worktrees, original
+selection, client inventory and every shared consumer. Pause competing
+writers and Git events through verification. Keep both installations,
+dependency supplies, recovery records and project decisions. After a switch,
+check the selected versions and run both Git events on the reviewed index
+and message. Recheck client behavior, including a required refusal and a
+valid retry. Repeat after return before resuming work.
+
+During `--switch`, a `switch waiting` notice after 240 seconds means the
+launcher still lacks a final response. Progress is unknown. Keep both
+supplies and wait for the same process, or press Ctrl-C and wait for it
+to exit. Do not start another switch while the first writer may be active.
+A missing notice gives no assurance about progress.
+
+After interruption, establish the last confirmed effect. Keep partial
+preparations and receipts together. Resume the same request with the
+original inputs, including direct installation details where applicable.
+Complete a pending switch before returning. A matching filename or identical
+bytes cannot establish ownership. Preserve unresolved files for their owner.
+With a retained common Git pair, the local journal and the shared record
+can show different stages of the same switch. Compare `graphvon/adoption`
+in this checkout’s Git directory with `graphvon-shared/pair/state.json`
+in the common Git directory. Preserve unfamiliar `.adopt-…` files in place
+until their owner verifies their identity, use and destination. Confirm
+both events’ membership and check the other worktrees. A successful check
+in another worktree cannot confirm local recovery. Resolve discrepancies
+before previewing the same direction with the original inputs.
+
+[Maintenance](../guide/maintenance.md) covers recovery and withdrawal.
+
+## Release qualification
+
+Verify the installation where your team actually uses it. Check the index
+of each selected worktree, including any later addition, and compare active
+client registrations in existing and fresh sessions. Rehearse interruption
+and offline return before an update. Check that changed requirements,
+withdrawn authority and missed invocations each hold the affected action.
+Keep recovery supplies, shared files still in use and third-party material
+intact.
+
+Leave the recipient the verified versions, observed decisions and effects,
+limits, recovery inputs and remaining actions with owners and retry
+conditions. Keep local paths and diagnostics private. If instructions and
+actual behavior disagree, pause the affected step and report the version,
+expected result and observation to the maintainer.
