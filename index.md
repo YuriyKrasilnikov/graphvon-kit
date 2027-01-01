@@ -2,7 +2,40 @@
 
 <a id="graphvon-062a1-preview"></a>
 
-Graphvon helps a team turn a request into a task, choose project checks and leave a result another contributor can verify.
+## What is Graphvon?
+
+Graphvon is a working method and a toolkit for teams. It helps you turn a request into a result someone can check, even when the plan changes or another person takes over.
+
+[Try one task without installing anything](#try-one-task) · [Choose a check](#choose-a-check) · [Install stable 0.6.1](#start-a-new-project) · [Update a project](#update-an-existing-project) · [Read the Alpha 2 notes](releases/active-projects.md)
+
+## Try one task
+
+An analyst asks you to keep the original currency visible when someone reopens a cost report or exports it. Opening a report must leave the saved file unchanged. The team supports both the current and the previous file format.
+
+A developer saves a new report in euros, reopens it and exports it. Both views show EUR. Every check in the plan passes. **Would you accept the change?**
+
+Take a note and list what the analyst still needs. Then compare it with these example observations.
+
+| Saved report | On screen | In the export |
+| --- | --- | --- |
+| Current format | EUR | EUR |
+| Previous format | EUR | Missing |
+
+The earlier export has lost its currency. Keep the successful checks. Add the earlier report to the export test. Even after all four cells show EUR, one promise remains open.
+
+**Check the files.** Keep a copy of each original. Open each report in the reporting application without saving. Compare it byte for byte with its copy. Record both comparisons alongside the four observations. These results cover the two files you checked. Now try a report saved in GBP. If the screen or export still says EUR, the application may be showing a fixed label instead of reading the saved currency.
+
+This is the first Graphvon practice you can use today. Recover the obligations from the request before reviewing the plan. Comparing a plan with a report will miss a case that both omit.
+
+## Choose a check
+
+- **Plan and delegate.** Separate independent tasks and tell the reviewer which result each should prove. [Try removing a planned action](guide/installation.md#check-the-plan-before-review) to see how a missing step is reported.
+- **Hand work over.** Give the next person the request, the last verified result and the open questions. [Resume an existing task](#continue-someone-elses-task) without replaying an action whose outcome is still unknown.
+- **Check evidence.** A command can compare supplied records with a separate list of obligations. A reviewer still needs to decide whether each observation proves its claim. [Explore the checks before delivery](releases/active-projects.md#required-completion-and-optional-reports).
+- **Connect a project.** Choose the methods, skills, templates and Git or Codex checks your team needs. [Observe a real event](guide/installation.md#did-the-hook-run) before relying on automatic enforcement.
+- **Improve a practice.** Keep the earlier report as a regression case. On the next change, record what the extra check catches, how much time it costs and whether it holds up unrelated work. [Review the project's choices](releases/active-projects.md#priorities-and-project-choices).
+
+## Choose a release
 
 **Stable installation.** Choose `--stable 0.6.1` to stay on Graphvon 0.6.1. A bare `--stable` can select a later stable release. The seven versions through 0.5.2 remain previews.
 
