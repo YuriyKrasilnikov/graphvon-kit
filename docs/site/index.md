@@ -8,6 +8,16 @@ Graphvon is a working method and a toolkit for teams. It helps you turn a reques
 
 [Try one task without installing anything](#try-one-task) · [Choose a check](#choose-a-check) · [Install stable 0.6.1](#start-a-new-project) · [Update a project](#update-an-existing-project) · [Read the Alpha 2 notes](../releases/active-projects.md)
 
+## Explore the guide
+
+- [Start with a task](start/index.md) and choose what to install, if anything.
+- [Learn the method](method/index.md) for preserving the original request when you split work.
+- [Run and verify work](work/index.md). See what a missing step looks like and how to check a handoff.
+- [Connect project checks](integrate/index.md) to Git, Codex or the service that sends work.
+- [Operate an existing project](../guide/maintenance.md) and [diagnose a missing check](operate/troubleshoot.md).
+- [Find a command or symptom](reference/index.md) and see what it can change.
+- [Choose a release](releases/index.md) and check the return path before switching.
+
 ## Try one task
 
 An analyst asks you to keep the original currency visible when someone reopens a cost report or exports it. Opening a report must leave the saved file unchanged. The team supports both the current and the previous file format.

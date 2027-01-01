@@ -204,22 +204,28 @@ class DocumentationTests(unittest.TestCase):
         configuration = (source / "pyproject.toml").read_bytes()
         (self.root / "pyproject.toml").write_bytes(configuration)
         self.version = tomllib.loads(configuration.decode())["project"]["version"]
-        for relative in ("guide/installation.md", "guide/maintenance.md", "releases/first-release.md",
-                         "releases/active-projects.md"):
-            target = self.pages / relative
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes((source / "docs" / relative).read_bytes())
+        workflow = (ROOT / ".github/workflows/documentation.yml").read_text()
+
+        def program(marker):
+            start = f'          python3 -I -B - "$RUNNER_TEMP/pages" <<\'{marker}\'\n'
+            body = workflow.split(start, 1)[1].split(f"\n          {marker}\n", 1)[0]
+            return textwrap.dedent(body)
+
+        # Use the workflow's exact source inventory and landing-page rewrite.
+        assembled = subprocess.run([sys.executable, "-I", "-B", "-", str(self.pages)],
+                                   input=program("ASSEMBLE"), cwd=source, text=True,
+                                   capture_output=True, timeout=20)
+        self.assertEqual(assembled.returncode, 0, assembled.stderr)
+        self.assertEqual(len(list(self.pages.rglob("*.md"))), 31)
+        layout = Path("_layouts/default.html")
+        self.assertEqual((self.pages / layout).read_bytes(), (source / "docs/site" / layout).read_bytes())
         self.current = self.pages / "releases/active-projects.md"
-        index = (source / "docs/site/index.md").read_text()
-        (self.pages / "index.md").write_text(index.replace("](../", "]("))
+        self.script = program("PY")
         self.readme = self.root / "README.md"
         self.readme.write_bytes((source / "README.md").read_bytes())
         self.archive_guide = self.root / "release/README.md"
         self.archive_guide.parent.mkdir()
         self.archive_guide.write_bytes((source / "release/README.md").read_bytes())
-        workflow = (ROOT / ".github/workflows/documentation.yml").read_text()
-        marker = '          python3 -I -B - "$RUNNER_TEMP/pages" <<\'PY\'\n'
-        self.script = textwrap.dedent(workflow.split(marker, 1)[1].split("          PY", 1)[0])
 
     def check(self, error=None):
         result = subprocess.run([sys.executable, "-I", "-B", "-", str(self.pages)],
@@ -326,6 +332,49 @@ class DocumentationTests(unittest.TestCase):
     def test_missing_page_cannot_be_hidden_by_valid_navigation_labels(self):
         self.current.write_text(self.current.read_text() + "\n[More](missing.md)\n")
         self.check("Broken local navigation")
+
+    def test_section_navigation_requires_its_entry_and_a_real_article(self):
+        index = self.pages / "index.md"
+        original = index.read_text()
+        self.assertIn("](work/index.md", original)
+        index.write_text(original.replace("](work/index.md", "](method/index.md"))
+        self.check("Check required internal navigation in index.md")
+        index.write_text(original)
+
+        page = self.pages / "work/index.md"
+        content = page.read_text()
+        for destination, error in (
+                ("missing.md", "Broken local navigation"),
+                ("../_layouts/default.html", "Broken local navigation"),
+                ("../method/index.md#missing-section", "Broken local fragment")):
+            with self.subTest(destination=destination):
+                page.write_text(content + f"\n[Follow up]({destination})\n")
+                self.check(error)
+
+    def test_pages_reject_extra_files_and_missing_layout(self):
+        extra = self.pages / "work/notes.txt"
+        extra.write_text("Unlisted")
+        self.check("Expected 31 Markdown pages")
+        extra.unlink()
+        (self.pages / "_layouts/default.html").unlink()
+        self.check("Expected 31 Markdown pages")
+
+    def test_menu_and_explicit_destinations_survive_assembly(self):
+        path = self.pages / "_layouts/default.html"
+        original = path.read_text()
+        for entry, change, result in (
+                ("#stable-061", "#missing-stable", "Unknown local anchor"),
+                ("/operate/troubleshoot.html", "/operate/missing.html", "Broken local navigation"),
+                ("{{ chapters }}", "", "seven destinations")):
+            with self.subTest(entry=entry):
+                self.assertIn(entry, original)
+                path.write_text(original.replace(entry, change))
+                self.check(result)
+        path.write_text(original)
+        article = self.pages / "work/index.md"
+        self.assertIn('id="priorities"', article.read_text())
+        article.write_text(article.read_text() + '\n<a id="priorities"></a>\n')
+        self.check("Duplicate explicit anchor")
 
     def test_installation_title_punctuation_preserves_exact_current_version(self):
         install = self.pages / "guide/installation.md"

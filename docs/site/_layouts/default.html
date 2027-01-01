@@ -1,0 +1,352 @@
+{%- assign labels = "Start|Method|Run work|Integrate|Operate|Reference|Releases" | split: "|" -%}
+{%- assign groups = "start|method|work|integrate|operate|reference|releases" | split: "|" -%}
+{%- assign roots = "start/index.md|method/index.md|work/index.md|integrate/index.md|guide/maintenance.md|reference/index.md|releases/index.md" | split: "|" -%}
+{%- assign section = page.path | split: "/" | first -%}
+{%- case page.path -%}
+  {%- when "index.md" -%}{%- assign section = "home" -%}
+  {%- when "guide/installation.md" -%}{%- assign section = "start" -%}
+  {%- when "guide/maintenance.md" -%}{%- assign section = "operate" -%}
+{%- endcase -%}
+{%- assign preview_url = "/releases/" -%}
+{%- assign trials = site.pages | where_exp: "candidate", "candidate.path contains 'releases/alpha-'" -%}
+{%- if trials.size == 1 -%}{%- assign preview_url = trials.first.url -%}{%- endif -%}
+{%- assign overview = nil -%}
+{%- capture menu -%}
+  {%- for group in groups -%}
+    {%- assign number = forloop.index0 -%}
+    {%- assign source = roots[number] -%}
+    {%- assign landing = site.pages | where: "path", source | first -%}
+    {%- if landing -%}
+      {%- if group == section -%}
+        {%- assign overview = landing -%}
+        {%- assign section_name = labels[number] -%}
+      {%- endif -%}
+      <a href="{{ landing.url | relative_url | escape }}"{% if page.path == source %} aria-current="page"{% elsif group == section %} aria-current="location"{% endif %}>{{ labels[number] }}</a>
+    {%- endif -%}
+  {%- endfor -%}
+{%- endcapture -%}
+{%- capture chapters -%}
+  {%- if overview -%}
+    <a href="{{ overview.url | relative_url | escape }}"{% if page.path == overview.path %} aria-current="page"{% endif %}>{{ overview.title | default: section_name | strip_html | escape_once }}</a>
+    {%- assign ordered = site.pages | sort: "path" -%}
+    {%- for item in ordered -%}
+      {%- assign parent = item.path | split: "/" | first -%}
+      {%- if item.path == "guide/installation.md" -%}{%- assign parent = "start" -%}{%- endif -%}
+      {%- assign extension = item.path | split: "." | last -%}
+      {%- if parent == section and item.path != overview.path and extension == "md" -%}
+        {%- assign fallback = item.name | remove: ".md" | replace: "-", " " | capitalize -%}
+        <a href="{{ item.url | relative_url | escape }}"{% if page.path == item.path %} aria-current="page"{% endif %}>{{ item.title | default: fallback | strip_html | escape_once }}</a>
+      {%- endif -%}
+    {%- endfor -%}
+  {%- endif -%}
+{%- endcapture -%}
+{%- capture outline -%}
+  {%- assign sections = content | split: '<h2 id="' -%}
+  {%- for part in sections offset:1 -%}
+    {%- assign anchor = part | split: '"' | first -%}
+    {%- assign prefix = anchor | append: '">' -%}
+    {%- assign caption = part | split: '</h2>' | first | remove_first: prefix | strip_html | strip -%}
+    {%- if anchor != empty and caption != empty -%}
+      <a href="#{{ anchor | escape }}">{{ caption | escape_once }}</a>
+    {%- endif -%}
+  {%- endfor -%}
+{%- endcapture -%}
+{%- assign heading = page.title | default: section_name | default: "Graphvon" | strip_html | strip -%}
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>{{ heading | escape_once }}{% unless heading == "Graphvon" %} · Graphvon{% endunless %}</title>
+  <style>
+    :root {
+      --paper: #fdfdfb;
+      --panel: #f3f6f4;
+      --ink: #162d37;
+      --text: #2b414a;
+      --muted: #526670;
+      --rule: #d8e3e0;
+      --accent: #006957;
+      --soft: #e2f3eb;
+      --hint: #865019;
+      --flare: #eca439;
+      --focus: #1d62bb;
+      --terminal: #102c36;
+      --mono: ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+      --offset: 6rem;
+      color-scheme: light;
+      font: 100%/1.6 system-ui, -apple-system, "Segoe UI", sans-serif;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --paper: #112129;
+        --panel: #192e36;
+        --ink: #f0f8f6;
+        --text: #d5e2e5;
+        --muted: #adc2c8;
+        --rule: #334b53;
+        --accent: #7bdec2;
+        --soft: #183f3c;
+        --hint: #f3bf75;
+        --focus: #89bdff;
+        --terminal: #0b1920;
+        color-scheme: dark;
+      }
+    }
+    *, *::before, *::after { box-sizing: border-box; }
+    body { margin: 0; background: var(--paper); color: var(--text); }
+    a { color: var(--accent); text-underline-offset: .19em; text-decoration-thickness: .08em; }
+    a:hover { text-decoration-thickness: .14em; }
+    :focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; border-radius: .18rem; }
+    :target, :focus { scroll-margin-block: var(--offset) 2rem; }
+    .wrap { max-width: 86rem; width: calc(100% - clamp(2rem, 8vw, 8rem)); margin-inline: auto; }
+    .skip { position: fixed; inset: .7rem auto auto 1rem; z-index: 5; padding: .65rem 1rem; background: var(--paper); }
+    .skip:not(:focus) { clip-path: inset(50%); pointer-events: none; }
+    .mast { position: sticky; top: 0; z-index: 3; border-bottom: 1px solid var(--rule); background: var(--paper); }
+    .bar { min-height: 4.5rem; display: flex; align-items: center; gap: 1.25rem; justify-content: space-between; }
+    .brand, .menu a, .editions a, .links a, .foot a { text-decoration: none; }
+    .brand { display: inline-flex; align-items: center; gap: .55rem; color: var(--ink);
+      font-weight: 740; font-size: 1.32rem; letter-spacing: -.045em; }
+    .brand svg { width: 2.1rem; height: 2.1rem; flex: none; }
+    .menu, .editions { display: flex; align-items: stretch; gap: clamp(.9rem, 1.65vw, 1.8rem); }
+    .menu { align-self: stretch; }
+    .menu a, .editions a { min-height: 2.6rem; display: inline-flex; align-items: center;
+      font-size: .9rem; color: var(--text); font-weight: 580; }
+    .menu a { border-bottom: .17rem solid transparent; padding-top: .17rem; }
+    .menu a[aria-current] { color: var(--accent); border-color: currentColor; font-weight: 700; }
+    .editions { gap: 1rem; }
+    .editions a { gap: .4rem; font-size: .83rem; color: var(--accent); }
+    .editions a::before { content: ""; width: .48rem; height: .48rem; border-radius: 50%; background: currentColor; }
+    .editions a:last-child { color: var(--hint); }
+    .editions a:last-child::before { background: var(--flare); transform: rotate(45deg); border-radius: 1px; }
+    .menu a:hover, .editions a:hover, .foot a:hover { text-decoration: underline; color: var(--accent); }
+    .spread { display: grid; align-items: start; grid-template-columns: minmax(12rem, 1fr) minmax(0, 3.25fr) minmax(11rem, 1fr);
+      gap: clamp(1.5rem, 3.75vw, 3.7rem); padding-block: clamp(2rem, 4vw, 4.5rem); }
+    .rail { position: sticky; top: var(--offset); max-height: calc(100vh - var(--offset) - 1.5rem);
+      overflow: auto; padding: .35rem; margin: -.35rem; scrollbar-width: thin; }
+    .eyebrow { margin: 0 0 1rem; color: var(--muted); font-size: .74rem; line-height: 1.5;
+      text-transform: uppercase; letter-spacing: .115em; font-weight: 720; }
+    .rail .eyebrow { margin-bottom: .75rem; }
+    .links { display: grid; gap: .13rem; line-height: 1.42; font-size: .92rem; }
+    .links a { display: block; padding: .51rem .68rem; border-radius: .35rem; color: var(--muted); overflow-wrap: anywhere; }
+    .links a:hover { background: var(--panel); color: var(--ink); text-decoration: underline; }
+    .links a[aria-current] { background: var(--soft); color: var(--accent); font-weight: 660; box-shadow: inset .17rem 0 currentColor; }
+    .contents .links { font-size: .84rem; gap: 0; border-left: 1px solid var(--rule); }
+    .contents a { padding: .4rem .85rem; }
+    .tools { margin-top: 1.6rem; padding-top: 1.2rem; border-top: 1px solid var(--rule); }
+    .tools a { color: var(--accent); }
+    .compact { display: none; }
+    summary { cursor: pointer; font-size: .93rem; font-weight: 650; color: var(--ink); padding-block: .7rem; }
+    summary::marker { color: var(--accent); }
+    details { border-bottom: 1px solid var(--rule); }
+    details[open] { padding-bottom: .8rem; }
+    .article { min-width: 0; overflow-wrap: anywhere; line-height: 1.74; font-size: 1.035rem; }
+    .reading { min-width: 0; }
+    .standalone { display: block; max-width: 48rem; }
+    .article h1, .article h2, .article h3, .article h4 { color: var(--ink); text-wrap: pretty; line-height: 1.22; }
+    .article h1 { margin: 0 0 1.25rem; font-size: clamp(2.1rem, 3.15vw, 3.2rem); font-weight: 715;
+      line-height: 1.09; letter-spacing: -.045em; text-wrap: balance; }
+    .article h2 { margin: 2.6rem 0 1rem; font-size: clamp(1.42rem, 1.92vw, 1.78rem);
+      letter-spacing: -.03em; padding-top: 1.9rem; border-top: 1px solid var(--rule); }
+    .article h3 { margin: 1.9rem 0 .8rem; font-size: 1.22rem; letter-spacing: -.015em; }
+    .article h4 { margin: 1.6rem 0 .6rem; font-size: 1.05rem; }
+    .article :is(h1,h2,h3):target, .article a[id]:target + :is(h2,h3),
+    .article p:has(a[id]:target) + :is(h2,h3) { color: var(--accent); }
+    .article p { margin: 0 0 1.1em; }
+    .article h1 + p { font-size: 1.15em; line-height: 1.63; }
+    .article strong, .article dt { color: var(--ink); font-weight: 680; }
+    .article ul, .article ol { margin: 0 0 1.35em; padding-left: 1.55em; }
+    .article li { padding-left: .25rem; margin-block: .42em; }
+    .article li::marker { color: var(--accent); font-weight: 670; }
+    .article li > :is(ul, ol) { margin-bottom: .5rem; }
+    .article blockquote { margin: 1.5em 0; border-left: .22rem solid var(--accent);
+      padding: .9em 1.2em; border-radius: 0 .4rem .4rem 0; background: var(--soft); }
+    .article blockquote > :last-child { margin-bottom: 0; }
+    .article hr { margin-block: 2.5rem; border: 0; border-top: 1px solid var(--rule); }
+    .article img { max-width: 100%; height: auto; }
+    .article code, .article pre, .article kbd { font-family: var(--mono); }
+    .article :not(pre) > code, .article kbd { padding: .1em .29em; color: var(--ink);
+      background: var(--panel); font-size: .88em; border: 1px solid var(--rule); border-radius: .27rem; }
+    .article a code { color: inherit; }
+    .article pre { margin: 1.3rem 0; max-width: 100%; overflow: auto; padding: 1.12rem 1.24rem;
+      color: #e7f1ef; background: var(--terminal); border-radius: .55rem; font-size: .88rem;
+      line-height: 1.65; tab-size: 4; white-space: pre; overflow-wrap: normal; }
+    .article pre code { font-size: inherit; }
+    .highlight .c, .highlight .c1, .highlight .cm { color: #adc4c6; font-style: italic; }
+    .highlight .k, .highlight .kc, .highlight .kd, .highlight .nb { color: #91ddf8; }
+    .highlight .s, .highlight .s1, .highlight .s2, .highlight .se { color: #b2e9b8; }
+    .highlight .na, .highlight .nv, .highlight .mi { color: #ffd595; }
+    .table-scroll { margin-block: 1.45rem; overflow-x: auto; border: 1px solid var(--rule);
+      border-radius: .55rem; max-width: 100%; }
+    .article table { border-collapse: collapse; width: 100%; font-size: .92rem; line-height: 1.52; text-align: left; }
+    .article :is(th,td) { padding: .78rem 1rem; vertical-align: top; min-width: 7.2rem; }
+    .article tr + tr, .article tbody { border-top: 1px solid var(--rule); }
+    .article th { background: var(--soft); color: var(--ink); font-weight: 675; }
+    .article tbody tr:nth-child(even) { background: var(--panel); }
+    .article tbody tr:hover { background: var(--soft); }
+    .article :is(td,th) code { border: 0; background: transparent; padding: 0; }
+    .article td > :last-child { margin-bottom: 0; }
+    .home { grid-template-columns: minmax(0, 2.25fr) minmax(16rem, 1fr); gap: clamp(2rem, 7vw, 7rem); max-width: 73rem; }
+    .home h1 { font-size: .95rem; letter-spacing: .025em; color: var(--accent); }
+    .home #what-is-graphvon { margin: .6em 0 .4em; border: 0; padding: 0; color: var(--ink);
+      font-size: clamp(2.3rem, 4.2vw, 3.75rem); line-height: 1.08; font-weight: 720; letter-spacing: -.035em; }
+    .home #what-is-graphvon + p { font-size: clamp(1.1rem, 1.5vw, 1.3rem); max-width: 57ch; }
+    .home #what-is-graphvon + p + p { line-height: 2; }
+    .home #what-is-graphvon + p + p a:first-child { display: inline-block; padding: .3em .95em;
+      border-radius: .5rem; color: var(--paper); background: var(--accent); font-weight: 650; text-decoration: none; }
+    .home #what-is-graphvon + p + p a:first-child:hover { text-decoration: underline; }
+    .home .article h1 + p { font-size: 1.28em; }
+    .map { padding: 1.5rem; background: var(--panel); border-radius: 1rem; border: 1px solid var(--rule); }
+    .map svg { display: block; width: 100%; max-height: 7.5rem; margin-bottom: 1.7rem; }
+    .map .links a { color: var(--ink); padding: .87rem .1rem; border-top: 1px solid var(--rule); border-radius: 0; }
+    .map .links a:hover { color: var(--accent); }
+    .map .links a::after { content: "→"; float: right; color: var(--accent); }
+    .foot { border-top: 1px solid var(--rule); }
+    .foot .wrap { display: flex; align-items: center; flex-wrap: wrap; gap: .7rem 1.6rem; padding-block: 1.65rem; font-size: .88rem; }
+    .foot a:last-child { margin-left: auto; }
+    @media (max-width: 73rem) {
+      :root { --offset: 1.4rem; }
+      .mast { position: static; }
+      .bar { flex-wrap: wrap; padding-top: .75rem; gap: .6rem; }
+      .menu { order: 3; flex-basis: 100%; flex-wrap: wrap; gap: .12rem clamp(.7rem, 3.5vw, 2.8rem); }
+      .spread:not(.home) { grid-template-columns: minmax(12rem, 1fr) minmax(0, 3fr); }
+      .contents { display: none; }
+      .compact.index { display: block; margin-bottom: 1.6rem; }
+    }
+    @media (max-width: 50rem) {
+      .wrap { width: calc(100% - 2.3rem); }
+      .spread, .spread:not(.home) { grid-template-columns: minmax(0, 1fr); gap: 1.9rem; }
+      .spread:not(.home) { padding-top: .75rem; }
+      .rail { display: none; }
+      .compact { display: block; }
+      .mobile-panel { margin-bottom: 1.65rem; }
+      .compact.index { margin-bottom: 0; }
+      .compact .links { max-height: 48vh; overflow: auto; padding: .25rem; }
+      .menu { display: none; }
+      .menu-mobile { order: 3; flex-basis: 100%; border-bottom: none; }
+      .menu-mobile summary { padding-top: .35rem; }
+      .menu-mobile .links { grid-template-columns: repeat(auto-fit,minmax(7.25rem,1fr)); }
+      .article { font-size: 1rem; }
+      .article pre { font-size: .85rem; padding: 1rem; }
+      .article :is(td,th) { padding: .65rem .74rem; min-width: 6rem; }
+      .map { padding: 1.1rem; }
+      .map svg { display: none; }
+      .foot .wrap { gap: .85rem 1.1rem; }
+    }
+    @media (max-width: 23rem) {
+      .brand { font-size: 1.1rem; }
+      .brand svg { width: 1.8rem; height: 1.8rem; }
+      .editions { gap: .6rem; }
+      .editions a { font-size: .77rem; }
+    }
+    @media print {
+      .mast, .rail, .compact, .map, .skip, .foot { display: none; }
+      .spread { display: block; width: 100%; padding: 0; }
+      .article pre, .table-scroll { overflow: visible; white-space: pre-wrap; overflow-wrap: anywhere; }
+      .article :is(th,td) { min-width: 0; }
+    }
+  </style>
+</head>
+<body id="top">
+  <a class="skip" href="#content">Skip to content</a>
+  <header class="mast">
+    <div class="bar wrap">
+      <a class="brand" href="{{ '/' | relative_url | escape }}" aria-label="Graphvon home"{% if section == "home" %} aria-current="page"{% endif %}>
+        <svg viewBox="0 0 40 40" aria-hidden="true" focusable="false">
+          <rect width="40" height="40" rx="11" fill="#075c52"/>
+          <path d="M11 28V13m0 15c0-9 18-5 18-16m-18 16h17" fill="none" stroke="#b0ecda" stroke-width="2.4" stroke-linecap="round"/>
+          <g fill="#f4fffb">
+            <circle cx="11" cy="12" r="3.4"/><circle cx="11" cy="28" r="3.4"/><circle cx="28" cy="28" r="3.4"/>
+          </g>
+          <circle cx="29" cy="12" r="3.8" fill="#ffc472"/>
+        </svg>
+        Graphvon
+      </a>
+      <nav class="menu" aria-label="Sections">{{ menu }}</nav>
+      <nav class="editions" aria-label="Release channels">
+        <a href="{{ '/releases/' | relative_url | escape }}#stable-061">Stable</a>
+        <a href="{{ preview_url | relative_url | escape }}">Preview</a>
+      </nav>
+      <details class="compact menu-mobile">
+        <summary>Menu</summary>
+        <nav class="links" aria-label="Sections">{{ menu }}</nav>
+      </details>
+    </div>
+  </header>
+  <div class="wrap spread{% if section == 'home' %} home{% elsif overview == nil %} standalone{% endif %}">
+    {% if overview %}
+    <aside class="rail">
+      <p class="eyebrow">{{ section_name }}</p>
+      <nav class="links" aria-label="{{ section_name }} topics">{{ chapters }}</nav>
+      <nav class="links tools" aria-label="Shortcuts">
+        <a href="{{ '/guide/installation.html' | relative_url | escape }}">Installation</a>
+        <a href="{{ '/operate/troubleshoot.html' | relative_url | escape }}">Troubleshooting</a>
+        <a href="{{ '/reference/' | relative_url | escape }}#commands">Commands</a>
+      </nav>
+    </aside>
+    {% endif %}
+    <div class="reading">
+      {% if overview %}
+      <div class="mobile-panel">
+        <details class="compact">
+          <summary>{{ section_name }} topics</summary>
+          <nav class="links" aria-label="{{ section_name }} topics">{{ chapters }}</nav>
+        </details>
+        {% if outline != empty %}
+        <details class="compact index">
+          <summary>On this page</summary>
+          <nav class="links" aria-label="On this page">{{ outline }}</nav>
+        </details>
+        {% endif %}
+      </div>
+      {% endif %}
+      <main id="content" class="article" tabindex="-1">
+        {% unless content contains '<h1' %}<h1>{{ heading | escape_once }}</h1>{% endunless %}
+        {{ content | replace: '<table', '<div class="table-scroll" tabindex="0" role="region" aria-label="Data table"><table' | replace: '</table>', '</table></div>' | replace: '<pre', '<pre tabindex="0"' }}
+      </main>
+    </div>
+    {% if section == "home" %}
+    <aside class="map">
+      <svg viewBox="0 0 264 108" fill="none" aria-hidden="true" focusable="false">
+        <g stroke="var(--muted)" stroke-width="1" opacity=".24" stroke-dasharray="2 5">
+          <path d="M8 20H256M8 54H256M8 88H256M28 5V103M98 5V103M166 5V103M236 5V103"/>
+        </g>
+        <g stroke="var(--accent)" stroke-linecap="round" stroke-width="2.3">
+          <path d="M28 54C66 54 58 20 98 20H166C206 20 196 54 236 54"/>
+          <path d="M28 54C66 54 58 88 98 88H166C206 88 196 54 236 54"/>
+          <path d="M98 20C140 20 121 88 166 88" stroke-dasharray="3 6"/>
+        </g>
+        <g stroke="var(--accent)" stroke-width="2.5" fill="var(--paper)">
+          <circle cx="28" cy="54" r="7"/><circle cx="98" cy="20" r="7"/><circle cx="166" cy="20" r="7"/>
+          <circle cx="98" cy="88" r="7"/><circle cx="166" cy="88" r="7"/>
+        </g>
+        <circle cx="236" cy="54" r="12" fill="var(--flare)"/>
+        <path d="M231 54l3 3 7-7" stroke="#28352e" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+      <p class="eyebrow">Quick paths</p>
+      <nav class="links" aria-label="Quick paths">
+        <a href="{{ '/start/' | relative_url | escape }}#first-task">Try one task</a>
+        <a href="{{ '/guide/installation.html' | relative_url | escape }}">Install Graphvon</a>
+        <a href="{{ '/guide/maintenance.html' | relative_url | escape }}#active-provider">Check an existing setup</a>
+        <a href="{{ '/operate/troubleshoot.html' | relative_url | escape }}">Troubleshoot a check</a>
+        <a href="{{ '/releases/' | relative_url | escape }}">Choose a release</a>
+      </nav>
+    </aside>
+    {% elsif overview and outline != empty %}
+    <aside class="rail contents">
+      <p class="eyebrow">On this page</p>
+      <nav class="links" aria-label="On this page">{{ outline }}</nav>
+    </aside>
+    {% endif %}
+  </div>
+  <footer class="foot">
+    <nav class="wrap" aria-label="More resources">
+      <a href="{{ '/reference/' | relative_url | escape }}#all-topics">All topics</a>
+      <a href="{{ '/operate/troubleshoot.html' | relative_url | escape }}">Troubleshooting</a>
+      <a href="{{ '/releases/' | relative_url | escape }}#archive">Release archive</a>
+      <a href="#top">Back to top ↑</a>
+    </nav>
+  </footer>
+</body>
+</html>

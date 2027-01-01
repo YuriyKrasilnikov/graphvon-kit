@@ -64,15 +64,48 @@ jobs:
         if: steps.selection.outputs.required == 'true'
         shell: bash
         run: |
-          site="$RUNNER_TEMP/pages"
-          mkdir -p "$site/guide" "$site/releases"
-          cp docs/guide/installation.md docs/guide/maintenance.md "$site/guide/"
-          cp docs/releases/first-release.md docs/releases/active-projects.md \
-            docs/releases/installation-preview.md "$site/releases/"
-          test -s "$site/releases/installation-preview.md"
-          cmp docs/releases/installation-preview.md "$site/releases/installation-preview.md"
-          # Only the landing page changes depth. Keep project-relative links.
-          sed 's#](\.\./#](#g' docs/site/index.md > "$site/index.md"
+          python3 -I -B - "$RUNNER_TEMP/pages" <<'ASSEMBLE'
+          from pathlib import Path
+          import sys
+
+          # The site has its own sources, separate from the package inventory.
+          site = Path("docs/site")
+          pages = {
+              "start": ("index",),
+              "method": ("index", "practices", "readers", "releases"),
+              "work": ("index", "change-request", "completion", "learning"),
+              "integrate": ("index", "git", "codex", "dispatch", "service-review"),
+              "operate": ("interruption", "switch", "troubleshoot", "withdraw"),
+              "reference": ("index", "clients", "compatibility", "evidence", "method"),
+              "releases": ("index", "alpha-0.6.2a2"),
+          }
+          expected = {f"{group}/{name}.md" for group, names in pages.items() for name in names}
+          expected.update({"index.md", "_layouts/default.html"})
+          actual = {item.relative_to(site).as_posix() for item in site.rglob("*") if item.is_symlink() or not item.is_dir()}
+          if actual != expected:
+              raise SystemExit(f"Check the site sources. Missing {sorted(expected - actual)}, unexpected {sorted(actual - expected)}.")
+
+          inputs = {path: site / path for path in expected}
+          for path in ("guide/installation.md", "guide/maintenance.md", "releases/first-release.md",
+                       "releases/active-projects.md", "releases/installation-preview.md"):
+              inputs[path] = Path("docs") / path
+          output = Path(sys.argv[1])
+          output.mkdir()
+          for path, source in sorted(inputs.items()):
+              if any(part.is_symlink() for part in (source, *source.parents)) or not source.is_file():
+                  raise SystemExit(f"Expected a regular site source at {source}.")
+              content = source.read_bytes()
+              if not content.strip():
+                  raise SystemExit(f"Empty site source at {source}.")
+              if path == "index.md":
+                  # Only the landing page changes depth relative to the existing guides and releases.
+                  content = content.replace(b"](../guide/", b"](guide/").replace(b"](../releases/", b"](releases/")
+              target = output / path
+              target.parent.mkdir(parents=True, exist_ok=True)
+              target.write_bytes(content)
+              if target.read_bytes() != content:
+                  raise SystemExit(f"Check the assembled copy of {source}.")
+          ASSEMBLE
 
       - name: Check navigation, release identity and worked examples
         id: navigation
@@ -86,7 +119,7 @@ jobs:
           import shlex
           import sys
           import tomllib
-          from urllib.parse import urlsplit
+          from urllib.parse import unquote, urlsplit
 
           with open("pyproject.toml", "rb") as source:
               project = tomllib.load(source)["project"]
@@ -105,14 +138,37 @@ jobs:
           maintenance = root / "guide/maintenance.md"
           notes = root / "releases/first-release.md"
           current = root / "releases/active-projects.md"
+          historical_preview = root / "releases/installation-preview.md"
+          layout = root / "_layouts/default.html"
+          entries = ("start/index.md", "method/index.md", "work/index.md", "integrate/index.md",
+                     "guide/maintenance.md", "reference/index.md", "releases/index.md")
+          markdown = set(root.rglob("*.md"))
+          members = {path for path in root.rglob("*") if not path.is_dir()}
+          if len(markdown) != 31 or members != markdown | {layout}:
+              raise SystemExit("Expected 31 Markdown pages and only the default layout.")
+          frame = layout.read_text(encoding="utf-8")
+          roots = entries
+          topics = markdown - {index, install, maintenance, notes, current, historical_preview}
+          def menu_items(field):
+              match = re.findall(rf'\bassign\s+{field}\s*=\s*"([^"]+)"\s*\|\s*split:\s*"\|"', frame)
+              return tuple(match[0].split("|")) if len(match) == 1 else ()
+
+          if (menu_items("roots") != roots or len(menu_items("groups")) != len(roots)
+                  or len(menu_items("labels")) != len(roots) or "{{ menu }}" not in frame
+                  or "{{ chapters }}" not in frame or "{{ content" not in frame):
+              raise SystemExit("Check the seven destinations and page content in the shared layout.")
           navigation = {
               readme: {Path("release/README.md")},
-              index: {install, maintenance, notes, current},
+              index: {install, maintenance, notes, current, *(root / path for path in entries)},
               install: {maintenance, notes, current},
               maintenance: {install, notes, current},
               notes: {install, maintenance},
               current: {install, maintenance},
+              historical_preview: {install, maintenance, notes},
           }
+          versioned = set(navigation) - {readme}
+          for path in sorted(markdown):
+              navigation.setdefault(path, set())
           pages = {path: path.read_text(encoding="utf-8") for path in navigation}
           if not pages[current].startswith(f"# Graphvon {version} release notes\n"):
               raise SystemExit("Expected release notes for the package version.")
@@ -129,7 +185,7 @@ jobs:
                   or '--pattern "graphvon-$version.tar.sha256"' not in archive_guide):
               raise SystemExit("Check the exact preview version and archive asset patterns in the archive guide.")
 
-          def prose_links(text):
+          def prose_text(text):
               # Support explicit [label](destination) links outside examples.
               prose = []
               fence = None
@@ -141,8 +197,46 @@ jobs:
                       fence = start[1]
                   elif not line.startswith(("    ", "\t")):
                       prose.append(line)
-              text = re.sub(r"<!--.*?-->|(`+).*?\1", " ", "\n".join(prose), flags=re.DOTALL)
+              return re.sub(r"<!--.*?-->|(`+).*?\1", " ", "\n".join(prose), flags=re.DOTALL)
+
+          def prose_links(text):
+              text = prose_text(text)
               return set(re.findall(r"(?<![!\\])\[([^\]\n]+)\]\(([^)\n]+)\)", text))
+
+          # Check the explicit IDs and ordinary Markdown headings used by these
+          # sources. Rendered IDs and the behavior of the menus need a browser.
+          anchors = {}
+          for path in sorted(markdown):
+              prose = prose_text(pages[path])
+              explicit = re.findall(r'<a\s+id="([^"]+)"\s*></a>', prose)
+              headings = re.findall(r"^#{1,6}[ \t]+(.+)$", prose, re.MULTILINE)
+              slugs = {re.sub(r"[^\w -]", "", label).strip().lower().replace(" ", "-")
+                       for label in headings}
+              if len(explicit) != len(set(explicit)) or path in topics and slugs.intersection(explicit):
+                  raise SystemExit(f"Duplicate explicit anchor in {path.relative_to(root)}")
+              anchors[path] = slugs.union(explicit)
+
+          def check_target(page, link, name):
+              destination = urlsplit(link)
+              if destination.scheme or destination.netloc:
+                  return
+              target = (page.parent / unquote(destination.path)).resolve() if destination.path else page
+              if target not in markdown:
+                  raise SystemExit(f"Broken local navigation in {name}: {link}")
+              if destination.fragment and unquote(destination.fragment) not in anchors[target]:
+                  raise SystemExit(f"Unknown local anchor in {name}: {link}")
+
+          # Check literal shortcuts in the layout against the assembled tree.
+          # Generated section links are checked through their source list above.
+          for route, fragment in re.findall(
+                  r"""href="\{\{\s*'(/[^']*)'\s*\|\s*relative_url\s*\|\s*escape\s*\}\}(#[^"]+)?["]""",
+                  frame):
+              name = route[1:]
+              if route.endswith("/"):
+                  name += "index.md"
+              elif name.endswith(".html"):
+                  name = name.removesuffix(".html") + ".md"
+              check_target(index, name + fragment, "layout")
 
           for path, text in pages.items():
               name = readme if path == readme else path.relative_to(root)
@@ -166,16 +260,23 @@ jobs:
                               or len(labelled_versions) != len(re.findall(r"\d+\.\d+\.\d+", label))
                               or any(item != linked_version for item in labelled_versions)):
                           raise SystemExit(f"Release link and named version disagree in {name}.")
-                  elif not destination.scheme and not destination.netloc and destination.path and path != readme:
-                      target = (path.parent / destination.path).resolve()
-                      if not target.is_relative_to(root) or not target.is_file():
+                  elif not destination.scheme and not destination.netloc and path != readme:
+                      target = (path.parent / unquote(destination.path)).resolve() if destination.path else path
+                      if target not in markdown or not target.is_relative_to(root):
                           raise SystemExit(f"Broken local navigation in {name}: {link}")
-              heading = re.search(identity, text.splitlines()[0])
-              if path != readme and (not text.startswith("# ") or not heading):
-                  raise SystemExit(f"{name} needs a versioned Graphvon heading.")
-              if path in (index, current, install, maintenance) and heading[1] != version:
-                  raise SystemExit(f"{name} heading must identify Graphvon {version}.")
-              page_version = version if path == readme else heading[1]
+                      if destination.fragment and unquote(destination.fragment) not in anchors[target]:
+                          raise SystemExit(f"Broken local fragment in {name}: {link}")
+              if path == readme:
+                  continue
+              if not re.match(r"^# [^\s]", text):
+                  raise SystemExit(f"{name} needs a page heading.")
+              if path in versioned:
+                  heading = re.search(identity, text.splitlines()[0])
+                  if not heading:
+                      raise SystemExit(f"{name} needs a versioned Graphvon heading.")
+                  if path in (index, current, install, maintenance) and heading[1] != version:
+                      raise SystemExit(f"{name} heading must identify Graphvon {version}.")
+                  page_version = heading[1]
               # Historical pages retain their own archive identity. A local
               # candidate link does not assert that its tag is public.
               if path == notes:
@@ -184,11 +285,11 @@ jobs:
                       raise SystemExit(f"{name} needs the {page_version} archive and checksum filenames.")
               if path == notes and release_prefix + page_version not in links:
                   raise SystemExit("Historical notes must link their own release.")
-              if path == readme:
-                  continue
-
+              launchers = (entry, candidate_entry)
+              if path not in versioned:
+                  launchers += ('"$python" -I -B -m graphvon.adopt ',)
               for line in text.splitlines():
-                  if "-m graphvon.adopt " in line and not line.startswith((entry, candidate_entry)):
+                  if "-m graphvon.adopt " in line and not line.startswith(launchers):
                       raise SystemExit(f"{name} must use the isolated virtual environment.")
 
           def bash_blocks(path, text=None):
