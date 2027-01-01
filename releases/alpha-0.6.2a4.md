@@ -1,10 +1,10 @@
 # Evaluate Graphvon 0.6.2a4 and return
 
-Alpha 4 is an opt-in preview for managing local projects under one account. [Stable 0.6.1](index.md#stable-061) remains the regular choice. For the earlier feedback trial, follow the [Alpha 3 instructions](alpha-0.6.2a3.md).
+Alpha 4 is a published preview for managing local projects under one account. [Stable 0.6.1](index.md#stable-061) remains the regular choice. For the earlier feedback trial, follow the [Alpha 3 instructions](alpha-0.6.2a3.md).
 
 ## Establish availability first
 
-Open [v0.6.2a4](https://github.com/YuriyKrasilnikov/graphvon-kit/releases/tag/v0.6.2a4) and verify the release record and all three matching files. Stop if the record is a draft or any file is unavailable.
+Use the published `v0.6.2a4` release record and all three matching files. Stop if the record is a draft or any file is missing.
 
 - `graphvon-0.6.2a4.tar`
 - `graphvon-0.6.2a4.tar.sha256`
@@ -13,6 +13,8 @@ Open [v0.6.2a4](https://github.com/YuriyKrasilnikov/graphvon-kit/releases/tag/v0
 Follow the [installation guide](../guide/installation.md) to confirm the publisher, full REST response, exact tag, `draft: false` and `prerelease: true`. Verify the archive digest before extraction. Match the manifest, source revision, files and both copies of the wheel to that record.
 
 Use Bash at the intended Linux Git root. Set `python` to the absolute path of the verified Alpha 4 environment's `bin/python`, `record` to the release JSON and `supply` to the offline directory containing the archive, checksum and compatible dependencies.
+
+**Before using an older send hook**, [check how it starts Python](../integrate/git.md#send). If its managed environment has already changed, [inspect the installation](../operate/interruption.md#managed-cache) before switching.
 
 <a id="first-install"></a>
 

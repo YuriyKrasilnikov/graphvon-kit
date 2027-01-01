@@ -14,6 +14,27 @@ For example, a manager may retain a 0.5.1 pin and a preparation for 0.6.0 while 
 
 If the operation still matches, [review the original switch](../guide/maintenance.md#resume-an-entry-switch-or-return) with its exact channel, record, selection and participants. For a full upgrade, keep the same ownership inputs. Check what remains before approving any work. Once settled, [verify the selection and return path](switch.md). For an [interrupted withdrawal](withdraw.md), preserve the remaining files.
 
+<a id="managed-cache"></a>
+
+## The installation changed after a Git check
+
+An earlier send hook can create Python bytecode in its own managed installation. The project may have received the expected Git decision and still have an installation that fails its next integrity check. The first step is to preserve the evidence.
+
+1. Stop competing writers. Retain the exact distribution, manifests, existing pins and recovery records. Keep the original selection, approved send policy, installation ID and all consumer registrations.
+2. Compare the independently verified release with the actual installation. Identify changes to code, policy, ownership, shared membership or selected interpreter. Treat unexplained differences as unresolved.
+3. Avoid running the changed environment or recreating its pin from current files. Removing a cache does not restore earlier directory identity. Work with the installation owner from a separately verified environment.
+4. After an authorized repair, verify the [actual send handler](../integrate/git.md#send), inspect the installation again and confirm the selected provider for each participant. A successful new installation elsewhere leaves the original consumer unverified.
+
+### Inspect without running the affected hooks
+
+At the original Git root, set `python` to the absolute `bin/python` path of an independently verified environment and `bundle` to its matching checked kit. Leave the affected environment idle.
+
+```bash
+"$python" -I -B -m graphvon.adopt inspect --bundle "$bundle"
+```
+
+Compare the selected inputs, journal and effective bindings with the prior records. The report describes files and registrations. An intact installation elsewhere cannot validate the previous pin. If the origin or scope of the change remains uncertain, leave that installation pending. The older `--recover` procedure for direct 0.4 installations does not repair a managed cache discrepancy.
+
 ## Alpha 1 already wrote the Codex files
 
 [Direct client recovery](../guide/maintenance.md#recover-a-direct-client-switch-to-062a1) covers a specific unpinned transfer from 0.6.0 or 0.6.1 to 0.6.2a1 in linked worktrees. Require the original Codex-only hook selection, no active Git handlers and publication evidence for every changed file.

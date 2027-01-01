@@ -1,6 +1,6 @@
 # Choose a release
 
-Choose Stable 0.6.1 for a regular installation or Alpha 0.6.2a4 for an explicit trial. For an existing project, first [identify the active installation](../guide/maintenance.md#active-provider). The launcher on your command path can be newer than the release selected for this checkout. The saved release selection is called a *pin*. For older installations, [find the matching guide](#archive).
+Choose Stable 0.6.1 for a regular installation or Alpha 0.6.2a5 for an explicit trial. For an existing project, first [identify the active installation](../guide/maintenance.md#active-provider). The launcher on your command path can be newer than the release selected for this checkout. The saved release selection is called a *pin*. For older installations, [find the matching guide](#archive).
 
 <a id="stable-061"></a>
 
@@ -18,11 +18,15 @@ Use `--stable 0.6.1` for this exact target. Bare `--stable` can select a later s
 
 For a settled version 2 journal with the supplied Git pair, 0.6.1 supports an [ordered switch](../operate/switch.md) from stable 0.6.0 and the six previews from 0.3.0 through 0.5.2. For example, starting from 0.5.0, the plan checks the intervening states in order. Intermediate kits need no download. Keep both endpoint installations for a return. Check [all selected providers](../operate/switch.md#full-upgrade) if other commands, client registrations or shared Git checks also serve the project.
 
+## What to evaluate in Alpha 5
+
+[Evaluate Alpha 0.6.2a5](alpha-0.6.2a5.md) with its published prerelease record and all three verified files. Select `--preview 0.6.2a5` explicitly. Check a send hook's effect on the installation, distinguish the kit version from active checks, and inspect the limits of voluntary feedback. Review the return route before changing a pinned version.
+
 <a id="what-the-alpha-4-candidate-adds"></a>
 
 ## What Alpha 4 adds
 
-[Alpha 0.6.2a4](alpha-0.6.2a4.md) describes how to [inspect and update selected local projects](../operate/manage.md). Choose `--preview 0.6.2a4` with its verified files. You can also [check labels after Issue creation](../work/change-request.md#labels).
+The earlier [Alpha 0.6.2a4](alpha-0.6.2a4.md) describes how to [inspect and update selected local projects](../operate/manage.md). Use the matching published files to select `--preview 0.6.2a4`. You can also [verify Issue Form labels](../work/change-request.md#labels).
 
 ## When to try Alpha 3
 
@@ -42,6 +46,7 @@ Match the exact tag to the release record you kept. Open `release/README.md` in 
 
 | Tag | Channel and starting point |
 | --- | --- |
+| `v0.6.2a4` | [Alpha 4](alpha-0.6.2a4.md). Retain its original environment, policy and verified release files. |
 | `v0.6.2a3` | [Alpha 3](alpha-0.6.2a3.md). Use its verified interpreter and keep its offline supply for return. |
 | `v0.6.2a2` | [Alpha 2](alpha-0.6.2a2.md). Keep its interpreter for an eligible interrupted direct transfer to Alpha 1. |
 | `v0.6.2a1` | [Alpha 1 notes](active-projects.md#graphvon-062a1-release-notes). Preserve its inputs for an interrupted transfer. |

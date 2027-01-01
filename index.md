@@ -1,4 +1,4 @@
-# Graphvon 0.6.2a4 preview
+# Graphvon 0.6.2a5 preview
 
 <a id="graphvon-062a4-preview-candidate"></a>
 
@@ -12,7 +12,7 @@
 
 Graphvon is a working method and a toolkit for teams. It helps you turn a request into a result someone can check, even when the plan changes or another person takes over.
 
-[Try one task without installing anything](#try-one-task) · [Choose a check](#choose-a-check) · [Install stable 0.6.1](#start-a-new-project) · [Update a project](#update-an-existing-project) · [Read the Alpha 4 notes](releases/active-projects.md)
+[Try one task without installing anything](#try-one-task) · [Choose a check](#choose-a-check) · [Install stable 0.6.1](#start-a-new-project) · [Update a project](#update-an-existing-project) · [Read the Alpha 5 notes](releases/active-projects.md)
 
 ## Explore the guide
 
@@ -51,23 +51,27 @@ This is the first Graphvon practice you can use today. Recover the obligations f
 - **Connect a project.** Choose the methods, skills, templates and Git or Codex checks your team needs. [Observe a real event](guide/installation.md#did-the-hook-run) before relying on automatic enforcement.
 - **Improve a practice.** Keep the earlier report as a regression case. On the next change, record what the extra check catches, how much time it costs and whether it holds up unrelated work. [Review the project's choices](releases/active-projects.md#priorities-and-project-choices).
 
+## What to check in Alpha 5
+
+After a Git push, does the installation still verify? Do the [recorded version and active providers](operate/manage.md) agree? If a check missed a problem, [confirm the effect on the recipient](work/feedback.md#useful-note) before leaving a note. Local collection remains optional.
+
 <a id="changes-in-the-alpha-4-candidate"></a>
 
 ## Changes in Alpha 4
 
-[Manage local projects together](operate/manage.md) while keeping permission and recovery decisions with each project. If one checkout still has unobserved checks, keep that result open. When creating an Issue, [verify the requested labels](work/change-request.md#labels) on the resulting Issue.
+[Manage local projects together](operate/manage.md) while keeping permission and recovery decisions with each project. If one checkout still has unobserved checks, keep that result open.
 
 ## Optional project feedback
 
-Since [Alpha 3](releases/alpha-0.6.2a3.md), a project can [review slow checks and report missed problems](work/feedback.md). Collection is off by default. Each project decides separately whether to record local events or make a summary available for review.
+In [Alpha 3](releases/alpha-0.6.2a3.md), a project can [review slow checks and report missed problems](work/feedback.md). Collection is off by default. Each project decides separately whether to record local events or make a summary available for review.
 
 ## Choose a release
 
 **Stable installation.** Choose `--stable 0.6.1` to stay on Graphvon 0.6.1. A bare `--stable` can select a later stable release. The seven versions through 0.5.2 remain previews.
 
-**Alpha 4 trial.** Get [v0.6.2a4](https://github.com/YuriyKrasilnikov/graphvon-kit/releases/tag/v0.6.2a4) and follow the [Alpha 4 installation and return guide](releases/alpha-0.6.2a4.md). For the previous preview, use the [Alpha 3 guide](releases/alpha-0.6.2a3.md) with its own files.
+**Alpha trial.** For [Alpha 5](releases/alpha-0.6.2a5.md), verify the `v0.6.2a5` release record, archive, checksum and wheel. Check for `draft: false` and `prerelease: true`. Read the [release notes](releases/active-projects.md) before testing. From a settled 0.6.1 pin with only the supplied Git pair, use the verified 0.6.2a5 client to preview `--switch --preview 0.6.2a5`. Keep both installations and each release's verified files. After the trial, use the same client to preview `--switch --stable 0.6.1`. Review each plan separately and verify the selected checks after each change.
 
-**Switch from Stable to Alpha 4.** Read the [release notes](releases/active-projects.md) before testing. Check the `v0.6.2a4` record for `draft: false` and `prerelease: true`. Use the verified 0.6.2a4 client to preview `--switch --preview 0.6.2a4` from a settled 0.6.1 pin. Keep both installations and each release's verified files. After the trial, use the same client to preview `--switch --stable 0.6.1`. Review each plan separately and verify the selected checks after each change.
+Keep the [Alpha 4](releases/alpha-0.6.2a4.md) and [Alpha 3](releases/alpha-0.6.2a3.md) guides with their own files. For a return to an intact Alpha 4 pin with a separate send hook, [check which provider will handle the next push](guide/maintenance.md#return-from-an-alpha-5-trial-to-alpha-4).
 
 <a id="graphvon-061"></a>
 

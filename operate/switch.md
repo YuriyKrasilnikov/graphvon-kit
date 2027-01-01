@@ -2,7 +2,7 @@
 
 Choose the release that should run in this checkout. Stable is 0.6.1. For the optional feedback trial choose `--preview 0.6.2a3` explicitly. Keep the original installation available until every consumer has a verified route back.
 
-For several explicit roots, see [project management in Alpha 4](manage.md). Keep the observations for each project separate.
+For several explicit roots, see [local management](manage.md). Keep the observations for each project separate.
 
 ## Identify the starting point
 
@@ -22,7 +22,9 @@ A preview can prepare private files. Check both endpoints, executors, `plan.effe
 
 After approval repeat the request with `--coordinated` and confirm `switch`. After `switched`, verify the active release and [exercise both Git events](../guide/installation.md#first-check). To preview a return to the retained pin, use the same launcher with `graphvon-obtain --switch --stable 0.6.0`. Review and approve the reverse plan separately, then repeat both checks.
 
-A first Alpha installation has no automatic Stable fallback. For an [Alpha 3 trial](../releases/alpha-0.6.2a3.md#return) or the [earlier Alpha 2 trial](../releases/alpha-0.6.2a2.md#return), start with a retained Stable 0.6.1 pin. Use the verified launcher for the chosen preview in both directions. The three Alphas can report state `0.6.2`. The [earlier Alpha 1](../releases/active-projects.md#graphvon-062a1-release-notes) has its own wheel and record.
+A first Alpha installation has no automatic Stable fallback. For an [Alpha 3 trial](../releases/alpha-0.6.2a3.md#return) or the [earlier Alpha 2 trial](../releases/alpha-0.6.2a2.md#return), start with a retained Stable 0.6.1 pin. Use the verified launcher for the chosen preview in both directions. Several different Alpha packages can report installation state `0.6.2`. The [earlier Alpha 1](../releases/active-projects.md#graphvon-062a1-release-notes) has its own wheel and record.
+
+For an [Alpha 5 trial](../releases/alpha-0.6.2a5.md#return), keep a verified original kit, the send policy and access to earlier feedback. Check whether the previous installer recognizes the proposed send hook. A [return with an Alpha 5 sender](../releases/alpha-0.6.2a5.md#return-with-a-separately-installed-send-hook) can leave that role pending. If a provider has to remain on a different release, agree that exception with its owner and verify it separately. Stop before a change that cannot preserve the required controls. Verify the [send hook and installation](../integrate/git.md#send) again after a return.
 
 <a id="full-upgrade"></a>
 
