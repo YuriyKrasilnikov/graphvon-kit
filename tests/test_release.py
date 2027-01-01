@@ -51,9 +51,11 @@ NOTICES = [
 # Keep the exact target and its channel independent of the package under test.
 REVIEWED_STABLE = ("0.6.1", "stable")
 FIRST_PREVIEW = ("0.6.2a1", "preview")
-REVIEWED_RELEASE = FIRST_PREVIEW
+SECOND_PREVIEW = ("0.6.2a2", "preview")
+REVIEWED_RELEASE = SECOND_PREVIEW
 STAGE_CASES = (
     (FIRST_PREVIEW[0], "0.6.2"),
+    (SECOND_PREVIEW[0], FIRST_PREVIEW[0]),
     ("0.6.2b1", "0.6.2a1"),
     ("0.6.2rc1", "0.6.2b1"),
     ("0.6.2", "0.6.2rc1"),
@@ -80,7 +82,8 @@ def check_recipient_examples(case, text, reviewed):
         case.assertRegex(commands, rf"(?<!\S)--{channel}[ \t]+{re.escape(version)}(?=\s|$)")
     # Numeric previews have their own recorded channel. An old example is
     # optional, and its presence says nothing about current availability.
-    for version, channel in sorted(required | {("0.5.1", "preview"), ("0.5.2", "preview")}):
+    previews = {FIRST_PREVIEW, SECOND_PREVIEW, ("0.5.1", "preview"), ("0.5.2", "preview")}
+    for version, channel in sorted(required | previews):
         other = {"stable": "preview", "preview": "stable"}[channel]
         case.assertNotRegex(examples, rf"--{other}(?:[ \t]+|=)[\"']?{re.escape(version)}[\"']?(?=\s|$)")
 
@@ -255,6 +258,13 @@ class DocumentationTests(unittest.TestCase):
                         (alpha, stable, "--stable 0.5.2")):
             with self.subTest(invalid=invalid), self.assertRaises(AssertionError):
                 check_recipient_examples(self, examples(*invalid), FIRST_PREVIEW)
+
+        second = "--preview 0.6.2a2"
+        check_recipient_examples(self, examples(second, stable, alpha), SECOND_PREVIEW)
+        for invalid in ((alpha, stable), (second, alpha), (second, stable, "--stable=0.6.2a2"),
+                        (second, stable, "--stable 0.6.2a1"), (second, stable, "--preview=0.6.1")):
+            with self.subTest(invalid=invalid), self.assertRaises(AssertionError):
+                check_recipient_examples(self, examples(*invalid), SECOND_PREVIEW)
 
     def test_workflow_preserves_the_complete_stage_in_headings_and_release_links(self):
         config = self.root / "pyproject.toml"

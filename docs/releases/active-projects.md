@@ -1,8 +1,78 @@
-# Graphvon 0.6.2a1 release notes
+# Graphvon 0.6.2a2 release notes
 
-**0.6.2a1 is an opt-in Alpha. 0.6.1 remains stable.** Stable updates
-skip this release. A change of package can require a new
-executable even when the stored data needs no conversion.
+**0.6.2a2 is an opt-in Alpha. Stable remains 0.6.1.** Choose
+`--preview 0.6.2a2` for this preview or `--stable 0.6.1` for the stable
+release. Verify the selected release record, archive, checksum and wheel
+before use.
+
+## Client-only transfers in linked worktrees
+
+The first Alpha could write the Codex registration and then block its own
+final check because the installation journal still showed a pending change.
+The second Alpha checks that exact change against the live profile and
+registered worktrees before completing the transfer.
+
+For an interrupted **direct** transfer from 0.6.0 or 0.6.1 to 0.6.2a1,
+keep the original installations, journal, selection and client settings.
+Recovery requires multiple registered worktrees, Codex as the only
+selected hook integration, no project pin or active Git handlers, and
+publication evidence for every changed file.
+Stop competing writers. Use a separately verified 0.6.2a2 interpreter for
+`graphvon.transition preview` with the original target bundle, `--to-python`
+for the original 0.6.2a1 interpreter and `--recovery-bundle` for 0.6.2a2.
+Follow the archive guide. Proceed only with a fresh approved `resume` plan
+that confirms the Codex change and lists only `confirm` or `reuse` effects.
+Verify the resulting installation with 0.6.2a1. Moving to 0.6.2a2 is a
+separate upgrade.
+
+## When the current version is uncertain
+
+An interrupted preparation can leave a saved pin and a project journal
+that identify different releases. `--check-update` keeps the comparison
+unavailable. When it can verify both private Git launchers, it can report
+their configured interpreter. Check actual execution separately. Preserve
+the files and resolve any mismatch with the installation owner before retrying.
+
+For a project-owned Git handler, `--full-upgrade` identifies conflicting
+hook paths, shared slots or a shared executor. Keep the existing checks
+in place and review the intended route with the hook owner.
+
+## Try the Alpha and return to stable
+
+Use the verified **0.6.2a2** `graphvon-obtain` launcher in both directions.
+Once the publisher confirms that all three assets for `v0.6.2a2` are available
+(archive, checksum and wheel), follow the installation guide to fetch the
+full REST release JSON for `v0.6.2a2` and save it as `$record`. Place the
+matching archive and checksum in `$supply`.
+Verify the tag, prerelease flag, source revision and both SHA-256 digests
+against the release record. Keep the launcher and PyYAML available offline.
+For a new test project, preview `graphvon-obtain --preview 0.6.2a2 --starter`
+with the same `--record` and `--offline` inputs. Add `--apply` only after
+reviewing the proposed changes.
+
+For a settled project pinned to 0.6.1 with the supplied local Git pair,
+keep the original installation and pin. Review the switch from the project root.
+
+```bash
+graphvon-obtain --switch --preview 0.6.2a2 --record "$record" --offline "$supply"
+```
+
+After trying the Alpha, review the return to the retained stable version.
+
+```bash
+graphvon-obtain --switch --stable 0.6.1
+```
+
+Each command first shows a plan. To apply either plan, pause competing
+writers, repeat that command with `--coordinated` and confirm `switch`.
+Check the active version and both Git events after each change. If a
+response is lost, inspect the actual selection and journal before retrying.
+
+## Graphvon 0.6.2a1 release notes
+
+The first Alpha introduced the distinction between package version and
+installation state. The `0.6.2` step in `plan.migration_path` can apply
+to both Alphas. Each package has its own tag, manifest and wheel.
 
 ## What to try in the Alpha
 
@@ -17,37 +87,6 @@ executable even when the stored data needs no conversion.
   new direct assignments and acceptance remain pending. A known effect can
   still be reconciled without repeating it. Installing the package alone
   does not connect your application.
-
-## Try the Alpha and return to stable
-
-Use the verified **0.6.2a1** `graphvon-obtain` launcher in both directions.
-Once the publisher confirms that all three assets for `v0.6.2a1` are available
-(archive, checksum and wheel), follow the installation guide to fetch the
-full REST release JSON for `v0.6.2a1` and save it as `$record`. Place the
-matching archive and checksum in `$supply`.
-Verify the tag, prerelease flag, source revision and both SHA-256 digests
-against the release record. Keep the launcher and PyYAML available offline.
-For a new test project, preview `graphvon-obtain --preview 0.6.2a1 --starter`
-with the same `--record` and `--offline` inputs. Add `--apply` only after
-reviewing the proposed changes.
-
-For a settled project pinned to 0.6.1 with the supplied local Git pair,
-keep the original installation and pin. Review the switch from the project root.
-
-```bash
-graphvon-obtain --switch --preview 0.6.2a1 --record "$record" --offline "$supply"
-```
-
-After trying the Alpha, review the return to the retained stable version.
-
-```bash
-graphvon-obtain --switch --stable 0.6.1
-```
-
-Each command first shows a plan. To apply either plan, pause competing
-writers, repeat that command with `--coordinated` and confirm `switch`.
-Check the active version and both Git events after each change. If a
-response is lost, inspect the actual selection and journal before retrying.
 
 ## Graphvon 0.6.1 release notes
 

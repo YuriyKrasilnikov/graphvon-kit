@@ -1,4 +1,6 @@
-# Graphvon 0.6.2a1 installation archive
+# Graphvon 0.6.2a2 installation archive
+
+<a id="graphvon-062a1-installation-archive"></a>
 
 <a id="graphvon-061-installation-archive"></a>
 
@@ -14,7 +16,9 @@
 
 Keep `--stable 0.6.1` for the stable release. To try the Alpha, follow
 [the explicit preview procedure](#bootstrap-an-exact-preview-with-standard-tools).
-It requires a separate verified release record and a 0.6.2a1 launcher.
+Use a separate verified release record and a 0.6.2a2 launcher for
+`--preview 0.6.2a2`. Keep the current selection if the project has not
+chosen a change.
 
 `v0.6.1` is stable. The older `v0.5.1` and `v0.5.2` remain previews. Confirm the
 channel, full source revision, archive and wheel digests against the
@@ -89,9 +93,9 @@ when changing to the receiving Git root.
 
 Compare the saved JSON with the trusted publisher's record.
 
-| REST field | Required value for stable 0.6.1 or Alpha 0.6.2a1 |
+| REST field | Required value for stable 0.6.1 or the selected Alpha |
 | --- | --- |
-| `tag_name` | Exactly `v0.6.1` for stable or `v0.6.2a1` for Alpha. |
+| `tag_name` | Exactly `v0.6.1` for stable, `v0.6.2a2` for the current preview or `v0.6.2a1` for the earlier preview. |
 | `draft`, `prerelease` | Boolean `false`, `false` for stable or `false`, `true` for Alpha. |
 | `html_url` | The approved `YuriyKrasilnikov/graphvon-kit` repository and this exact release tag. |
 | `body` | One **Verified inputs** section with the full **Source revision**, **Archive SHA-256** and **Wheel SHA-256** for this release. |
@@ -867,7 +871,7 @@ and check each project's independent pin, interpreter and active events.
 
 ## Bootstrap an exact preview with standard tools
 
-### Try Alpha 0.6.2a1
+### Try Alpha 0.6.2a2
 
 Use a separate empty download directory. Keep stable files, settings and
 pins intact. If you need an offline return, start with the verified
@@ -875,18 +879,18 @@ pins intact. If you need an offline return, start with the verified
 stable pin to restore.
 
 ```bash
-version=0.6.2a1
+version=0.6.2a2
 ```
 
 Follow [Save the REST release record](#save-the-rest-release-record)
 through the download step with this value. Require `tag_name` equal to
-`v0.6.2a1`, `draft` false and `prerelease` true. Read **Verified inputs**
+`v0.6.2a2`, `draft` false and `prerelease` true. Read **Verified inputs**
 for this exact tag. Stop if the record or any asset is unavailable.
-Check `graphvon-0.6.2a1.tar`, `graphvon-0.6.2a1.tar.sha256` and
-`graphvon-0.6.2a1-py3-none-any.whl` using
+Check `graphvon-0.6.2a2.tar`, `graphvon-0.6.2a2.tar.sha256` and
+`graphvon-0.6.2a2-py3-none-any.whl` using
 [the delivery checks](#check-the-delivery-before-installation). Follow
 [Install and preview](#install-and-preview) through the module and version
-check in a separate `candidate_env`. Require version `0.6.2a1`.
+check in a separate `candidate_env`. Require version `0.6.2a2`.
 
 Set `supply` to the absolute directory with the checked Alpha downloads
 and approved dependency wheels. Keep `record` and `candidate_env` as
@@ -895,7 +899,7 @@ absolute paths for this Alpha. Choose one procedure at the receiving Git root.
 **New project.** Preview the starter plan.
 
 ```bash
-"$candidate_env/bin/python" -I -B -m graphvon.obtain --preview 0.6.2a1 --starter \
+"$candidate_env/bin/python" -I -B -m graphvon.obtain --preview 0.6.2a2 --starter \
   --record "$record" --offline "$supply"
 ```
 
@@ -904,7 +908,7 @@ fresh plan. Follow [the first check](#review-and-run-the-first-check)
 for the selected files and Git index.
 
 ```bash
-"$candidate_env/bin/python" -I -B -m graphvon.obtain --preview 0.6.2a1 --starter \
+"$candidate_env/bin/python" -I -B -m graphvon.obtain --preview 0.6.2a2 --starter \
   --record "$record" --offline "$supply" --apply
 ```
 
@@ -917,17 +921,17 @@ any change. See [interrupted preparation](#resume-interrupted-preparation-or-swi
 if the version store lacks directory creation times.
 
 ```bash
-"$candidate_env/bin/python" -I -B -m graphvon.obtain --switch --preview 0.6.2a1 \
+"$candidate_env/bin/python" -I -B -m graphvon.obtain --switch --preview 0.6.2a2 \
   --record "$record" --offline "$supply"
 ```
 
 Review the exact source and target, interpreters, selection and effects.
 The installation state may be labelled `0.6.2`. The target package must
-still be `0.6.2a1` on the preview channel. After approval, run the next
+still be `0.6.2a2` on the preview channel. After approval, run the next
 command and type `switch` for the reviewed plan.
 
 ```bash
-"$candidate_env/bin/python" -I -B -m graphvon.obtain --switch --preview 0.6.2a1 \
+"$candidate_env/bin/python" -I -B -m graphvon.obtain --switch --preview 0.6.2a2 \
   --record "$record" --offline "$supply" --coordinated
 ```
 
@@ -936,7 +940,7 @@ path of an approved commit message. Check both Git events. Resolve any
 pending operation before changing direction.
 
 ```bash
-"$candidate_env/bin/python" -I -B -m graphvon.obtain --check-git --preview 0.6.2a1 --message "$message"
+"$candidate_env/bin/python" -I -B -m graphvon.obtain --check-git --preview 0.6.2a2 --message "$message"
 ```
 
 To return offline, keep using the verified Alpha launcher. Preview the
@@ -953,6 +957,64 @@ Check the active version and both events again after the return.
 ```bash
 "$candidate_env/bin/python" -I -B -m graphvon.obtain --check-git --stable 0.6.1 --message "$message"
 ```
+
+### Try Alpha 0.6.2a1
+
+For the earlier preview keep its own `v0.6.2a1` record, archive, checksum,
+wheel and guide. Use that guide's `--preview 0.6.2a1` commands with those
+files. Keep the selection unchanged unless the project chooses a change.
+
+### Recover a direct client switch to 0.6.2a1
+
+Use this only when a direct switch from 0.6.0 or 0.6.1 to 0.6.2a1
+published the selected files but left the version 2 journal pending.
+The separate 0.6.2a2 client can finish that original switch. The target
+remains 0.6.2a1.
+
+Require the original linked checkout with multiple registered worktrees,
+Codex selected and `handlers` set to `{}`. Stop for a pinned installation,
+a shared Git pair, active commit hooks, a configured hook path or hook
+commands. Keep the original journal, files and both installations intact.
+Wait for the previous writer to stop and pause other writers and consumers.
+
+Use absolute paths and the same base Python. Set `from_python` and
+`from_bundle` for the original stable installation, `a1_python` and
+`a1_bundle` for the original 0.6.2a1 target, and `a2_python` and
+`a2_bundle` for the separately verified 0.6.2a2 environment and extracted
+bundle. Each interpreter path ends in `bin/python`. Use the original
+`profile` and `codex_settings` inventory. At the original Git root run
+
+```bash
+recovery=(--from-python "$from_python" --from-bundle "$from_bundle"
+          --to-python "$a1_python" --bundle "$a1_bundle"
+          --recovery-bundle "$a2_bundle" --profile "$profile"
+          --codex-settings "$codex_settings")
+"$a2_python" -I -B -m graphvon.transition preview "${recovery[@]}"
+```
+
+Require `ready`, operation `resume`, the original `previous_plan` and a
+matching `recovery_client`. Check both endpoints and every effect. Only
+`confirm` and `reuse` qualify, including `confirm` for `codex`. If any
+evidence differs or a file still needs publication, stop and review the
+original operation with its owner. After approval enter the fresh
+preview's `plan_id` in the same shell.
+
+```bash
+read -r -p 'Approved recovery plan_id> ' plan_id &&
+"$a2_python" -I -B -m graphvon.transition resume "${recovery[@]}" \
+  --plan "$plan_id" --coordinated
+```
+
+After `done`, verify the original target.
+
+```bash
+"$a1_python" -I -B -m graphvon.adopt verify --bundle "$a1_bundle" \
+  --profile "$profile" --codex-settings "$codex_settings"
+```
+
+Expect `prepared`. Check actual client behavior separately. If the reply
+was lost, reconcile the journal and target before attempting recovery
+again. Keep the original selection on any uncertainty.
 
 ### Earlier previews
 
@@ -1305,7 +1367,7 @@ Verify both events in each affected worktree before resuming commits.
 
 **Version storage without directory creation time.** Check the version
 store separately from the checkout, especially on 9p. The published 0.6.1
-launcher lacks this recovery path. Use the verified 0.6.2a1 launcher for
+launcher lacks this recovery path. Keep the original verified Alpha launcher for
 `--switch` or `--full-upgrade` with a trusted target `--record`. For Alpha,
 start the forward switch from the verified 0.6.1 installation.
 To finish a pending switch to stable 0.6.1, keep its original target and

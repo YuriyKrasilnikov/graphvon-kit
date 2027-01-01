@@ -1,7 +1,8 @@
 """Offline transfer from a published installation to a local candidate.
 
-Use the original archived wheels and synthetic release records. These
-checks do not establish publication or recipient acceptance.
+Use original archives for released inputs and isolated local candidates.
+The Alpha round trip also consumes a saved REST response. Synthetic
+records do not establish publication or recipient acceptance.
 """
 
 from contextlib import chdir, redirect_stdout
@@ -22,18 +23,21 @@ from unittest.mock import patch
 
 import test_obtain as entry
 import test_transition as pair
-from graphvon import transition
+from graphvon import adopt, transition
 
 
 PRIOR = "0.5.1"
 DESTINATION = "0.6.0"
 ORDERED = "0.6.2"
+ALPHA = "0.6.2a1"
+ALPHA2 = "0.6.2a2"
+BETA = "0.6.2b1"
 SHARED = "0.5.0"
 
 
 @cache
-def candidate(version=DESTINATION):
-    return entry.fixture(version, False)
+def candidate(version=DESTINATION, *, preview=False):
+    return entry.fixture(version, preview)
 
 
 def reader(home):
@@ -464,6 +468,115 @@ _CONTRACTS += (_Contract("{cls.previous}", "{cls.destination}", _v2, _upgrade, _
         self.assertFalse(self.storage.exists())
 
 
+@unittest.skipUnless(os.environ.get("GRAPHVON_TEST_062A1_ARCHIVE"), "Supply the published 0.6.2a1 archive")
+class PublishedAlphaTests(_ObtainFixtures):
+    """Use the published Alpha 1 and its REST record. Alpha 2 is a local fixture."""
+
+    compare = entry.ObtainTests.compare
+    assert_active = entry.ObtainTests.assert_active
+
+    @classmethod
+    def setUpClass(cls):
+        archive = Path(os.environ["GRAPHVON_TEST_062A1_ARCHIVE"]).resolve(strict=True)
+        supplied = os.environ.get("GRAPHVON_TEST_062A1_RECORD")
+        record = Path(supplied) if supplied else archive.with_name("release.json")
+        if not supplied and not record.is_file():
+            raise unittest.SkipTest("Supply the Alpha REST response via GRAPHVON_TEST_062A1_RECORD or release.json")
+        cls.alpha_record = record.resolve(strict=True)
+        cls.preview = entry.original_fixture(ALPHA)
+        cls.alpha2 = candidate(ALPHA2, preview=True)
+        cls.cache = subprocess.check_output(["uv", "cache", "dir", "--no-config"], text=True).strip()
+
+    def test_published_alpha1_rejects_a_different_manifest_then_switches_to_alpha2_and_back(self):
+        # The fixture lays out the original tar and checksum. The CLI consumes
+        # the saved release response, whose assets can arrive in any order.
+        actual = entry.obtain.Release.select(json.loads(self.alpha_record.read_bytes()), ALPHA, True)
+        self.assertEqual(actual, entry.obtain.Release.select(self.preview[0], ALPHA, True))
+        registered = transition._DIRECT[ALPHA]
+        self.assertEqual((transition._PREVIEW_STATE[ALPHA], transition._PREVIEW_STATE[ALPHA2]), (ORDERED, ORDERED))
+        self.assertIs(registered.preview, True)
+        self.assertEqual(registered.archive, actual.archive_sha256)
+        self.assertEqual(registered.manifest, entry.build.sha256(self.preview[1]["manifest.json"]))
+        start = ("--preview", ALPHA, "--record", self.alpha_record)
+        self.call(*start, "--git", "--offline", self.supply, "--apply", reply="apply\n", status=1)
+        self.git(self.root, "add", "--", ".graphvon")
+        initial, = self.storage.iterdir()
+        self.assert_active(initial, start)
+        original = entry.snapshot(initial)
+        pin = entry.obtain._pin_identity(initial)
+        self.assertEqual(entry.obtain._record(initial, "pin.json")["release"], asdict(actual))
+        self.assertEqual(entry.build.sha256((initial / "bundle/manifest.json").read_bytes()), registered.manifest)
+        target_record = self.supply_release(self.alpha2)
+        target_manifest = entry.build.sha256(self.alpha2[1]["manifest.json"])
+        self.assertNotEqual(target_manifest, registered.manifest)
+        folder = initial.with_suffix(".versions")
+        updated = folder / ALPHA2
+
+        target_release = entry.obtain.Release.select(json.loads(target_record.read_bytes()), ALPHA2, True)
+        trusted = entry.obtain.read(target_record)
+        self.assertTrue(entry.obtain._live_preparation_release(actual, target_release, trusted))
+        self.assertFalse(entry.obtain._live_preparation_release(actual, target_release, None))
+
+        # Inject a byte change only when the migration reader reopens the
+        # original manifest. Neither the release registry nor the pin changes.
+        verify = entry.obtain._check_migration
+        original_read = adopt.read
+        manifest = initial / "bundle/manifest.json"
+
+        mismatched = []
+
+        def changed(path):
+            file = original_read(path)
+            if path == manifest:
+                mismatched.append(path)
+                return replace(file, data=file.data + b"\n")
+            return file
+
+        def recheck(*args, **kwargs):
+            with patch.object(adopt, "read", changed):
+                return verify(*args, **kwargs)
+
+        args = SimpleNamespace(switch=True, coordinated=True, version=ALPHA2, preview=True,
+                               offline=self.supply, record=target_record, git=False, profile=None)
+        with (patch.dict(os.environ, self.env, clear=True), chdir(self.root),
+              patch.object(entry.obtain, "_check_migration", recheck),
+              patch.object(Path, "mkdir", side_effect=AssertionError("unexpected preparation directory"))):
+            self._reject_unproved_switch(args, "published original kit")
+        self.assertIn(manifest, mismatched)
+        self.assertIs(transition._DIRECT[ALPHA], registered)
+        self.assertFalse(os.path.lexists(folder))
+        self.assertFalse(os.path.lexists(initial.with_suffix(".switch")))
+
+        target = ("--preview", ALPHA2, "--record", target_record)
+        for request, home, source, destination in (
+                (target, updated, registered.manifest, target_manifest),
+                (start, initial, target_manifest, registered.manifest)):
+            with self.subTest(version=request[1]):
+                result = (self.switch(*target, "--offline", self.supply) if home == updated else
+                          self.switch(*start[:2], repeat=True))
+                rows = [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
+                review, = [row for row in rows if "plan" in row]
+                plan = review["plan"]
+                self.assertEqual(plan["migration_path"], [ORDERED])
+                self.assertEqual((plan["from"]["version"], plan["to"]["version"]),
+                                 (ALPHA, ALPHA2) if home == updated else (ALPHA2, ALPHA))
+                self.assertEqual((plan["from"]["manifest"], plan["to"]["manifest"]), (source, destination))
+                self.assertEqual(review["executors"]["transition"], str(updated / "venv/bin/python"))
+                self.assertEqual(rows[-1]["status"], "switched")
+                self.assertEqual(rows[-1]["release"]["version"], request[1])
+                self.assertIs(rows[-1]["release"]["preview"], True)
+                self.assert_active(home, request)
+                choice = entry.obtain._Choice.load(initial)
+                self.assertEqual(choice.active, ALPHA2 if home == updated else "initial")
+                self.assertIsNone(choice.pending)
+                self.assertEqual(choice.pins, {"initial": pin, ALPHA2: entry.obtain._pin_identity(updated)})
+                self.assertEqual(entry.snapshot(initial), original)
+                self.assertEqual(set(self.storage.rglob("venv")), {initial / "venv", updated / "venv"})
+                if home == updated:
+                    self.supply.rename(self.base / "unavailable-supply")
+        self.assertEqual(entry.obtain._pin_identity(initial), pin)
+
+
 @unittest.skipUnless(os.environ.get("GRAPHVON_TEST_061_ARCHIVE"), "Supply the original stable 0.6.1 archive")
 class PreviewRouteTests(_ObtainFixtures):
     """Rehearse with isolated test kits. No synthetic record qualifies a publication."""
@@ -479,13 +592,16 @@ class PreviewRouteTests(_ObtainFixtures):
         head, guard, tail = source.rpartition('\nif __name__ == "__main__":')
         if not guard:
             raise AssertionError("Missing transition entry point")
-        # Each later fixture knows only the exact earlier test artifacts.
-        # No stage-specific transformation or embedded intermediate wheel.
+        # Alpha already has a published identity in the production reader.
+        # Extend only later test readers with unpublished fixture identities.
         cls.kits = {}
-        for version in ("0.6.2a1", "0.6.2b1", "0.6.2rc1", "0.6.2"):
-            preview = version != "0.6.2"
+        if os.environ.get("GRAPHVON_TEST_062A1_ARCHIVE"):
+            cls.kits[ALPHA] = entry.original_fixture(ALPHA)
+        for version in (BETA, "0.6.2rc1", ORDERED):
+            preview = version != ORDERED
             module = (head + guard + tail).encode()
-            kit = entry.fixture(version, preview, transition_source=module)
+            kit = (candidate(BETA, preview=True) if version == BETA else
+                   entry.fixture(version, preview, transition_source=module))
             cls.kits[version] = kit
             if preview:
                 manifest = entry.build.sha256(kit[1]["manifest.json"])
@@ -508,7 +624,7 @@ class PreviewRouteTests(_ObtainFixtures):
         # separate entry script. Real publications remain untouched.
         origins = {version: transition._Published(entry.build.sha256(files["manifest.json"]), True,
                                                   entry.build.sha256(archive))
-                   for version, (_, files, archive) in self.kits.items() if version != ORDERED}
+                   for version, (_, files, archive) in self.kits.items() if version not in (ALPHA, ORDERED)}
         self.enterContext(patch.dict(transition._DIRECT, origins))
         return initial
 
@@ -569,6 +685,7 @@ class PreviewRouteTests(_ObtainFixtures):
         self.assertEqual(set(self.storage.rglob("venv")), {initial / "venv",
                                                            initial.with_suffix(".versions") / ORDERED / "venv"})
 
+    @unittest.skipUnless(os.environ.get("GRAPHVON_TEST_062A1_ARCHIVE"), "Supply the published 0.6.2a1 archive")
     def test_missing_birth_checks_each_origin_and_resumes_the_exact_final_pin(self):
         initial = self._start_without_birth()
         folder = initial.with_suffix(".versions")
@@ -593,14 +710,6 @@ class PreviewRouteTests(_ObtainFixtures):
         self._switch_without_birth(initial, first, "0.6.1", alpha)
         old = entry.snapshot(folder / alpha)
         next_offer = self._offer_without_birth(rc)
-        # The same version label with a missing or different publication is insufficient.
-        with patch.dict(transition._DIRECT):
-            known = transition._DIRECT.pop(alpha)
-            self._reject_unproved_switch(next_offer, "publication and channel")
-            transition._DIRECT[alpha] = replace(known, archive="0" * 64)
-            self._reject_unproved_switch(next_offer, "published")
-            transition._DIRECT[alpha] = replace(known, preview=False)
-            self._reject_unproved_switch(next_offer, "channel|published")
         self._switch_without_birth(initial, next_offer, alpha, rc)
         self.assertFalse((self.supply / "graphvon-0.6.2b1.tar").exists())
         self.assertFalse((folder / "0.6.2b1").exists())
@@ -734,6 +843,14 @@ class PreviewRouteTests(_ObtainFixtures):
         folder = initial.with_suffix(".versions")
         before = entry.snapshot(self.root), entry.snapshot(folder / beta)
         args = self._offer_without_birth(rc)
+        # Vary only an unpublished fixture origin. Keep the published Alpha 1 entry intact.
+        with patch.dict(transition._DIRECT):
+            known = transition._DIRECT.pop(beta)
+            self._reject_unproved_switch(args, "publication and channel")
+            transition._DIRECT[beta] = replace(known, archive="0" * 64)
+            self._reject_unproved_switch(args, "published")
+            transition._DIRECT[beta] = replace(known, preview=False)
+            self._reject_unproved_switch(args, "channel|published")
         with (patch("builtins.input", return_value="switch"),
               patch.object(entry.obtain, "_save_record", side_effect=KeyboardInterrupt) as publish,
               self.assertRaises(KeyboardInterrupt)):
@@ -788,10 +905,12 @@ class PreviewRouteTests(_ObtainFixtures):
                 self.assertEqual(entry.snapshot(self.base), before)
                 selected = target
 
+    @unittest.skipUnless(os.environ.get("GRAPHVON_TEST_062A1_ARCHIVE"), "Supply the published 0.6.2a1 archive")
     def test_all_editions_use_their_own_executables_without_extra_state_steps(self):
         self._route((("0.6.2a1", "0.6.2a1"), ("0.6.2b1", "0.6.2b1"),
                      ("0.6.2rc1", "0.6.2rc1"), ("0.6.2", "0.6.2")))
 
+    @unittest.skipUnless(os.environ.get("GRAPHVON_TEST_062A1_ARCHIVE"), "Supply the published 0.6.2a1 archive")
     def test_skip_beta_then_move_rc_to_final_and_return_offline_to_alpha(self):
         self._route((("0.6.2a1", "0.6.2a1"), ("0.6.2rc1", "0.6.2rc1"),
                      ("0.6.2", "0.6.2"), ("0.6.2a1", "0.6.2")))

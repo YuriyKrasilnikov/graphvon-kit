@@ -2,7 +2,7 @@
 
 Graphvon helps a team turn a request into a task, choose checks and leave a result another contributor can verify. A new project can try the starter practices. An established project can fill one gap and keep its working checks.
 
-Graphvon 0.6.1 is the stable release. Choose `--stable 0.6.1` to install that exact version. A bare `--stable` can select a later stable release. Graphvon 0.6.2a1 is an opt-in alpha preview. To test the upgrade from a pinned 0.6.1 project, follow [Try the alpha preview](#try-the-alpha-preview).
+Graphvon 0.6.1 is the stable release. Choose `--stable 0.6.1` to install that exact version. A bare `--stable` can select a later stable release. Graphvon 0.6.2a2 is an opt-in alpha preview. To test the upgrade from a pinned 0.6.1 project, follow [Try the alpha preview](#try-the-alpha-preview).
 
 Version 0.6.0 remains an earlier stable release. All seven previews through 0.5.2 retain their original tags and channels. Installing a new launcher leaves each project's release selection in place.
 
@@ -53,12 +53,12 @@ Use the project's requirements, decisions and working checks. The [method starte
 
 The alpha adds a way to prepare a verified upgrade from 0.6.1 on supported Linux storage that lacks directory creation times. This example tests the switch and an offline return. Start with one worktree, a settled 0.6.1 pin and the supplied private Git pair. Keep the same project selection and base Python. For a shared executor or additional providers, first [review all selected providers](release/README.md#upgrade-the-selected-project).
 
-1. [Bootstrap an exact preview with standard tools](release/README.md#bootstrap-an-exact-preview-with-standard-tools). Require the published `v0.6.2a1` record with `draft: false` and `prerelease: true`. Verify `graphvon-0.6.2a1.tar`, `graphvon-0.6.2a1.tar.sha256` and `graphvon-0.6.2a1-py3-none-any.whl` against that release. Stop if any input is missing or differs.
-2. Set `alpha_python` to the absolute path of the Python interpreter in the verified 0.6.2a1 environment. Use this client in both directions. Keep separate absolute paths to each full REST record (`alpha_record`, `stable_record`) and each directory containing its archive, checksum and dependency wheels (`alpha_supply`, `stable_supply`). The `v0.6.1` record must have both `draft` and `prerelease` set to false.
+1. [Bootstrap an exact preview with standard tools](release/README.md#bootstrap-an-exact-preview-with-standard-tools). Require the published `v0.6.2a2` record with `draft: false` and `prerelease: true`. Verify `graphvon-0.6.2a2.tar`, `graphvon-0.6.2a2.tar.sha256` and `graphvon-0.6.2a2-py3-none-any.whl` against that release. Stop if any input is missing or differs.
+2. Set `alpha_python` to the absolute path of the Python interpreter in the verified 0.6.2a2 environment. Use this client in both directions. Keep separate absolute paths to each full REST record (`alpha_record`, `stable_record`) and each directory containing its archive, checksum and dependency wheels (`alpha_supply`, `stable_supply`). The `v0.6.1` record must have both `draft` and `prerelease` set to false.
 3. [Check storage and coordinate writers](release/README.md#check-storage-and-coordinate-writers). From the original Git root, preview the switch.
 
 ```bash
-"$alpha_python" -I -B -m graphvon.obtain --switch --preview 0.6.2a1 \
+"$alpha_python" -I -B -m graphvon.obtain --switch --preview 0.6.2a2 \
   --record "$alpha_record" --offline "$alpha_supply"
 ```
 
@@ -152,6 +152,8 @@ graphvon-obtain --check-git --preview 0.5.2 --message "$message"
 Keep both installations for another forward switch. Once the entry has recorded a pin, omit the manual installation inputs on the next switch. Recheck the selected clients, neighboring worktrees and project decisions in each direction before resuming. Keep later project decisions in force even when returning to an earlier tool.
 
 ### Resume an interrupted change
+
+If the project's selection is uncertain, leave it unchanged. For an interrupted direct Codex-only switch from 0.6.0 or 0.6.1 to `0.6.2a1` in linked worktrees, [review recovery with the separate 0.6.2a2 client](release/README.md#recover-a-direct-client-switch-to-062a1). The original target remains `0.6.2a1`.
 
 If `--switch` reports `switch waiting` after 240 seconds, the launcher is still waiting for a final response. Keep both supplies available. Wait for that process or press Ctrl-C to interrupt it. Do not start a second switch.
 
