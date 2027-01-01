@@ -18,6 +18,10 @@ Use `--stable 0.6.1` for this exact target. Bare `--stable` can select a later s
 
 For a settled version 2 journal with the supplied Git pair, 0.6.1 supports an [ordered switch](../operate/switch.md) from stable 0.6.0 and the six previews from 0.3.0 through 0.5.2. For example, starting from 0.5.0, the plan checks the intervening states in order. Intermediate kits need no download. Keep both endpoint installations for a return. Check [all selected providers](../operate/switch.md#full-upgrade) if other commands, client registrations or shared Git checks also serve the project.
 
+## What the Alpha 4 candidate adds
+
+[Alpha 0.6.2a4](alpha-0.6.2a4.md) describes how to [inspect and update selected local projects](../operate/manage.md). Wait for the matching publication and verified files before using that version. A site page alone cannot establish availability.
+
 ## When to try Alpha 3
 
 [Try Alpha 0.6.2a3](alpha-0.6.2a3.md) to compare a check's decision with what the recipient found. Collection is off by default. Each project can [review local feedback](../work/feedback.md) offline. Before approving a [file for a reader](../work/feedback.md#share), check its individual observations, links and any separately written description. Repeated observations can be recognized across files. Choose `--preview 0.6.2a3` only with the matching published inputs. Keep a settled Stable pin for an [offline return](alpha-0.6.2a3.md#return).
@@ -36,6 +40,7 @@ Match the exact tag to the release record you kept. Open `release/README.md` in 
 
 | Tag | Channel and starting point |
 | --- | --- |
+| `v0.6.2a3` | [Alpha 3](alpha-0.6.2a3.md). Use its verified interpreter and keep its offline supply for return. |
 | `v0.6.2a2` | [Alpha 2](alpha-0.6.2a2.md). Keep its interpreter for an eligible interrupted direct transfer to Alpha 1. |
 | `v0.6.2a1` | [Alpha 1 notes](active-projects.md#graphvon-062a1-release-notes). Preserve its inputs for an interrupted transfer. |
 | `v0.6.0` | Earlier stable. Keep its pin for an offline return. |

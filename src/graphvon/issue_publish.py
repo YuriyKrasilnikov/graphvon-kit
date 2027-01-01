@@ -10,7 +10,7 @@ import uuid
 
 from .contracts import Refusal, parse_json
 from .issue_check import absolute_path, check, read_text
-from .issue_contracts import obj, parse_project, text
+from .issue_contracts import label_name, obj, parse_project, text
 from .issue_records import advance, load_record, save_record
 
 
@@ -129,6 +129,19 @@ def _observe(native: Native, operation: dict, candidate: dict, evidence: str) ->
             observed["discrepancies"].append("object_identity")
         if value.get("title") != operation["payload"]["title"] or value.get("body") != operation["payload"]["body"]:
             observed["discrepancies"].append("object_content")
+        if "labels" in operation["payload"]:
+            # Read the current Issue, independently of the creation response.
+            try:
+                rows = value.get("labels")
+                if not isinstance(rows, list):
+                    raise Refusal("Native Issue labels are unavailable.")
+                names = [label_name(row.get("name") if isinstance(row, dict) else row) for row in rows]
+            except Refusal:
+                observed["discrepancies"].append("object_labels_unavailable")
+            else:
+                observed["object"]["labels"] = names
+                if not set(operation["payload"]["labels"]).issubset(names):
+                    observed["discrepancies"].append("object_labels")
     except (Refusal, KeyError, TypeError):
         observed["discrepancies"].append("object_unavailable")
     expected = operation["parent"]
@@ -222,16 +235,15 @@ def reconcile(request: dict, native_factory=Native) -> dict:
     operation = record.get("operation")
     if operation is None or operation["state"] not in {"sending", "observed", "confirmed"}:
         raise Refusal("No uncertain or observed operation is available to reconcile.")
+    prior = next((item for item in reversed(operation["observations"]) if "candidate" in item), None)
     candidate = request.get("candidate")
     evidence = request.get("resolution_evidence")
     if candidate is None:
         if evidence is not None:
             raise Refusal("Resolution evidence requires a native candidate.")
-        for prior in reversed(operation["observations"]):
-            if "candidate" in prior:
-                candidate = prior["candidate"]
-                evidence = prior["resolution_evidence"]
-                break
+        if prior is not None:
+            candidate = prior["candidate"]
+            evidence = prior["resolution_evidence"]
     else:
         text(evidence)
     if candidate is None:
@@ -240,6 +252,8 @@ def reconcile(request: dict, native_factory=Native) -> dict:
     if any(type(candidate[key]) is not int or candidate[key] <= 0 for key in ("number", "id")):
         raise Refusal("Invalid native candidate identity.")
     text(candidate["node_id"])
+    if prior is not None and candidate != prior["candidate"]:
+        raise Refusal("Reconcile the Issue already attributed to this operation.")
     observed = _observe(native_factory(operation["repository"]), operation, candidate, evidence)
     operation["observations"].append(observed)
     operation["state"] = "confirmed" if observed["complete"] else "observed"

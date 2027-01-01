@@ -547,7 +547,7 @@ def _selection_proof(value: object) -> bool:
             and (value[1] is None or is_digest(value[1])))
 
 
-_PREPARATION_EDITIONS = ("0.6.2a1", "0.6.2a2", "0.6.2a3", "0.6.2b1", "0.6.2rc1", "0.6.2")
+_PREPARATION_EDITIONS = ("0.6.2a1", "0.6.2a2", "0.6.2a3", "0.6.2a4", "0.6.2b1", "0.6.2rc1", "0.6.2")
 
 
 def _live_preparation_release(origin: Release | None, release: Release, trusted: File | None) -> bool:
@@ -2992,13 +2992,36 @@ class _FullUpgrade:
             self.saved = _change(self.path, None, File(canonical_json(data).encode(), 0o600),
                                  location="Project upgrade receipt", recheck=self.check)
 
+    def management_plan(self, *, fresh: bool) -> dict:
+        """Keep the native receipt intact. A disposable preview can recreate the initiating supply."""
+        providers = parse_json(canonical_json(self.plan))
+        del providers["scope"]["supply"]
+        if fresh and providers["shared"]:
+            member = providers["shared"]["members"][str(self.checkout.root)]
+            del member["seal"]
+            del member["selection"]
+        return {"providers": providers, "held": self.holds}
+
     def reconcile(self, choice: _Choice) -> int:
         if self.saved or self.plan["push"] or self.plan["shared"]:
-            if not _confirm(self.args, "upgrade"):
+            payload = None
+            if getattr(self.args, "_management", None) is not None:
+                release = asdict(self.target.release)
+                python = str(self.target.python)
+                shared = self.args.shared_python
+                payload = {"action": "reconcile", "source": release, "target": release,
+                           "entry": _entry_identity(), "keep": [str(self.target.home)], "plan": None,
+                           "executors": {"source": python, "target": python, "transition": None,
+                                         "shared": str(shared) if shared else None},
+                           **self.management_plan(fresh=False)}
+                if self.saved and self.resuming_group:
+                    payload["resume_receipt"] = stamp(self.saved)
+            if not _confirm_switch(self.args, "upgrade", payload):
                 return int(self.args.coordinated)
             with writer(self.checkout.git_dir):
                 choice.check()
                 self.recheck()
+                _before_write(self.args, "upgrade")
                 self.reserve()
         return self.finish(choice)
 
@@ -3017,6 +3040,11 @@ class _FullUpgrade:
         if self.args.coordinated:
             self.require_group()
         if self.plan["shared"]:
+            if getattr(self.args, "_management", None) is not None:
+                # The native group writer acquires its own locks for each participant.
+                with writer(self.checkout.common):
+                    current()
+                    _before_write(self.args, "shared")
             transfer_shared_profiles(self.checkout, self.trees, self.target.direct(), self.plan["shared"],
                                      self._participant, self.args.codex_settings, current)
             current()
@@ -3024,6 +3052,7 @@ class _FullUpgrade:
             self.require_group()
         if self.plan["push"]:
             with writer(self.checkout.common):
+                _before_write(self.args, "push")
                 transfer(self.checkout.common, self.plan["push"], recheck=current)
         if self.args.tool_owner and self.args.coordinated:
             current()
@@ -3042,9 +3071,16 @@ class _FullUpgrade:
                 self.require_group()
             current()
             if self.saved:
+                management = getattr(self.args, "_management", None)
+                if management is not None and self.plan["shared"]:
+                    # Keep the native recovery record until the group has durably acknowledged the handoff.
+                    management.publish_pair()
+                    current()
                 self.saved = _change(self.path, self.saved, None, location="Project upgrade receipt", recheck=current)
         if self.holds:
             result.update(complete=False, status="upgrade pending")
+        if getattr(self.args, "_management", None) is not None:
+            result["version"] = self.target.release.version
         print(canonical_json({**result, "release": asdict(self.target.release), "python": str(self.target.python),
                               "held": self.holds, "entry": _entry_identity()}))
         return 0 if result["complete"] else 1
@@ -3153,6 +3189,7 @@ def _verify_project_handlers(checkout: Checkout, selected: Selection, requiremen
 
 def _switch(args, checkout: Checkout, choice: _Choice, initial_fd: int, *,
             reference: bytes | None = None,
+            direct_basis: str | None = None,
             offer: tuple[Release, dict | None, File | None] | None = None) -> int:
     """Lock the original directory first in either direction, then additional supplies by version."""
     active = choice.active
@@ -3167,6 +3204,7 @@ def _switch(args, checkout: Checkout, choice: _Choice, initial_fd: int, *,
         if shared:
             shared_python = Path(shared["python"])
     full = getattr(args, "full_upgrade", False)
+    managed = getattr(args, "_management", None) is not None
     handoff = bool(settings_path or shared_python or checkout.shared or full)
 
     def controls():
@@ -3301,6 +3339,7 @@ def _switch(args, checkout: Checkout, choice: _Choice, initial_fd: int, *,
                 return upgrade.reconcile(choice)
             print(canonical_json({"status": "current", "entry": _entry_identity(),
                                   "project": str(checkout.root), "release": asdict(release),
+                                  **({"version": release.version} if managed else {}),
                                   "python": str(retained.python), "events": "not observed"}))
             return 0
 
@@ -3367,6 +3406,8 @@ def _switch(args, checkout: Checkout, choice: _Choice, initial_fd: int, *,
         choice = choice.discarded()
 
     if choice.staging and "discard" in choice.staging:
+        if managed:
+            raise Refusal("Finish the earlier preparation cleanup with its owner before a managed switch.")
         staged = choice.staging
         if (choice.preparing or choice.pending or key == "initial" or key in choice.pins
                 or staged["source"] != pin or staged["release"] != asdict(release)):
@@ -3474,6 +3515,8 @@ def _switch(args, checkout: Checkout, choice: _Choice, initial_fd: int, *,
 
             verify_empty()
             if borrowed:
+                if managed:
+                    raise Refusal("Review the existing empty preparation with its owner in the original checkout.")
                 print(canonical_json({"action": "review existing empty preparation", "project": str(checkout.root),
                                       "scope": choice.scope, "path": str(destination), "source": pin,
                                       "selection": digest(selection), "release": asdict(release),
@@ -3553,7 +3596,8 @@ def _switch(args, checkout: Checkout, choice: _Choice, initial_fd: int, *,
                     or choice.staging["seal"] != target.seal
                     or choice.staging["directory"] != list(_directory(destination))):
                 raise Refusal("Approved preparation differs from its creation record. Preserve both records.")
-            choice = choice.stage(None)
+            if not managed:
+                choice = choice.stage(None)
 
         def check_supplies() -> Preparation | None:
             if _preserved_slots(checkout, selected) != kept:
@@ -3622,10 +3666,15 @@ def _switch(args, checkout: Checkout, choice: _Choice, initial_fd: int, *,
                      "transition": sys.executable if entry_client or material_switch else str(client.python),
                      "shared": str(shared_python) if shared_python else None}
         upgrade = _FullUpgrade(args, checkout, choice, target, local_plan=plan) if full else None
-        print(canonical_json({"action": action, "source": asdict(source.release), "target": asdict(release),
-                              "entry": _entry_identity(), "executors": executors,
-                              "keep": [str(current), str(destination)], "plan": plan}), flush=True)
-        if not _confirm(args, "upgrade" if full else "switch"):
+        payload = {"action": action, "source": asdict(source.release), "target": asdict(release),
+                   "entry": _entry_identity(), "executors": executors,
+                   "keep": [str(current), str(destination)], "plan": plan}
+        if managed and reference is not None and direct_basis is not None:
+            payload["direct_basis"] = direct_basis
+        if managed and upgrade:
+            payload.update(upgrade.management_plan(fresh=fresh))
+        print(canonical_json(payload), flush=True)
+        if not _confirm_switch(args, "upgrade" if full else "switch", payload):
             return int(args.coordinated)
 
         if upgrade:
@@ -3639,6 +3688,9 @@ def _switch(args, checkout: Checkout, choice: _Choice, initial_fd: int, *,
             check()
             if upgrade:
                 upgrade.recheck()
+            _before_write(args, "switch")
+            if managed and choice.preparing and choice.staging:
+                choice = choice.stage(None)
             if choice.pending is None:
                 if fresh:
                     # Record the exact approval before creating a second pin.
@@ -3699,6 +3751,7 @@ def _switch(args, checkout: Checkout, choice: _Choice, initial_fd: int, *,
             return upgrade.finish(choice)
         print(canonical_json({"status": "switched", "entry": _entry_identity(),
                               "project": str(checkout.root), "release": asdict(release),
+                              **({"version": release.version} if managed else {}),
                               "python": str(target.python), "events": "not observed",
                               "retained": str(source.home), "reason": "return and other consumers",
                               "next": "Verify selected Git and client roles before resuming work."}))
@@ -3926,7 +3979,26 @@ def _finish(checkout: Checkout, home: Path, fd: int, receipt: dict, reviewed: di
     return 0
 
 
+def _before_write(args, phase: str) -> None:
+    management = getattr(args, "_management", None)
+    if management is not None:
+        management.before_write(phase)
+
+
+def _confirm_switch(args, decision: str, payload: dict | None) -> bool:
+    management = getattr(args, "_management", None)
+    if management is None:
+        return _confirm(args, decision)
+    if (not args.coordinated or not args.switch or payload is None
+            or decision != ("upgrade" if args.full_upgrade else "switch")):
+        raise Refusal("A managed switch requires its coordinated native plan.")
+    # The callback sees the exact offer but cannot mutate the native plan or its receipt.
+    return management.confirm(parse_json(canonical_json(payload))) is True
+
+
 def _confirm(args, decision: str) -> bool:
+    if getattr(args, "_management", None) is not None:
+        raise Refusal("This operation needs a separate decision outside the managed switch.")
     if not args.coordinated:
         print("Preview only. Coordinate all writers and consumers before using --coordinated.")
         return False
@@ -4965,9 +5037,13 @@ def _takeover(args, checkout: Checkout, choice: _Choice, missing: list[Path], *,
                 or os.getxattr(fd, PREPARATION) != marker):
             raise Refusal("Manual inputs changed. Review the original adoption before retrying.")
         source = replace(source, descriptor=fd, seal=source.observation())
+        direct_basis = None
         if "pin.json" not in os.listdir(fd):
             _save_record(choice.initial, fd, "pin.json",
                          {"release": asdict(release), "seal": source.seal, "manual": source.manual})
+            if descriptor is None:
+                # Bind the original inputs captured before copying the selection.
+                direct_basis = basis
         pin = _required_file(choice.initial / "pin.json")
         if ("instance" not in _record(choice.initial, "pin.json") or _pinned(choice.initial, fd) != source
                 or not same_file(saved, read(choice.initial / "selection.json"))
@@ -4977,7 +5053,7 @@ def _takeover(args, checkout: Checkout, choice: _Choice, missing: list[Path], *,
         print(canonical_json({"action": "take over the confirmed manual selection",
                               "python": str(source.python), "bundle": str(source.bundle),
                               "ownership": "Original supplies remain independently owned."}), flush=True)
-        return _switch(args, checkout, choice, fd, reference=marker, offer=offer)
+        return _switch(args, checkout, choice, fd, reference=marker, direct_basis=direct_basis, offer=offer)
 
 
 def _entry(args, checkout, home, descriptor, missing, choice) -> int:
@@ -5278,9 +5354,12 @@ def _recover(argv: list[str]) -> int:
     return 2
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, *, management=None) -> int:
     argv = sys.argv[1:] if argv is None else argv
-    if argv[:1] == ["--recover"]:
+    if management is None and argv[:1] == ["manage"]:
+        from graphvon import manage
+        return manage.main(argv[1:])
+    if management is None and argv[:1] == ["--recover"]:
         return _recover(argv[1:])
     parser = argparse.ArgumentParser(prog="graphvon-obtain", description=__doc__, allow_abbrev=False)
     parser.epilog = "For in-place direct 0.4.0 or 0.4.1 recovery, use graphvon-obtain --recover --help."
@@ -5340,6 +5419,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--coordinated", action="store_true",
                         help="offer confirmation after pausing all other consumers and writers")
     args = parser.parse_args(argv)
+    if management is not None:
+        if (not args.coordinated or not (args.switch or args.full_upgrade)
+                or not (args.stable or args.preview) or args.tool_owner or args.global_tool or args.tool_wheel):
+            parser.error("Management requires a coordinated switch or full upgrade to one exact release.")
+        args._management = management
     if not args.full_upgrade and (args.requirements or args.observations or args.target_shared_python
                                   or args.direct_participant
                                   or args.push_owner or args.tool_owner):

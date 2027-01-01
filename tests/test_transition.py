@@ -153,8 +153,9 @@ class MigrationTests(unittest.TestCase):
 
     def test_reviewed_editions_keep_one_state_and_change_the_exact_supply(self):
         t = self.module
-        versions = ("0.6.2a1", "0.6.2a2", "0.6.2a3", "0.6.2b1", "0.6.2rc1", "0.6.2")
-        for version, manifest in (("0.6.2a1", t.DIRECT_062A1), ("0.6.2a2", t.DIRECT_062A2)):
+        versions = ("0.6.2a1", "0.6.2a2", "0.6.2a3", "0.6.2a4", "0.6.2b1", "0.6.2rc1", "0.6.2")
+        for version, manifest in (("0.6.2a1", t.DIRECT_062A1), ("0.6.2a2", t.DIRECT_062A2),
+                                  ("0.6.2a3", t.DIRECT_062A3)):
             self.assertEqual(t._DIRECT[version].manifest, manifest)
             self.assertIs(t._DIRECT[version].preview, True)
             self.assertEqual(t._PREVIEW_STATE[version], "0.6.2")
@@ -179,13 +180,15 @@ class MigrationTests(unittest.TestCase):
                         self.assertEqual(t._migrate(path, self.entries, self.selection), self.entries)
         with self.assertRaises(t.Refusal):
             t._migration_path("0.6.2rc2", "0.6.2")
-        with patch.dict(t._DIRECT, {"0.6.2a2": replace(t._DIRECT["0.6.2a2"], preview=False)}):
-            with self.assertRaises(t.Refusal):
-                t._migration_path("0.6.2a2", "0.6.2a3")
-        with patch.dict(t._DIRECT, clear=False):
-            t._DIRECT.pop("0.6.2a2")
-            with self.assertRaises(t.Refusal):
-                t._migration_path("0.6.2a2", "0.6.2a3")
+        self.assertNotIn("0.6.2a4", t._DIRECT)
+        for previous, candidate in (("0.6.2a2", "0.6.2a3"), ("0.6.2a3", "0.6.2a4")):
+            with self.subTest(previous=previous), patch.dict(t._DIRECT):
+                t._DIRECT[previous] = replace(t._DIRECT[previous], preview=False)
+                with self.assertRaises(t.Refusal):
+                    t._migration_path(previous, candidate)
+                t._DIRECT.pop(previous)
+                with self.assertRaises(t.Refusal):
+                    t._migration_path(previous, candidate)
 
     def test_missing_late_step_prevents_even_the_first_conversion(self):
         t = self.module

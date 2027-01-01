@@ -179,7 +179,8 @@ class DistributionTests(unittest.TestCase):
     def test_wheel_payload_installed_bytes_and_import_origins_match_sources(self):
         sources = {p.name: p for p in self.sources.glob("*.py")}
         required = {"__init__.py", "method.py", "git_docs.py", "ai_docs.py",
-                    "adopt.py", "adoption_state.py"}
+                    "adopt.py", "adoption_state.py", "manage.py", "manage_store.py",
+                    "manage_status.py", "manage_transfer.py"}
         self.assertFalse(required.difference(sources), required.difference(sources))
         expected = {"graphvon/" + name for name in sources} | {"graphvon/LICENSE"}
         root_notice = self.metadata_prefix + "licenses/LICENSE"
@@ -549,6 +550,21 @@ class DistributionTests(unittest.TestCase):
         run("remove", "--plan", run("plan")["removal_id"], "--coordinated")
         self.assertFalse((project / "guide.md").exists())
 
+    def test_installed_manager_reads_an_empty_local_catalogue_through_both_interfaces(self):
+        # Use a fresh account for the caller. No registration or real project is needed.
+        self.environment.update(HOME=str(self.scratch), XDG_STATE_HOME=str(self.scratch / "state"))
+        for operation in ("list", "status"):
+            with self.subTest(operation=operation):
+                console = self.command("graphvon-obtain", "manage", operation)
+                module = subprocess.run(
+                    [sys.executable, "-I", "-B", "-m", "graphvon.manage", operation],
+                    cwd=self.scratch, env=self.environment, text=True, capture_output=True, timeout=20,
+                )
+                for result in (console, module):
+                    self.assertEqual(result.returncode, 0, result.stderr or result.stdout)
+                    self.assertEqual(json.loads(result.stdout)["projects"], [])
+                self.assertEqual(json.loads(console.stdout), json.loads(module.stdout))
+
     def test_all_existing_argument_interfaces_load_from_candidate_commands(self):
         cases = [
             ("graphvon-preflight", ("--help",), ("snapshot", "session-start")),
@@ -560,6 +576,7 @@ class DistributionTests(unittest.TestCase):
             ("graphvon-push", ("--help",), ("check", "install", "uninstall")),
             ("graphvon-push", ("check", "--help"), ("--policy", "--remote-name", "--remote-location")),
             ("graphvon-obtain", ("--help",), ("--starter", "--check-update", "--switch", "--check-git", "--message")),
+            ("graphvon-obtain", ("manage", "--help"), ("list", "status", "plan", "apply")),
         ]
         for name, arguments, required in cases:
             with self.subTest(command=name, arguments=arguments):

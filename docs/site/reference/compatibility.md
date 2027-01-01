@@ -7,6 +7,7 @@ When a command reports one release and a Git hook runs another, [check the relea
 | Where to look | What it identifies |
 | --- | --- |
 | `--stable 0.6.1` | That exact stable release. A bare `--stable` can select a later stable release. |
+| `--preview 0.6.2a4` | [Alpha 4 candidate](../releases/alpha-0.6.2a4.md). Use the management command only with this version’s verified environment and inputs. |
 | `--preview 0.6.2a3` | [Alpha 3](../releases/alpha-0.6.2a3.md) includes optional local feedback. It starts disabled. Use this release's own interpreter, record and supply. |
 | `--preview 0.6.2a2` | The opt-in Alpha 2 package. Use a launcher that understands this channel. Keep the [earlier Alpha](../releases/active-projects.md#graphvon-062a1-release-notes) with its own records. |
 | `plan.migration_path` | Ordered data states. A switch between these Alphas can show only `["0.6.2"]`. The package changes even with zero data conversions. |

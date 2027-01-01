@@ -17,7 +17,7 @@ from urllib.parse import quote
 
 from .contracts import Refusal, canonical_json, parse_json
 from .issue_contracts import (
-    ProjectBasis, Source, load_form, obj, parse_project, parse_proposal,
+    FormFinding, ProjectBasis, Source, load_form, obj, parse_project, parse_proposal,
     project_subject, proposal_subject, render, text, text_digest,
 )
 from .sources import _discussion, _pages, _remote_repository
@@ -233,8 +233,10 @@ def check(project: ProjectBasis, proposal: dict, mode: str, reader: SourceReader
                 if refs - trace_keys or set(obligation["fields"]) - allowed_fields:
                     coverage["findings"].append("trace_reference_mismatch")
             result["public_payload"] = payload
-        except Refusal:
+        except Refusal as error:
             shape["findings"].append("unsupported_or_invalid_form")
+            if isinstance(error, FormFinding):
+                shape["findings"].append(error.code)
     shape["status"] = "valid" if not shape["findings"] else "invalid"
     coverage["status"] = "consistent_with_assessed_basis" if not coverage["findings"] else "partial"
     if result["public_payload"] is not None:
