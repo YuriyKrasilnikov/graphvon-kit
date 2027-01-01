@@ -419,6 +419,47 @@ class ManageStatusTests(unittest.TestCase):
     def test_fourth_alpha_reader_needs_live_consent_and_intact_wheel(self):
         self.exercise_reader("0.6.2a4")
 
+    @unittest.skipUnless(os.environ.get("GRAPHVON_TEST_062A5_ARCHIVE"), "Supply the published fifth Alpha")
+    def test_fifth_alpha_reader_needs_live_consent_and_intact_wheel(self):
+        self.exercise_reader("0.6.2a5")
+
+    @unittest.skipUnless(os.environ.get("GRAPHVON_TEST_062A5_ARCHIVE"), "Supply the published fifth Alpha")
+    def test_fifth_alpha_append_before_file_stamp_holds_only_the_changed_snapshot(self):
+        python = self.previous_reader("0.6.2a5")
+        self.register(self.root, grants=["feedback"], feedback_python=python)
+        self.register(self.other, grants=["feedback"])
+        for action in ("enable", "grant"):
+            subprocess.run([python, "-I", "-B", "-m", "graphvon.feedback", action], check=True,
+                           cwd=self.root, env=self.env, capture_output=True, timeout=30)
+            feedback.configure(self.other, action)
+        original = status._source
+
+        def append_before_stamp(root, version):
+            # A normal automatic observation can succeed while the fifth
+            # Alpha still holds its shared consent lock after reading.
+            script = """
+from pathlib import Path
+from graphvon import feedback_store as store
+assert store.observe(Path.cwd(), "apply", "ok", 8) == "accepted"
+"""
+            subprocess.run([python, "-I", "-B", "-c", script], check=True, cwd=root,
+                           env=self.env, capture_output=True, timeout=30)
+            return original(root, version)
+
+        output = io.StringIO()
+        with patch.object(status, "_source", append_before_stamp), redirect_stdout(output):
+            self.assertEqual(manage.main(["feedback"]), 1)
+        first, other = json.loads(output.getvalue())["projects"]
+        self.assertEqual(first, {"name": "first", "status": "unavailable"})
+        self.assertEqual(other["status"], "available")
+        output = io.StringIO()
+        with redirect_stdout(output):
+            self.assertEqual(manage.main(["feedback"]), 0)
+        first, other = json.loads(output.getvalue())["projects"]
+        self.assertEqual(first["capacity"]["used"], first["summary"]["events"])
+        self.assertEqual(first["judgments"]["events_without_notes"], 1)
+        self.assertEqual(first["judgments"]["status"], "not_reported")
+
     def exercise_reader(self, version):
         python = self.previous_reader(version)
         row = self.register(self.root, feedback_python=python)
@@ -462,7 +503,10 @@ class ManageStatusTests(unittest.TestCase):
         for child in children:
             self.assertIsNotNone(child.returncode)
             self.assertTrue(child.stdin.closed and child.stdout.closed)
+        prepared = status.prepare_review(row, details=True)
         run("revoke")
+        with self.assertRaises(Refusal), prepared:
+            self.fail("a prepared summary cannot survive revocation")
         with self.assertRaises(Refusal):
             status.review_project(row)
         run("grant")
@@ -492,8 +536,16 @@ assert store.read(root)["incomplete"]
         changed, = json.loads(out.getvalue())["projects"]
         self.assertEqual(changed["capacity"]["used"], project["capacity"]["used"] + 3)
         self.assertEqual(changed["recording_coverage"], "incomplete")
-        self.assertIsNone(changed["judgments"]["mixed_events"])
-        self.assertIsNone(changed["judgments"]["events_with_notes"])
+        if version == "0.6.2a5":
+            local = json.loads(run("report").stdout)
+            for field in ("summary", "capacity", "recording_coverage", "judgments"):
+                self.assertEqual(changed[field], local[field])
+            self.assertEqual(changed["judgments"]["mixed_events"], 1)
+            self.assertEqual(changed["judgments"]["events_with_notes"], 1)
+            self.assertEqual(changed["judgments"]["events_without_notes"], 0)
+        else:
+            for field in ("mixed_events", "events_with_notes", "events_without_notes"):
+                self.assertIsNone(changed["judgments"][field])
         self.assertNotIn("PRIVATE NOTE", out.getvalue())
         self.assertNotIn("a" * 32, out.getvalue())
         module, = (python.parent.parent / "lib").glob("python*/site-packages/graphvon/feedback.py")

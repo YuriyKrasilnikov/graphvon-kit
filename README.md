@@ -1,10 +1,12 @@
-# Graphvon
+# Graphvon 0.6.2a6 Alpha
+
+<a id="graphvon"></a>
 
 Graphvon helps a team turn a request into a task, choose checks and leave a result another contributor can verify. A new project can try the starter practices. An established project can fill one gap and keep its working checks.
 
 Graphvon 0.6.1 is the stable release. Choose `--stable 0.6.1` to install that exact version. A bare `--stable` can select a later stable release.
 
-Graphvon 0.6.2a5 is an opt-in preview. Once its prerelease record and verified files are available, [try Alpha 5](#try-the-alpha-preview) from a pinned 0.6.1 project. For Alpha 4, use `--preview 0.6.2a4` with its own kit.
+Alpha 6 is an opt-in preview. [Try Alpha 6](#try-the-alpha-preview) with `--preview 0.6.2a6` and its verified release files. For Alpha 5, use `--preview 0.6.2a5` with its own kit.
 
 Version 0.6.0 remains an earlier stable release. All seven previews through 0.5.2 retain their original tags and channels. Installing a new launcher leaves each project's release selection in place.
 
@@ -13,6 +15,8 @@ Version 0.6.0 remains an earlier stable release. All seven previews through 0.5.
 **Feedback is off by default.** Since Alpha 3, a team can keep observations for one checkout outside its working tree, see which operation took time and explain a missed outcome to a reviewer offline. Each handoff requires a preview and approval. A shared description is written separately from the private note. Read [Optional project feedback](release/README.md#optional-project-feedback) before enabling it. A normal install, update or check needs no participation.
 
 **Investigate a significant outcome.** Ask the coordinator or another investigator to compare the actual result with the original request. The coordinator verifies the finding. If local feedback is enabled and authorized, record a useful note even if no matching event was retained. Identify rehearsals separately. The [method guide](docs/method/README.md#investigate-a-significant-outcome-before-recording-feedback) explains when to revisit a practice.
+
+**Review a project practice.** If your project requires a review, [record the decision](docs/method/README.md#review-a-local-practice-decision) with its owner, an alternative and a reason to keep or change the practice. Check the next comparable case and a valid case that should still pass. Feedback collection can stay off.
 
 - **New project** — [Preview the installation](#installation) and see a Git check refuse an incomplete change.
 - **Existing installation** — [Switch a pinned checkout](#switch-a-pinned-checkout) or [review all selected providers](release/README.md#upgrade-the-selected-project).
@@ -59,18 +63,18 @@ Use the project's requirements, decisions and working checks. The [method starte
 
 ## Try the alpha preview
 
-Use the following Alpha 5 instructions only after publication. Keep earlier inputs separate. If a managed installation changed after a Git operation, [inspect the send hook](release/README.md#protect-the-installation-used-for-git-checks) before switching.
+Keep each release's inputs separate. If a managed installation changed after a Git operation, [inspect the send hook](release/README.md#protect-the-installation-used-for-git-checks) first. For an affected Alpha 4 pin, [review the recovery conditions](release/README.md#review-an-affected-alpha-4-pin-with-alpha-6) before considering a switch.
 
-For a new project, [preview the Alpha 5 starter](release/README.md#try-alpha-062a5). A first installation has no earlier pin to restore.
+For a new project, [preview the Alpha 6 starter](release/README.md#verify-the-062a6-alpha). A first installation has no earlier pin to restore. If you already have a settled Alpha 5 pin, [review the Alpha 5 return procedure](release/README.md#verify-the-062a5-alpha) and keep the verified Alpha 6 client for both directions.
 
 The Alpha supports a verified upgrade from 0.6.1 on supported Linux storage that lacks directory creation times. This example tests the switch and an offline return. Start with one worktree, a settled 0.6.1 pin and the supplied private Git pair. Keep the same project selection and base Python. For a shared executor or additional providers, first [review all selected providers](release/README.md#upgrade-the-selected-project).
 
-1. [Bootstrap an exact preview with standard tools](release/README.md#bootstrap-an-exact-preview-with-standard-tools). Require the published `v0.6.2a5` record with `draft: false` and `prerelease: true`. Verify `graphvon-0.6.2a5.tar`, `graphvon-0.6.2a5.tar.sha256` and `graphvon-0.6.2a5-py3-none-any.whl` against that release. Compare the two copies of the wheel byte for byte. Stop on any missing input or mismatch.
-2. Set `alpha_python` to the absolute path of the Python interpreter in the verified 0.6.2a5 environment. Use this client in both directions. Keep separate absolute paths to each full REST record (`alpha_record`, `stable_record`) and each directory containing its archive, checksum and dependency wheels (`alpha_supply`, `stable_supply`). The `v0.6.1` record must have both `draft` and `prerelease` set to false.
+1. [Bootstrap an exact preview with standard tools](release/README.md#bootstrap-an-exact-preview-with-standard-tools). Require the published `v0.6.2a6` record with `draft: false` and `prerelease: true`. Verify `graphvon-0.6.2a6.tar`, `graphvon-0.6.2a6.tar.sha256` and `graphvon-0.6.2a6-py3-none-any.whl` against that release. Compare the two copies of the wheel byte for byte. Stop on any missing input or mismatch.
+2. Set `alpha_python` to the absolute path of the Python interpreter in the verified 0.6.2a6 environment. Use this client in both directions. Keep separate absolute paths to each full REST record (`alpha_record`, `stable_record`) and each directory containing its archive, checksum and dependency wheels (`alpha_supply`, `stable_supply`). The `v0.6.1` record must have both `draft` and `prerelease` set to false.
 3. [Check storage and coordinate writers](release/README.md#check-storage-and-coordinate-writers). From the original Git root, preview the switch.
 
 ```bash
-"$alpha_python" -I -B -m graphvon.obtain --switch --preview 0.6.2a5 \
+"$alpha_python" -I -B -m graphvon.obtain --switch --preview 0.6.2a6 \
   --record "$alpha_record" --offline "$alpha_supply"
 ```
 

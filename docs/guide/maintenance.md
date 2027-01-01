@@ -1,4 +1,6 @@
-# Maintain Graphvon 0.6.2a5 (Alpha)
+# Maintain Graphvon 0.6.2a6 (Alpha)
+
+<a id="maintain-graphvon-062a5-alpha"></a>
 
 <a id="maintain-graphvon-062a4-alpha-candidate"></a>
 
@@ -39,9 +41,16 @@ Start in the working directory where the next action will run. A shell command, 
 
 If a provider differs, [diagnose the missing or unexpected check](../operate/troubleshoot.md) before changing a selection. To [switch or return](../operate/switch.md), keep the working installation and its recovery inputs. After a lost reply, [resume from the last observed effect](../operate/interruption.md). For removal, [account for every consumer](../operate/withdraw.md).
 
+Alpha 6 checks each command launcher on `PATH` separately. Within one
+command inspection, launchers with the same absolute interpreter path
+share one package check. The second snapshot repeats that check. Virtual
+environments that share a base Python keep separate paths. After a
+change, inspect the commands again and compare the interpreter and entry
+point for each one.
+
 ## Try Alpha and return to stable
 
-For [Alpha 5](../releases/alpha-0.6.2a5.md), verify the published prerelease record and all three files before proceeding. For [Alpha 4](../releases/alpha-0.6.2a4.md) or [Alpha 3](../releases/alpha-0.6.2a3.md), use the corresponding guide and files.
+For [Alpha 6](../releases/alpha-0.6.2a6.md), verify the published prerelease record and all three files before proceeding. For [Alpha 5](../releases/alpha-0.6.2a5.md), [Alpha 4](../releases/alpha-0.6.2a4.md) or [Alpha 3](../releases/alpha-0.6.2a3.md), use the corresponding guide and files.
 
 The stable release remains 0.6.1. This example starts with an existing
 0.6.1 stable pin, a settled version 2 journal, one worktree, the supplied
@@ -51,7 +60,7 @@ stable pin by default. Keep any independent handlers, project materials
 and recovery records with their owners. Do not change a selection to
 fit this example.
 
-Use the [verified Alpha wheel and record](installation.md#try-graphvon-062a5)
+Use the [verified Alpha wheel and record](installation.md#try-graphvon-062a6)
 after the preview is available. Retain `alpha_wheel`, `alpha_record` and
 `alpha_supply` from that procedure. Use the same Linux base Python as
 the stable installation for `python_executable`. Keep both releases'
@@ -65,15 +74,15 @@ for this example and keep the same shell for the return.
 alpha=(uv tool run --offline --no-config --no-python-downloads
        --python "$python_executable" --from "$alpha_wheel")
 UV_FIND_LINKS="$alpha_supply" UV_NO_INDEX=1 "${alpha[@]}" \
-  graphvon-obtain --switch --preview 0.6.2a5 \
+  graphvon-obtain --switch --preview 0.6.2a6 \
   --record "$alpha_record" --offline "$alpha_supply"
 ```
 
 This previews the change. Compare `source`, `target`, `executors` and
 `plan.effects` with the approved inputs. Check that `source.version` is
-`0.6.1`, `target.version` is `0.6.2a5` and `target.preview` is `true`.
+`0.6.1`, `target.version` is `0.6.2a6` and `target.preview` is `true`.
 The `0.6.2` entry in `plan.migration_path` identifies the installation
-state. The package version remains `0.6.2a5`. Stop on any incompatible
+state. The package version remains `0.6.2a6`. Stop on any incompatible
 input or unexpected change.
 After approval repeat the command with `--coordinated` and type `switch`
 for the displayed plan. After `switched`, review the index and set
@@ -82,10 +91,10 @@ selected interpreter and both decisions.
 
 ```bash
 UV_FIND_LINKS="$alpha_supply" UV_NO_INDEX=1 "${alpha[@]}" \
-  graphvon-obtain --check-git --preview 0.6.2a5 --message "$message"
+  graphvon-obtain --check-git --preview 0.6.2a6 --message "$message"
 ```
 
-After switching, run `"$alpha_python" -I -B -m graphvon.feedback status` using the absolute path of the verified 0.6.2a5 interpreter as `alpha_python`. See [the first observation](../work/feedback.md#observe). Review the selected checkout separately. Keep existing recovery files for each earlier edition.
+After switching, run `"$alpha_python" -I -B -m graphvon.feedback status` using the absolute path of the verified 0.6.2a6 interpreter as `alpha_python`. See [the first observation](../work/feedback.md#observe). Review the selected checkout separately. Keep existing recovery files for each earlier edition.
 
 To preview a return without a download, retain both installations and
 use the same Alpha launcher. Only use this command for the original
@@ -118,6 +127,23 @@ is pending. Preserve an unconfirmed directory and consult its owner.
 For storage without directory creation time, keep the trusted target
 record available for a forward preparation from the original stable
 installation.
+
+## A managed Alpha 4 installation changed after a Git check
+
+First [preserve the original state](../operate/interruption.md#managed-cache). With an independently verified Alpha 6 client, [review the replacement procedure](../operate/interruption.md#recover-pin) for a supported active Alpha 4 pin. Keep the original permissions, policies and journal. Replacing the installation at the same version and upgrading it later require separate decisions. Leave the older send hook idle until a verified provider with the fix can handle it.
+
+## Return from an Alpha 6 trial to Alpha 5
+
+For an intact Alpha 5 pin with just the supplied Git pair, follow the [Alpha 6 trial procedure](../releases/alpha-0.6.2a6.md#return). Use the verified Alpha 6 launcher in both directions. Confirm the exact package versions even when both releases use the `0.6.2` installation state. Review the original installation, policies and grants for feedback or review before returning.
+
+To preview this return in the same Bash shell, keep the Alpha 6 `alpha` command array and `alpha_supply` from the [switch procedure](#try-alpha-and-return-to-stable). Use the original project root and retain both installations.
+
+```bash
+UV_FIND_LINKS="$alpha_supply" UV_NO_INDEX=1 "${alpha[@]}" \
+  graphvon-obtain --switch --preview 0.6.2a5
+```
+
+Check that the target is the retained Alpha 5 installation. Review and approve the reverse effects separately with `--coordinated` and `switch`. Verify the selected interpreter, both Git events and the earlier records. If the project uses a send hook, a client or a shared executor, [review all providers](../operate/switch.md#full-upgrade) before changing the selection.
 
 ## Return from an Alpha 5 trial to Alpha 4
 

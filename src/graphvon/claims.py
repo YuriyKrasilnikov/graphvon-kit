@@ -19,7 +19,7 @@ import os
 from pathlib import Path
 import sqlite3
 import stat
-from typing import Iterator
+from typing import Callable, Iterator
 import unicodedata
 from uuid import uuid4
 
@@ -230,19 +230,22 @@ class ClaimStore:
             return [dict(claim.record(), release=history.releases.get(attempt))
                     for attempt, claim in history.attempts.items()]
 
-    def _append(self, claim: Claim, release: dict | None) -> None:
+    def _append(self, claim: Claim, release: dict | None,
+                recheck: Callable[[], None] | None = None) -> None:
         if type(claim) is not Claim:
             raise Refusal("Supply an exact claim.")
         with _transaction(self.path) as (db, file_id):
             history = self._history(db, file_id)
             history.apply(claim, release)
+            if recheck is not None:
+                recheck()
             db.execute("INSERT INTO events (claim, release) VALUES (?, ?)",
                        (canonical_json(claim.record()), None if release is None else canonical_json(release)))
             db.execute("UPDATE source SET total = total + 1")
 
-    def claim(self, claim: Claim) -> None:
-        """Return only for the one new reservation. Replays raise Refusal."""
-        self._append(claim, None)
+    def claim(self, claim: Claim, *, recheck: Callable[[], None] | None = None) -> None:
+        """Recheck any scoped decision under the writer immediately before recording the claim."""
+        self._append(claim, None, recheck)
 
     def release(self, claim: Claim, *, outcome: str, writer_stopped: bool,
                 no_delayed_delivery: bool, evidence: str) -> None:

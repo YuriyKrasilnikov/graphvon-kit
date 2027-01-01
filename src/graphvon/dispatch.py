@@ -14,6 +14,7 @@ from dataclasses import asdict, dataclass, replace
 from graphlib import TopologicalSorter
 import re
 from typing import Literal, Protocol
+import unicodedata
 
 from .claims import Claim, ClaimStore
 from .contracts import Refusal, canonical_json, parse_json
@@ -126,6 +127,62 @@ def practice_subject(rule: PracticeRequirement) -> str:
     return identity("graphvon.dispatch.practice.v1", [
         rule.project, rule.service, rule.scope, rule.operation, rule.requirement, rule.applicability,
     ])
+
+
+_SCOPE = ("project", "action", "owner", "recipient", "requirement", "revision")
+_RULE = {*_SCOPE, "reviewer", "decision", "receipt"}
+
+
+def _practice_name(value):
+    return _text(value) and value == value.strip() and unicodedata.is_normalized("NFC", value)
+
+
+def practice_basis(rule: dict) -> str:
+    """Identify the owner's service operation independently of the proposed practice."""
+    if not isinstance(rule, dict) or rule.keys() not in (set(_SCOPE), _RULE):
+        raise Refusal("Supply the exact project practice scope.")
+    for name in _SCOPE:
+        if not _practice_name(rule[name]):
+            raise Refusal("Use normalized, trimmed project practice scope fields.")
+    return identity("graphvon.practice.scope.v1", [rule[name] for name in _SCOPE])
+
+
+def practice_rule(inventory: dict, source: str, claim: Claim) -> dict:
+    """Select an explicit owner rule for a reservation, including a declared exception."""
+    fields(inventory, {"version", "source", "actions"})
+    if (type(inventory["version"]) is not int or inventory["version"] != 1
+            or inventory["source"] != source or not isinstance(inventory["actions"], list)):
+        raise Refusal("Restore the approved inventory for this reservation source.")
+    matches = [r for r in inventory["actions"] if isinstance(r, dict)
+               and (r.get("project"), r.get("action")) == (claim.project, claim.action)]
+    if len(matches) != 1:
+        raise Refusal("Have the project owner identify this action exactly once in the independent inventory.")
+    rule = matches[0]
+    if rule.get("recipient") != claim.recipient or not _practice_name(rule.get("owner")):
+        raise Refusal("Check the responsible owner and intended recipient for this action.")
+    if rule.get("requirement") is None:
+        fields(rule, {"project", "action", "owner", "recipient", "requirement"})
+    else:
+        fields(rule, _RULE)
+        practice_basis(rule)
+        if (not _practice_name(rule["reviewer"]) or rule["reviewer"] in (claim.worker, rule["owner"])
+                or claim.worker == rule["owner"]):
+            raise Refusal("Require a decision owner and an independent reviewer separate from the worker.")
+    return rule
+
+
+def practice_claim(claim: Claim, rule: dict, decision: dict) -> Claim:
+    """Bind a local decision to this attempt without changing its delivery intent."""
+    from .learning import practice_decision
+
+    checked = practice_decision(decision)
+    if (decision["basis"] != practice_basis(rule) or checked["receipt"] != rule["receipt"]
+            or any(decision[k] != rule[k] for k in ("owner", "recipient", "requirement"))):
+        raise Refusal("The practice or its scope has changed. Obtain a current independent decision.")
+    if decision["support"] != "observed":
+        raise Refusal("Verify the reported or unknown observation before reserving this operation.")
+    binding = identity("graphvon.practice.claim.v1", [claim.record(), rule["reviewer"], checked["receipt"]])
+    return replace(claim, basis=canonical_json({"prior": claim.basis, "practice": binding}))
 
 
 class Client(Protocol):

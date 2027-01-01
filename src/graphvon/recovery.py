@@ -1,19 +1,29 @@
-"""Explicitly accept current direct-installation instances without inferring continuity."""
+"""Review direct installations and recover a changed installation from verified inputs."""
 
 from __future__ import annotations
 
-from base64 import b64decode, b64encode
+from argparse import Namespace
+from base64 import b64decode, b64encode, urlsafe_b64encode
 from contextlib import ExitStack
 from copy import deepcopy
+import ctypes
 from dataclasses import asdict, dataclass
+import errno
+from hashlib import sha256
+from importlib._bootstrap_external import _code_to_timestamp_pyc
+from importlib.util import cache_from_source
+import json
 import os
 from pathlib import Path
 import stat
+import sys
+import tempfile
 from typing import Protocol
+from zipfile import ZipFile
 
 from .adopt import CODEX, NOTICE, Bundle, Checkout, Item, Plan, Runtime, Selection, _git, _settings_paths
 from .adoption_state import (
-    EVENTS, File, Journal, SharedPair, _birth, _change, checkout_identity, inspect_destination, is_digest,
+    EVENTS, File, Journal, SharedPair, _birth, _change, checkout_identity, digest, inspect_destination, is_digest,
     read, same_file, stamp, writer,
 )
 from .contracts import Refusal, canonical_json, content_digest, parse_json
@@ -818,3 +828,535 @@ def recover_shared(root: Path, bundle: Path, python: Path, profiles: list[tuple[
     return {**result, "shared_executor": review.basis["executor"], "manifest": review.manifest,
             "selections": review.basis["selections"],
             "inactive": sorted(str(root) for root in review.registered if root not in review.selected)}
+
+
+# A retained 0.6.2a4 installation may have changed when its own pre-push
+# launcher imported modules. The aggregate seal cannot establish the original
+# inode times. Build a new instance. Never "repair" the old seal or run it.
+_A4 = "0.6.2a4"
+
+
+def _pin_tree(folder: Path, *, without_pin: bool = False) -> tuple[dict, str]:
+    """Bind nodes and bytes independently of the enclosing directory's name."""
+    entries, observed = {}, {}
+    for item in folder.rglob("*"):
+        name = item.relative_to(folder)
+        if without_pin and name == Path("pin.json"):
+            continue
+        info = item.lstat()
+        if info.st_uid != os.geteuid() or info.st_mode & 0o7000:
+            raise Refusal("Unexpected installation owner or permissions. Keep the original installation.")
+        if stat.S_ISDIR(info.st_mode):
+            value = None
+        elif stat.S_ISLNK(info.st_mode) and info.st_nlink == 1:
+            value = os.readlink(item)
+        elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+            value = digest(item.read_bytes())
+        else:
+            raise Refusal("Unexpected installation entry or link. Preserve it and inspect its owner.")
+        entries[name] = (info.st_mode, value)
+        observed[str(name)] = [info.st_mode, info.st_gid, info.st_dev, info.st_ino, info.st_ctime_ns, value]
+    return entries, content_digest(observed)
+
+
+def _record_value(raw: bytes) -> bytes:
+    return b"sha256=" + urlsafe_b64encode(sha256(raw).digest()).rstrip(b"=") + b"," + str(len(raw)).encode()
+
+
+def _comparison_tree(folder: Path, entries: dict, yaml: Path) -> dict:
+    """Compare installer timestamps only after verifying the original bytes and each RECORD."""
+    site, = (folder / "venv/lib").glob("python*/site-packages")
+    result = entries.copy()
+    for name in (f"graphvon-{_A4}", "pyyaml-" + yaml.name.split("-")[1]):
+        package = site / (name + ".dist-info")
+        cache, record = package / "uv_cache.json", package / "RECORD"
+        raw, rows = _required(cache).data, _required(record).data
+        parsed = parse_json(raw.decode())
+        timestamp = parsed.get("timestamp") if isinstance(parsed, dict) else None
+        if (not isinstance(timestamp, dict) or set(timestamp) != {"secs_since_epoch", "nanos_since_epoch"}
+                or any(type(v) is not int or v < 0 for v in timestamp.values())
+                or timestamp["nanos_since_epoch"] >= 10**9
+                or json.dumps(parsed, separators=(",", ":")).encode() != raw):
+            raise Refusal("Unexpected installer timestamp format. Keep the original installation.")
+        entry = str(cache.relative_to(site)).encode() + b","
+        expected = entry + _record_value(raw) + b"\n"
+        if [row for row in rows.splitlines(keepends=True) if row.startswith(entry)] != [expected]:
+            raise Refusal("The installer RECORD does not verify the cache descriptor. Preserve both inputs.")
+        # Keep every other byte, including the position of the row. No
+        # descriptor, file time or persisted observation is changed here.
+        parsed["timestamp"] = None
+        for path, original, comparable in (
+                (cache, raw, json.dumps(parsed, separators=(",", ":")).encode()),
+                (record, rows, rows.replace(expected, entry + b"verified\n"))):
+            key = path.relative_to(folder)
+            mode, observed = entries[key]
+            if observed != digest(original):
+                raise Refusal("The installer metadata changed. Review both supplies again.")
+            result[key] = mode, digest(comparable)
+    return result
+
+
+def _locate_fresh(ready: Path, home: Path) -> None:
+    """Project only uv's generated absolute paths in the new, unused environment."""
+    site, = (ready / "venv/lib").glob("python*/site-packages")
+    info = site / f"graphvon-{_A4}.dist-info"
+    record = info / "RECORD"
+    rows = record.read_bytes()
+    scripts = ready / "venv/bin"
+    before, after = os.fsencode(ready), os.fsencode(home)
+    # Preserve the generator's choice between a shebang and a shell trampoline.
+    if len(before) != len(after):
+        raise Refusal("Cannot reproduce the installed launcher layout. Keep the original installation.")
+    for path in (*scripts.glob("activate*"), *scripts.glob("graphvon-*"), info / "direct_url.json"):
+        original = _required(path)
+        if path.name == "direct_url.json":
+            updated = original.data.replace(ready.as_uri().encode(), home.as_uri().encode())
+        else:
+            updated = original.data.replace(before, after)
+        if original.data == updated:
+            continue
+        _change(path, original, File(updated, original.mode), location="New launcher location")
+        if path.name.startswith("activate"):
+            continue
+        entry = (f"../../../bin/{path.name}" if path.parent == scripts
+                 else str(path.relative_to(site))).encode() + b","
+        expected = entry + _record_value(original.data) + b"\n"
+        if rows.count(expected) != 1:
+            raise Refusal("Unrecognized installer RECORD. Use the original installer and verified release.")
+        rows = rows.replace(expected, entry + _record_value(updated) + b"\n")
+    before_record = _required(record)
+    _change(record, before_record, File(rows, before_record.mode), location="New installer RECORD")
+
+
+def _cache_delta(home: Path, fresh: Path, actual: dict, clean: dict) -> list[str]:
+    """Compile trusted sources as data. Never import or deserialize a surviving cache."""
+    extra = actual.keys() - clean.keys() - {Path("pin.json")}
+    if not extra or any(actual.get(key) != value for key, value in clean.items()):
+        raise Refusal("The installation differs beyond generated bytecode. Preserve the files and review providers.")
+    site, = (fresh / "venv/lib").glob("python*/site-packages")
+    allowed, compiled = set(), {}
+    for source in [site / "_virtualenv.py", *(site / "graphvon").glob("*.py"),
+                   *(site / "yaml").glob("*.py")]:
+        relative = source.relative_to(fresh)
+        path = home / relative
+        name = Path(cache_from_source(str(path))).relative_to(home)
+        if name not in extra:
+            continue
+        if not stat.S_ISREG(actual[name][0]) or actual[name][0] & 0o1133:
+            raise Refusal("Unexpected bytecode mode. Preserve the original files.")
+        info = path.stat()
+        # Keep the source loader's reference during serialization. CPython
+        # can otherwise borrow a lone local and emit a different reference tag.
+        code = compiled[name] = compile(source.read_bytes(), str(path), "exec", dont_inherit=True)
+        data = _code_to_timestamp_pyc(code, int(info.st_mtime), info.st_size)
+        if actual[name][1] != digest(data):
+            raise Refusal("Unverified bytecode. Preserve the original files and review their source.")
+        allowed.update((name.parent, name))
+    if allowed != extra or not any(p.name.startswith("push_installation.") for p in allowed):
+        raise Refusal("Unexpected inventory change. Only the earlier send hook's bytecode is supported.")
+    return sorted(map(str, allowed))
+
+
+def _members(checkout: Checkout, bundle: Bundle) -> dict:
+    """Verify the selected common command without starting a registered interpreter."""
+    pair = SharedPair(checkout.common)
+    if not pair.entries:
+        if checkout.shared or len(checkout.roots) != 1:
+            raise Refusal("Reconcile the shared pair with its owners before recovery.")
+        return {}
+    pair.check_current()
+    pair.check_slots()
+    if pair.phase != "installed":
+        raise Refusal("Resolve the common Git operation before recovery.")
+    profile = parse_json(_required(checkout.profile).data.decode())
+    shared = profile["shared_executor"]
+    python = Path(shared["python"])
+    package = Path(shared["package"])
+    if (python.parent.parent != package.parents[3] or
+            any(python.is_relative_to(root) for root in checkout.roots)):
+        raise Refusal("Keep the verified shared Git provider outside the local installations.")
+    runtime = Runtime(_A4, package, str(python))
+    proof = Installation(bundle.folder, runtime).observe(True, materials=True)
+    # The input archive moves, the executor does not. Its location and
+    # modules remain independently bound to the installed shared identity.
+    proof["location"] = runtime.locations()
+    members, snapshots = {}, {}
+    for root in checkout.roots:
+        tree = Checkout.discover(root, registrations=checkout.roots)
+        local = Journal(root, tree.git_dir)
+        if tree.common != checkout.common or tree.configured:
+            raise Refusal("Review the registered Git directories and their effective slots.")
+        if not pair.selected(local):
+            if read(tree.profile) or "profile" in local.entries:
+                raise Refusal("Unconfirmed neighboring selection. Resolve its registration first.")
+        else:
+            data = parse_json(_required(tree.profile).data.decode())
+            if any(data.get(key) != profile.get(key) for key in ("handlers", "shared_executor", "shared_git")):
+                raise Refusal("The recorded common Git executors differ. Verify every selected profile.")
+            members.update(pair.dependency(local))
+        snapshots[str(root)] = [checkout_identity(root, tree.git_dir), stamp(read(local.path)),
+                                stamp(read(tree.profile))]
+    if members != pair.members:
+        raise Refusal("Restore every registered Git consumer before recovery.")
+    return {"participants": snapshots, "executor": proof, "pair": stamp(read(pair.path))}
+
+
+def _noreplace(parent: int, source: str, destination: int, target: str) -> int:
+    rename = getattr(ctypes.CDLL(None, use_errno=True), "renameat2", None)
+    if not rename:
+        return errno.ENOSYS
+    if rename(parent, os.fsencode(source), destination, os.fsencode(target), 1):
+        return ctypes.get_errno() or errno.EIO
+    return 0
+
+
+def _move_instance(source: Path, target: Path, *, moving: ExitStack | None = None) -> None:
+    """Publish under the coordinated writer. Never adopt an earlier reservation."""
+    if source.is_relative_to(target) or target.is_relative_to(source):
+        raise Refusal("Recovery requires distinct non-overlapping directories.")
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    message = ("Unconfirmed recovery move. Preserve both directories. Review their names and ownership "
+               "before repeating the approved plan. An interrupted reservation needs its owner's review.")
+    with ExitStack() as handles:
+        def opened(path, parent=None, *, stack=handles):
+            fd = os.open(path, flags, dir_fd=parent)
+            stack.callback(os.close, fd)
+            return fd
+
+        def matches(fd, path, parent=None):
+            held = os.fstat(fd)
+            named = os.stat(path, dir_fd=parent, follow_symlinks=False)
+            return (held.st_uid == os.geteuid() and not held.st_mode & 0o022
+                    and os.path.samestat(held, named))
+
+        try:
+            first, last = opened(source.parent), opened(target.parent)
+            origin_handles = handles.enter_context(ExitStack())
+            origin = opened(source.name, first, stack=origin_handles)
+            before = os.fstat(origin)
+
+            def check():
+                if (os.fstat(first).st_dev != os.fstat(last).st_dev
+                        or not matches(first, source.parent) or not matches(last, target.parent)
+                        or not matches(origin, source.name, first)):
+                    raise Refusal(message)
+
+            check()
+            error = _noreplace(first, source.name, last, target.name)
+            if error:
+                if error not in (errno.ENOSYS, errno.EOPNOTSUPP, errno.EINVAL):
+                    raise Refusal(f"{message} Native move error: {errno.errorcode.get(error, error)}.")
+                # Some filesystems reject the NOREPLACE flag. Exclusively
+                # reserve the destination ourselves while the private writer
+                # holds the group pause. A lost reservation is never reused.
+                check()
+                os.mkdir(target.name, mode=0o700, dir_fd=last)
+                slot = opened(target.name, last)
+                reserved = os.fstat(slot)
+                os.fsync(last)
+                check()
+                if (stat.S_IMODE(reserved.st_mode) != 0o700 or os.listdir(slot)
+                        or os.fstat(slot).st_ctime_ns != reserved.st_ctime_ns
+                        or not matches(slot, target.name, last)):
+                    raise Refusal(message)
+                os.rename(source.name, target.name, src_dir_fd=first, dst_dir_fd=last)
+            os.fsync(last)
+            os.fsync(first)
+            # On 9p the source descriptor may go stale and the new name
+            # can remain unavailable until it closes. Keep both parent
+            # writers throughout. Reopen and prove the destination itself.
+            origin_handles.close()
+            if moving is not None:
+                moving.close()
+            current = opened(target.name, last)
+            if (not matches(first, source.parent) or not matches(last, target.parent)
+                    or not matches(current, target.name, last)
+                    or not os.path.samestat(before, os.fstat(current))):
+                raise Refusal(message)
+            try:
+                os.stat(source.name, dir_fd=first, follow_symlinks=False)
+            except FileNotFoundError:
+                return
+            raise Refusal(message)
+        except OSError as exc:
+            raise Refusal(f"{message} Directory error: {errno.errorcode.get(exc.errno, exc.errno)}.") from exc
+
+
+class _PinRepair:
+    """One recovery per selected original. The old pin is evidence, never a source of code."""
+
+    def __init__(self, checkout: Checkout, record: Path, offline: Path, profile: Path):
+        from . import obtain
+
+        self.checkout = checkout
+        self.scope = obtain._scope(checkout)
+        self.storage = Path.home() / ".local/share/graphvon/releases"
+        self.initial = self.storage / self.scope
+        self.choice = obtain._Choice.load(self.initial)
+        self.home = self.choice.home(self.choice.active)
+        self.guard = self.storage / (self.scope + ".a4-recovery")
+        self.prior = self.guard / "original"
+        self.record, self.offline, self.profile = record, offline, profile
+        self.release = obtain.Release.select(parse_json(_required(record).data.decode()), _A4, True)
+        self.archive = offline / self.release.archive
+        if (not sys.flags.isolated or not sys.flags.dont_write_bytecode
+                or self.choice.active not in ("initial", _A4)
+                or any(path.resolve().is_relative_to(self.home) or path.resolve().is_relative_to(self.guard)
+                       for path in (record, offline, profile, Path(__file__)))
+                or Path(sys.executable).is_relative_to(self.home)
+                or self.storage.is_relative_to(checkout.root) or self.storage.is_relative_to(checkout.git_dir)
+                or self.storage.lstat().st_uid != os.geteuid() or self.storage.lstat().st_mode & 0o022):
+            raise Refusal("Use an isolated, independent release client, archive and original selection outside the pin.")
+        selected = obtain._git_selection(profile)
+        if selected.codex or selected.handlers != dict.fromkeys(EVENTS) or checkout.configured:
+            raise Refusal("Select the original supplied Git pair without a client registration or configured hooks.")
+        if (self.release.archive_sha256 != obtain._DIRECT[_A4].archive
+                or digest(self.release.obtain([], offline)) != self.release.archive_sha256):
+            raise Refusal("Select the published fourth Alpha archive, checksum and matching release record.")
+        wheels = list(offline.glob("[Pp][Yy][Yy][Aa][Mm][Ll]-*.whl"))
+        if len(wheels) != 1:
+            raise Refusal("Supply exactly one verified compatible PyYAML wheel in the offline directory.")
+        self.yaml = wheels[0]
+        self.stage = "s" * (len(str(self.home.relative_to(self.storage))) - 13)
+
+    def _selection(self):
+        from . import obtain
+
+        choice = obtain._Choice.load(self.initial)
+        if (choice.active != self.choice.active or choice.pending or choice.preparing or choice.staging
+                or choice.retiring or read(self.initial.with_suffix(".upgrade"))
+                or (choice.saved and choice.active not in choice.pins)):
+            raise Refusal("Resolve the existing switch, retirement or provider transfer before recovery.")
+        for key in choice.pins.keys() - {choice.active}:
+            choice.check_pin(key)
+        return choice
+
+    def _controls(self, kit: Path) -> dict:
+        from . import obtain
+        from .push_installation import plan_transfer
+
+        tree = self.checkout
+        obtain._current(tree, self.scope)
+        python = self.home / "venv/bin/python"
+        installed = obtain.Installation(self.home, self.release, "", -1,
+                                        {"python": str(python), "bundle": str(kit)})
+        binding = obtain._settled(tree, installed, self.profile)
+        group = _members(tree, Bundle(kit))
+        send = plan_transfer(tree.root, tree.git_dir, tree.common, python)
+        if send["python"] != str(python) or send["launcher"] == send["target_launcher"]:
+            raise Refusal("Require this installation's earlier pre-push command, binding and unchanged policy.")
+        sources = [self.profile, self.record, self.archive, self.archive.with_suffix(".tar.sha256"), self.yaml]
+        return {"adoption": binding, "shared": group, "send": send,
+                "inputs": {str(path): [stamp(file), file.identity()] for path in sources
+                           for file in (_required(path),)}}
+
+    def _before(self):
+        from . import obtain
+
+        choice = self._selection()
+        choice.check_pin(choice.active)
+        original = obtain._pinned(self.home, -1)
+        if (original.manual is not None or self.release != original.release
+                or not is_digest(original.seal) or {f.name for f in self.home.iterdir()} != original.names
+                or os.listxattr(self.home) or _required(self.home / "selection.json").data != _required(self.profile).data
+                or not original.python.samefile("/proc/self/exe")):
+            raise Refusal("Require the original installed fourth Alpha, its selection and the same base Python.")
+        if original.seal == obtain._seal(self.home):
+            raise Refusal("This installation still matches its pin. Use the normal update procedure.")
+
+        def missing_bundle():
+            raise Refusal("Restore the original release inventory. Do not use an incomplete installation.")
+
+        bundle = self.release.unpack(self.archive.read_bytes(), original.bundle, reuse=True,
+                                     before_write=missing_bundle)
+        if not obtain._published_supply(self.release, bundle):
+            raise Refusal("The original installation does not match the verified publication.")
+        if choice.saved and parse_json(choice.receipt.data.decode())["choice"] != digest(choice.saved.data):
+            raise Refusal("Reconcile the earlier switch receipt before recovering this version.")
+        return {"checkout": self.scope, "active": choice.active, "pins": choice.pins,
+                "choice": stamp(choice.saved), "receipt": stamp(choice.receipt),
+                "previous_receipt": digest(choice.receipt.data) if choice.receipt else None,
+                "original_pin": obtain._pin_identity(self.home), "directory": _place(self.home)[1:],
+                "inventory": _pin_tree(self.home)[1], "controls": self._controls(original.bundle)}
+
+    def prepare(self, decision: str | None) -> dict:
+        from . import obtain
+
+        before = self._before()
+        if any(os.environ.get(key) for key in ("UV_INDEX", "UV_DEFAULT_INDEX", "UV_INDEX_URL",
+                                              "UV_EXTRA_INDEX_URL", "UV_FIND_LINKS")):
+            raise Refusal("Use only the explicitly selected offline wheel directory for recovery.")
+        with tempfile.TemporaryDirectory(prefix="a4r-", dir=self.storage) as scratch, ExitStack() as handles:
+            folder = Path(scratch)
+            ready = folder / self.stage
+            ready.mkdir(mode=0o700)
+            descriptor = obtain._hold(ready, handles, exclusive=True)
+            args = Namespace(offline=self.offline, profile=self.profile, version=_A4, preview=True)
+            with tempfile.TemporaryDirectory(dir=folder) as cache:
+                installed = obtain._prepare(args, obtain.Preparation(ready, descriptor),
+                                            parse_json(_required(self.record).data.decode()),
+                                            _required(self.profile).data, Path(cache))
+            site = installed.direct().runtime.package.parent
+            with ZipFile(self.yaml) as wheel:
+                expected = {name: digest(wheel.read(name)) for name in wheel.namelist()
+                            if name.startswith(("yaml/", "_yaml/")) and not name.endswith("/")}
+            actual = {str(path.relative_to(site)): digest(path.read_bytes()) for name in ("yaml", "_yaml")
+                      for path in (site / name).rglob("*") if path.is_file()}
+            if not expected or actual != expected:
+                raise Refusal("Installed PyYAML differs from the selected offline wheel. Check the verified input.")
+            installed.check()
+            _locate_fresh(ready, self.home)
+            clean, observed = _pin_tree(ready)
+            clean = _comparison_tree(ready, clean, self.yaml)
+            old = _comparison_tree(self.home, _pin_tree(self.home)[0], self.yaml)
+            extra = _cache_delta(self.home, ready, old, clean)
+            if self._before() != before:
+                raise Refusal("The source or its consumers changed during preparation. Repeat the review.")
+            before.update(bytecode=extra, replacement=content_digest({str(k): v for k, v in clean.items()}))
+            plan = content_digest(before)
+            if decision is None:
+                return self.report("review", plan, before)
+            if decision != plan:
+                raise Refusal("The reviewed recovery plan differs. Review the installation and current policy again.")
+            receipt = {"basis": before, "plan_id": plan, "prepared": _place(ready)[1:],
+                       "folder": _place(folder)[1:], "inventory": observed}
+            _change(folder / "review.json", None,
+                    File(canonical_json({**receipt, "sha256": content_digest(receipt)}).encode(), 0o600),
+                    location="Approved installation recovery")
+            # No nested descriptor may remain open across a 9p move.
+            handles.close()
+            _move_instance(folder, self.guard)
+        return self.finish(decision)
+
+    def report(self, status: str, plan: str, basis: dict) -> dict:
+        return {"status": status, "plan_id": plan, "release": asdict(self.release),
+                "original_pin": basis["original_pin"], "retained": str(self.prior),
+                "selection": basis["controls"]["inputs"][str(self.profile)][1],
+                "bytecode": basis["bytecode"], "replacement": basis["replacement"],
+                "policy_sha256": basis["controls"]["send"]["policy_sha256"],
+                "shared": sorted(basis["controls"]["shared"].get("participants", {})),
+                "next": "Retain the original. Transfer pre-push to a verified fixed release before using Git send."}
+
+    def finish(self, decision: str | None) -> dict:
+        from . import obtain
+
+        obtain._private(self.guard)
+        record = _required(self.guard / "review.json")
+        transaction = obtain._record(self.guard, "review.json")
+        basis = transaction["basis"]
+        plan = content_digest(basis)
+        if (transaction["plan_id"] != plan or record.mode != 0o600
+                or transaction["folder"] != _place(self.guard)[1:]
+                or basis["checkout"] != self.scope or basis["active"] != self.choice.active
+                or (decision is not None and plan != decision)):
+            raise Refusal("Preserve the approved recovery, original record and the matching reviewed decision.")
+        fresh = self.guard / self.stage
+
+        def check():
+            if (not same_file(record, read(self.guard / "review.json"))
+                    or transaction["folder"] != _place(self.guard)[1:]):
+                raise Refusal("Recovery record changed. Preserve both instances.")
+            old = self.prior if self.prior.exists() else self.home
+            clean = fresh if fresh.exists() else self.home
+            if (old == clean or _place(old)[1:] != basis["directory"]
+                    or _place(clean)[1:] != transaction["prepared"]
+                    or old == self.prior and clean == fresh and (self.home.exists() or self.home.is_symlink())
+                    or _pin_tree(old)[1] != basis["inventory"]):
+                raise Refusal("A recovery directory or earlier installation changed. Keep both instances.")
+            observed, identity = _pin_tree(clean, without_pin=clean == self.home)
+            observed = _comparison_tree(clean, observed, self.yaml)
+            if (identity != transaction["inventory"]
+                    or content_digest({str(k): v for k, v in observed.items()}) != basis["replacement"]
+                    or self._controls(clean / "bundle") != basis["controls"]):
+                raise Refusal("Changed recovery inputs, provider, policy or consumers. Keep both installations.")
+            choice = self._selection()
+            if choice.pins == basis["pins"]:
+                if stamp(choice.saved) != basis["choice"] or stamp(choice.receipt) != basis["receipt"]:
+                    raise Refusal("Release selection changed. Preserve both installations and review the receipt.")
+            elif (clean != self.home or not choice.saved
+                  or choice.pins != {**basis["pins"], choice.active: obtain._pin_identity(clean)}
+                  or parse_json(choice.saved.data.decode())["parent"] != basis["previous_receipt"]):
+                raise Refusal("Unexpected release selection. Reconcile the approved pins before continuing.")
+            return choice
+
+        def result_for(choice):
+            installed, _, _ = obtain._supply(self.home, self.lock, switching=True)
+            if installed.release != self.release or installed.manual:
+                raise Refusal("Unconfirmed recovered installation. Inspect the new pin before proceeding.")
+            obtain._providers(installed, _required(self.profile).data)
+            obtain._settled(self.checkout, installed, self.profile)
+            return {"plan_id": plan, "replacement_pin": obtain._pin_identity(self.home),
+                    "choice": stamp(choice.saved), "receipt": stamp(choice.receipt)}
+
+        def confirmed():
+            # A completion record is evidence only for an already settled
+            # installation. It cannot authorize even one remaining operation.
+            choice = check()
+            if (fresh.exists() or not self.prior.exists() or self.lock < 0
+                    or (choice.saved and (choice.pins == basis["pins"] or
+                        parse_json(choice.receipt.data.decode())["choice"] != digest(choice.saved.data)))):
+                raise Refusal("Premature recovery completion. Preserve the original and review the operation.")
+            choice.check_pin(choice.active)
+            result = result_for(choice)
+            saved = obtain._record(self.guard, "done.json")
+            if not is_digest(saved.pop("instance", None)) or saved != result:
+                raise Refusal("Recovery result differs. Keep both pins and check the recorded decision.")
+            return {**self.report("recovered", plan, basis), "replacement_pin": result["replacement_pin"]}
+
+        with ExitStack() as handles:
+            if read(self.guard / "done.json") is not None:
+                return confirmed()
+            check()
+            if decision is None:
+                return self.report("recovery pending", plan, basis)
+            if fresh.exists():
+                moving = handles.enter_context(ExitStack())
+                obtain._hold(fresh, moving, exclusive=True)
+                if not self.prior.exists():
+                    _move_instance(self.home, self.prior, moving=self.home_lock)
+                    check()
+                _move_instance(fresh, self.home, moving=moving)
+                self.lock = obtain._hold(self.home, handles, exclusive=True)
+                check()
+            pin = self.home / "pin.json"
+            if read(pin) is None:
+                seal = obtain._seal(self.home)
+                check()
+                obtain._save_record(self.home, self.lock, "pin.json", {"release": asdict(self.release), "seal": seal})
+            choice = check()
+            result = result_for(choice)
+            if choice.saved:
+                if choice.pins == basis["pins"]:
+                    choice = choice.save(choice.active, None, {**choice.pins, choice.active: result["replacement_pin"]})
+                elif parse_json(choice.receipt.data.decode())["choice"] != digest(choice.saved.data):
+                    choice = choice.record()
+                choice.check_pin(choice.active)
+            result.update(choice=stamp(choice.saved), receipt=stamp(choice.receipt))
+            check()
+            fd = obtain._hold(self.guard, handles, exclusive=True)
+            obtain._save_record(self.guard, fd, "done.json", result)
+            return confirmed()
+
+
+def recover_pin(root: Path, record: Path, offline: Path, profile: Path, *,
+                decision: str | None = None, coordinated: bool = False) -> dict:
+    """Recover one owned sender's changed Alpha 4, preserving the independent choices."""
+    from . import obtain
+
+    if coordinated != (decision is not None) or decision is not None and not is_digest(decision):
+        raise Refusal("Require the reviewed plan and a coordinated pause for all affected users.")
+    checkout = Checkout.discover(root)
+    _check_monitor(root)
+    repair = _PinRepair(checkout, record, offline, profile)
+    with ExitStack() as handles:
+        for path in sorted({checkout.common, checkout.git_dir, repair.storage}):
+            handles.enter_context(writer(path))
+        if repair.initial != repair.home:
+            obtain._hold(repair.initial, handles, exclusive=True)
+        repair.home_lock = handles.enter_context(ExitStack())
+        repair.lock = obtain._hold(repair.home, repair.home_lock, exclusive=True) if repair.home.exists() else -1
+        if repair.guard.exists() or repair.guard.is_symlink():
+            return repair.finish(decision)
+        if repair.lock < 0:
+            raise Refusal("Original installation missing. Restore it before requesting recovery.")
+        return repair.prepare(decision)

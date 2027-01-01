@@ -5,8 +5,71 @@ import unittest
 
 from graphvon.contracts import Refusal
 from graphvon.delivery import coordinate
-from graphvon.learning import analyze, measure, opportunities
+from graphvon.evidence_contracts import identity
+from graphvon.learning import analyze, measure, opportunities, practice_decision
 from test_delivery import current, event, fixture, point, record
+
+
+class PracticeDecisionTests(unittest.TestCase):
+    def setUp(self):
+        self.value = {
+            "practice": "Caption check on export", "version": "2",
+            "owner": "Report maintainer", "recipient": "Analyst", "requirement": "Preserve legacy captions",
+            "basis": identity("graphvon.practice.scope.v1", [
+                "reports", "export", "Report maintainer", "Analyst", "Preserve legacy captions", "r1"]),
+            "choice": "adapt", "observation": "The old export lost the subtitle.", "support": "observed",
+            "alternatives": [{"practice": "Reader only", "observation": "Reopening kept the subtitle."}],
+            "reason": "Reopening alone missed the export failure.",
+            "next_check": "Export an older report and a current report.",
+            "revisit": "When the legacy format is retired.",
+        }
+
+    def test_project_owns_the_choice_and_receipt_reveals_no_observation(self):
+        for choice in ("keep", "reuse", "adapt", "create", "replace", "retire"):
+            value = dict(self.value, choice=choice)
+            before = deepcopy(value)
+            with self.subTest(choice=choice):
+                expected = {"choice": choice, "receipt": identity("graphvon.practice.decision.v1", before)}
+                self.assertEqual(practice_decision(value), expected)
+                self.assertEqual(value, before)
+                self.assertEqual(practice_decision(dict(reversed(value.items()))), expected)
+
+    def test_receipt_covers_the_alternatives_and_strength_of_the_original_observation(self):
+        original = practice_decision(self.value)
+        for key in self.value:
+            updated = deepcopy(self.value)
+            if key == "basis":
+                updated[key] = identity("graphvon.practice.scope.v1", ["a different requirement"])
+            elif key == "choice":
+                updated[key] = "replace"
+            elif key == "support":
+                updated[key] = "reported"
+            elif key == "alternatives":
+                updated[key][0]["observation"] = "The reader failed on the same report."
+            else:
+                updated[key] += " (revised)"
+            with self.subTest(key=key):
+                self.assertNotEqual(practice_decision(updated)["receipt"], original["receipt"])
+        unknown = practice_decision(dict(self.value, support="unknown"))
+        self.assertNotEqual(unknown["receipt"], original["receipt"])
+        self.assertEqual(set(unknown), {"choice", "receipt"})
+
+    def test_no_inferred_default_extra_material_or_self_acceptance(self):
+        for field in self.value:
+            with self.subTest(field=field), self.assertRaises(Refusal):
+                practice_decision({key: value for key, value in self.value.items() if key != field})
+        option, = self.value["alternatives"]
+        for change in (
+            {"choice": "approved"}, {"choice": None}, {"version": 1}, {"support": "accepted"},
+            {"owner": " "}, {"recipient": "Analyst "}, {"requirement": "x\ny"}, {"basis": "r1"},
+            {"next_check": ""}, {"revisit": {}}, {"transcript": "private"}, {"accepted": True},
+            {"alternatives": []}, {"alternatives": option}, {"alternatives": [option, option]},
+            {"alternatives": [dict(option, practice=self.value["practice"])]},
+            {"alternatives": [dict(option, observation="")]}, {"alternatives": [dict(option, text="private")]},
+        ):
+            with self.subTest(fields=list(change)), self.assertRaises(Refusal) as caught:
+                practice_decision({**self.value, **change})
+            self.assertNotIn("private", str(caught.exception))
 
 
 class LearningTests(unittest.TestCase):

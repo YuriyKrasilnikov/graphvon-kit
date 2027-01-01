@@ -45,6 +45,6 @@ A local note may be enough. To [install Stable 0.6.1](../guide/installation.md),
 
 For one Git event, a local handler, materials alone or Codex without Git checks, use [direct adoption](../guide/installation.md#direct). [Verify the selected check](../guide/installation.md#first-check) with a valid case, a refusal and a corrected retry.
 
-For an [Alpha 5 trial](../releases/alpha-0.6.2a5.md), select `--preview 0.6.2a5` and verify the prerelease record, archive, checksum, wheel and return inputs first. [Local project management](../operate/manage.md) is also available in [Alpha 4](../releases/alpha-0.6.2a4.md).
+For an [Alpha 6 trial](../releases/alpha-0.6.2a6.md), select `--preview 0.6.2a6` and verify the prerelease record, archive, checksum, wheel and return inputs first. [Local project management](../operate/manage.md) is also available in [Alpha 5](../releases/alpha-0.6.2a5.md) and [Alpha 4](../releases/alpha-0.6.2a4.md).
 
 [Alpha 0.6.2a3](../releases/alpha-0.6.2a3.md) requires `--preview 0.6.2a3`. Its [local feedback](../work/feedback.md) is optional. Keep the [earlier Alpha 2 instructions](../releases/alpha-0.6.2a2.md) for that edition. A first installation has no earlier version to restore. For a trial on an existing project, keep your stable installation and its recovery files.

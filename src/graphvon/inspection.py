@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from configparser import ConfigParser, Error as ConfigError
+from copy import deepcopy
 from dataclasses import asdict
 from io import BytesIO
 import os
@@ -872,6 +873,9 @@ def _commands(kit: Bundle, hashes: dict) -> dict:
     except (ConfigError, KeyError, UnicodeError):
         return {}
     result = {}
+    # Separate environments can share a base Python. Group the verified
+    # launchers by their exact bin path for this snapshot only.
+    by_python = {}
     for name, entry in config.items("console_scripts") if config.has_section("console_scripts") else ():
         if not re.fullmatch(r"[A-Za-z0-9_.-]+", name):
             raise Refusal("Check the selected wheel's console command names.")
@@ -888,9 +892,18 @@ def _commands(kit: Bundle, hashes: dict) -> dict:
             module, symbol = entry.split(":")
             if f"from {module} import {symbol}" not in file.data.decode().splitlines():
                 continue
-            command.update(_provider(python, "command", hashes))
+            by_python.setdefault(python, []).append(command)
         except _UNAVAILABLE:
             continue
+    # Observe providers after reading even the last launcher. A change
+    # during discovery must be visible to the second snapshot.
+    for python, commands in by_python.items():
+        try:
+            provider = _provider(python, "command", hashes)
+        except _UNAVAILABLE:
+            continue
+        for command in commands:
+            command.update(deepcopy(provider))
     return result
 
 

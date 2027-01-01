@@ -12,11 +12,14 @@ import unittest
 import test_obtain as entry
 
 
-PREVIOUS = "0.6.2a4"
-TARGET = "0.6.2a5"
+PREVIOUS = "0.6.2a5"
+TARGET = "0.6.2a6"
+THIRD_INPUT = os.environ.get("GRAPHVON_TEST_062A3_ARCHIVE")
+FOURTH_INPUT = os.environ.get("GRAPHVON_TEST_062A4_ARCHIVE")
+PREVIOUS_INPUT = os.environ.get("GRAPHVON_TEST_062A5_ARCHIVE")
 
 
-@unittest.skipUnless(os.environ.get("GRAPHVON_TEST_062A4_ARCHIVE"), "Supply the published fourth Alpha")
+
 class ManagedTransferTests(unittest.TestCase):
     git = entry.ObtainTests.git
     supply_release = entry.ObtainTests.supply_release
@@ -78,7 +81,8 @@ class ManagedTransferTests(unittest.TestCase):
         self.assertEqual(entry.obtain.Release.select(published, version, True),
                          entry.obtain.Release.select(metadata, version, True))
         tool, record = self.install_entry(version, (published, files, archive))
-        manifests = {"0.6.2a3": entry.ALPHA3_MANIFEST, "0.6.2a4": entry.ALPHA4_MANIFEST}
+        manifests = {"0.6.2a3": entry.ALPHA3_MANIFEST, "0.6.2a4": entry.ALPHA4_MANIFEST,
+                     "0.6.2a5": entry.ALPHA5_MANIFEST}
         self.assertEqual(self.manifests[version], manifests[version])
         return tool, record
 
@@ -188,14 +192,21 @@ class ManagedTransferTests(unittest.TestCase):
                 choice.check_pin(key)
         return plan["plan_id"]
 
+    @unittest.skipUnless(PREVIOUS_INPUT, "Supply the published fifth Alpha")
     def test_group_round_trip_uses_each_checkout_pin_and_policy(self):
         self.prepare_projects()
         self.operator, target = self.install_entry(TARGET, entry.fixture(TARGET, True))
         self.group_round_trip(target)
 
-    @unittest.skipUnless(os.environ.get("GRAPHVON_TEST_062A3_ARCHIVE"), "Supply the published third Alpha")
+    @unittest.skipUnless(THIRD_INPUT and FOURTH_INPUT, "Supply the published third and fourth Alphas")
     def test_published_alpha4_manager_returns_each_checkout_to_its_original_alpha3(self):
         self.prepare_projects("0.6.2a3", "0.6.2a4")
+        self.operator, target = self.original_entry(self.destination)
+        self.group_round_trip(target)
+
+    @unittest.skipUnless(FOURTH_INPUT and PREVIOUS_INPUT, "Supply the published fourth and fifth Alphas")
+    def test_published_alpha5_manager_returns_each_checkout_to_its_original_alpha4(self):
+        self.prepare_projects("0.6.2a4", "0.6.2a5")
         self.operator, target = self.original_entry(self.destination)
         self.group_round_trip(target)
 
@@ -249,6 +260,7 @@ class ManagedTransferTests(unittest.TestCase):
         self.assertFalse(self.storage.exists())
         return root, profile, plan["plan_id"]
 
+    @unittest.skipUnless(PREVIOUS_INPUT, "Supply the published fifth Alpha")
     def test_direct_origin_survives_separate_preview_and_apply(self):
         root, profile, plan = self.direct_plan()
         manual = self.base / PREVIOUS
@@ -280,6 +292,7 @@ class ManagedTransferTests(unittest.TestCase):
             self.assertEqual((item["release"], item["phase"]), (self.manifests[TARGET], "installed"))
         self.assertIn("pre-commit: passed", self.git(root, "hook", "run", "pre-commit").stderr)
 
+    @unittest.skipUnless(PREVIOUS_INPUT, "Supply the published fifth Alpha")
     def test_changed_direct_profile_cannot_inherit_the_previous_plan(self):
         root, profile, plan = self.direct_plan()
         old = entry.obtain.read(profile)
@@ -296,6 +309,7 @@ class ManagedTransferTests(unittest.TestCase):
         self.assertEqual((entry.snapshot(root), entry.snapshot(self.base / PREVIOUS)), before)
         self.assertFalse(self.storage.exists())
 
+    @unittest.skipUnless(PREVIOUS_INPUT, "Supply the published fifth Alpha")
     def test_local_resume_confirms_activation_after_lost_reply_without_supply(self):
         self.roots = {"accounts": self.roots["accounts"]}
         root = self.roots["accounts"]

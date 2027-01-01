@@ -49,6 +49,7 @@ ALPHA_MANIFEST = "2977a517b42146124a033483da6926b29d6e7bbf1dd7f4711a3aaa39f717c7
 ALPHA2_MANIFEST = "23474c3e06216fe19ca0400d5130910f06ba0fa7a5a51f4deed72e5d12436122"
 ALPHA3_MANIFEST = "eadefe8b77a6666b43bb0c8160527f618ad010f75a54bff15c35816294486cae"
 ALPHA4_MANIFEST = "a9d5e359d0b790330a718587ade260c0935b5ca9d15f0e953a20a0ac52ffa6b0"
+ALPHA5_MANIFEST = "17a757258cf41e22f2388f3dc92e2fe66ef55667feb3217385390c609a045e29"
 ALPHA_INPUTS = {
     # Release ID, source revision and wheel digest from the published records.
     "0.6.2a1": (506205186, "227ca29d0a9a14209d33be39762f327b7585ace9",
@@ -59,6 +60,8 @@ ALPHA_INPUTS = {
                 "a717465e36c6af44051e6390dbf6c7abd623be3f466c903dbf4371842947d1da"),
     "0.6.2a4": (506671137, "208f11c7241c0db879d3237a0ff2b945ae13a682",
                 "6a5dd1c878404c25ff95371f09a2daf8d911af814728470a98468f83f908890b"),
+    "0.6.2a5": (506764391, "7accc16111a1761fdd2660c023677bd77f33ab79",
+                "d7b7b3745c9e00c1f4f4b4000a8494313199ee0c36a769b30c68b294895be472"),
 }
 PUBLISHED_ARCHIVES = {
     "0.3.0": "7ef9caccc9c3114a0ead64c335ccd43cf8c1ef5d5baa5169008c2aa6d2752876",
@@ -71,6 +74,7 @@ PUBLISHED_ARCHIVES = {
     "0.6.2a2": "01c7ea74f7155f896e52234e76e81ac0ada256158ff272362dc72f88b44b0b70",
     "0.6.2a3": "75bd481c1221a6eac12286c0d506d0b3f6582315d82069eb4daad1084e8a4ed0",
     "0.6.2a4": "858abfacebe2c5ae69373c42c832facfa8f2eec722ba2209e39144e998dc2041",
+    "0.6.2a5": "6f13a136d441d74e260a345d02686ca365b2759e2db6a98a1ae7dc8e358c5e33",
 }
 
 
@@ -117,7 +121,8 @@ class DirectObservationTests(unittest.TestCase):
         self.kit.sha = {"0.3.0": obtain._MATERIAL_MANIFEST, "0.4.0": DIRECT_040, "0.4.1": DIRECT_041,
                         "0.5.0": DIRECT_050, "0.5.1": DIRECT_051, "0.5.2": DIRECT_052,
                         "0.6.2a1": ALPHA_MANIFEST, "0.6.2a2": ALPHA2_MANIFEST,
-                        "0.6.2a3": ALPHA3_MANIFEST, "0.6.2a4": ALPHA4_MANIFEST}[version]
+                        "0.6.2a3": ALPHA3_MANIFEST, "0.6.2a4": ALPHA4_MANIFEST,
+                        "0.6.2a5": ALPHA5_MANIFEST}[version]
         archive = PUBLISHED_ARCHIVES[version]
         release = replace(obtain.Release.select(record(version), version, True),
                           archive_sha256=archive, wheel_sha256=obtain.digest(b"wheel"))
@@ -775,13 +780,14 @@ class SelectionTests(unittest.TestCase):
         alpha3 = record("0.6.2a3", True, 8)
         alpha4 = record("0.6.2a4", True, 9)
         alpha5 = record("0.6.2a5", True, 10)
+        alpha6 = record("0.6.2a6", True, 11)
         beta = record("0.6.2b1", True, 3)
         rc = record("0.6.2rc1", True, 4)
         final = record("0.6.2", False, 5)
         old = record("0.5.2", True, 6)
         for offer, expected in (([], prior), ([{**final, "draft": True}], prior), ([final], final)):
-            for pages in (([prior, alpha, alpha3, alpha5], [alpha4, alpha2, beta, rc, old, *offer]),
-                          ([old, rc, beta, alpha2, alpha4, *offer], [alpha3, alpha5, alpha, prior])):
+            for pages in (([prior, alpha, alpha3, alpha5], [alpha6, alpha4, alpha2, beta, rc, old, *offer]),
+                          ([old, rc, beta, alpha2, alpha4, alpha6, *offer], [alpha3, alpha5, alpha, prior])):
                 response = "\n".join(map(json.dumps, pages)).encode()
                 with patch.object(obtain, "_github", return_value=response):
                     self.assertEqual(obtain._stable("0.6.1"), (expected, prior))
@@ -789,12 +795,13 @@ class SelectionTests(unittest.TestCase):
                     self.assertEqual(obtain._stable("0.6.2a3"), (expected, alpha3))
                     self.assertEqual(obtain._stable("0.6.2a4"), (expected, alpha4))
                     self.assertEqual(obtain._stable("0.6.2a5"), (expected, alpha5))
-        for metadata in (alpha, alpha2, alpha3, alpha4, alpha5, beta, rc, old):
+                    self.assertEqual(obtain._stable("0.6.2a6"), (expected, alpha6))
+        for metadata in (alpha, alpha2, alpha3, alpha4, alpha5, alpha6, beta, rc, old):
             version = metadata["tag_name"][1:]
             self.assertEqual(obtain.Release.select(metadata, version, True).version, version)
             with self.assertRaises(Refusal):
                 obtain.Release.select(metadata, version, False)
-        for metadata in (alpha, alpha2, alpha3, alpha4, alpha5, beta, rc):
+        for metadata in (alpha, alpha2, alpha3, alpha4, alpha5, alpha6, beta, rc):
             with self.assertRaises(Refusal):
                 obtain._identity({**metadata, "prerelease": False})
         for label in ("0.6.1", "0.6.2"):
@@ -806,7 +813,7 @@ class SelectionTests(unittest.TestCase):
             preview = label != "0.6.2"
             return obtain.Release.select(record(label, preview), label, preview)
 
-        labels = ("0.6.2a1", "0.6.2a2", "0.6.2a3", "0.6.2a4", "0.6.2a5", "0.6.2a10",
+        labels = ("0.6.2a1", "0.6.2a2", "0.6.2a3", "0.6.2a4", "0.6.2a5", "0.6.2a6", "0.6.2a10",
                   "0.6.2b1", "0.6.2rc1", "0.6.2")
         for left, right in zip(labels, labels[1:]):
             offered = obtain._comparison(release(left), release(right))
@@ -1105,6 +1112,7 @@ def original_fixture(version="0.3.0"):
         "0.6.2a2": ALPHA2_MANIFEST,
         "0.6.2a3": ALPHA3_MANIFEST,
         "0.6.2a4": ALPHA4_MANIFEST,
+        "0.6.2a5": ALPHA5_MANIFEST,
     }
     if version in verified_manifests and (
             manifest["version"] != version or build.sha256(files["manifest.json"]) != verified_manifests[version]

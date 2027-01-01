@@ -21,7 +21,7 @@ finally:
 
 
 PRIOR = "0.6.2a4"
-CURRENT = "0.6.2a5"
+CURRENT = "0.6.2a6"
 published = unittest.skipUnless(os.environ.get("GRAPHVON_TEST_062A4_ARCHIVE"), "Supply the fourth Alpha")
 
 

@@ -504,6 +504,117 @@ class InspectionTests(unittest.TestCase):
                                "timeout_ms": row["timeout_seconds"] * 1000 if enabled else None})
         return {"version": 2, "binding": before["binding"], "events": events}
 
+    def command_kit(self):
+        p = self.project
+        names = [f"graphvon-local-{number}" for number in range(6)]
+        scripts = "".join(f"{name} = graphvon.hook:main\n" for name in names)
+        with ZipFile(p.bundle / p.wheel, "a") as wheel:
+            wheel.writestr("graphvon-0.2.0.dist-info/entry_points.txt", "[console_scripts]\n" + scripts)
+        p.inventory()
+        _, hashes = inspection._release(p.bundle, set())
+        self.assertIn("graphvon/hook.py", hashes)
+        return adopt.Bundle(p.bundle), hashes, names
+
+    @staticmethod
+    def command_file(python, name):
+        return write(Path(python).parent / name, f"#!{python}\nfrom graphvon.hook import main\n", 0o755)
+
+    def test_command_snapshot_reads_one_provider_but_checks_every_launcher(self):
+        kit, hashes, names = self.command_kit()
+        python = self.project.python
+        with patch.dict(os.environ, PATH=str(Path(python).parent)):
+            for count in (0, 1, 6):
+                launchers = [self.command_file(python, name) for name in names[:count]]
+                with patch.object(inspection, "_module_hash", wraps=inspection._module_hash) as observe:
+                    rows = inspection._commands(kit, hashes)
+                paths = [call.args[0] for call in observe.call_args_list]
+                self.assertEqual(len(paths), len(set(paths)))
+                self.assertEqual(paths.count(self.project.package / "hook.py"), int(count > 0))
+                self.assertEqual(sum(r.get("matches_wheel") is True for r in rows.values()), count)
+                self.assertEqual([rows["cli:" + name]["path"] for name in names],
+                                 [str(path) for path in launchers] + [None] * (len(names) - count))
+            # The first valid launcher cannot confirm any neighboring slot.
+            launchers[1].chmod(0o600)
+            write(launchers[2], f"#!{python}\nfrom graphvon.hook import other\n", 0o755)
+            write(launchers[3], f"#!{self.python}\nfrom graphvon.hook import main\n", 0o755)
+            rows = inspection._commands(kit, hashes)
+            self.assertIsNone(rows["cli:" + names[1]]["path"])
+            for index in (1, 2, 3):
+                self.assertNotIn("matches_wheel", rows["cli:" + names[index]])
+            for index in (0, 4, 5):
+                self.assertTrue(rows["cli:" + names[index]]["matches_wheel"])
+            self.assertIsNot(rows["cli:" + names[0]]["environment"], rows["cli:" + names[5]]["environment"])
+
+    def test_command_environments_with_the_same_base_python_remain_independent(self):
+        kit, hashes, names = self.command_kit()
+        first, other = Path(self.project.python), Path(self.python)
+        self.assertTrue(first.samefile(other))
+        for index, name in enumerate(names):
+            self.command_file(first if index % 2 == 0 else other, name)
+        module, = (other.parent.parent / "lib").glob("python*/site-packages/graphvon/hook.py")
+        with patch.dict(os.environ, PATH=os.pathsep.join((str(first.parent), str(other.parent)))):
+            module.write_bytes(module.read_bytes() + b"\n")
+            with patch.object(inspection, "_provider", wraps=inspection._provider) as observe:
+                rows = inspection._commands(kit, hashes)
+            self.assertCountEqual([call.args[0] for call in observe.call_args_list], [first, other])
+            for index, name in enumerate(names):
+                self.assertEqual(rows["cli:" + name]["matches_wheel"], index % 2 == 0)
+            module.unlink()
+            rows = inspection._commands(kit, hashes)
+            for index, name in enumerate(names):
+                self.assertEqual(rows["cli:" + name]["missing"], ["graphvon/hook.py"] if index % 2 else [])
+
+    def test_command_provider_change_between_upgrade_snapshots_withholds_binding(self):
+        _, _, names = self.command_kit()
+        p = self.project
+        for name in names:
+            self.command_file(p.python, name)
+        p.change()
+        commands = inspection._commands
+        snapshots = []
+
+        def change_after_first(kit, hashes):
+            rows = commands(kit, hashes)
+            snapshots.append([rows["cli:" + name]["matches_wheel"] for name in names])
+            if len(snapshots) == 1:
+                module = p.package / "hook.py"
+                module.write_bytes(module.read_bytes() + b"\n")
+            return rows
+
+        path = str(Path(p.python).parent) + os.pathsep + os.environ["PATH"]
+        with patch.dict(os.environ, PATH=path), patch.object(inspection, "_commands", change_after_first):
+            report = self.upgrade({"version": 1, "roles": ["cli"], "cases": []})
+        self.assertEqual(snapshots, [[True] * len(names), [False] * len(names)])
+        self.assertEqual(report["status"], "unsettled")
+        self.assertIsNone(report["binding"])
+
+    def test_command_change_while_reading_second_launcher_of_final_snapshot(self):
+        _, _, names = self.command_kit()
+        p = self.project
+        launchers = [self.command_file(p.python, name) for name in names]
+        p.change()
+        read = inspection._file
+        visits = 0
+
+        def change_during_discovery(path):
+            nonlocal visits
+            result = read(path)
+            if path == launchers[1]:
+                visits += 1
+                if visits == 2:
+                    # This module belongs to the command set, outside the
+                    # smaller set checked for the current inspection entry.
+                    module = p.package / "manage_status.py"
+                    module.write_bytes(module.read_bytes() + b"\n")
+            return result
+
+        path = str(Path(p.python).parent) + os.pathsep + os.environ["PATH"]
+        with patch.dict(os.environ, PATH=path), patch.object(inspection, "_file", change_during_discovery):
+            report = self.upgrade({"version": 1, "roles": ["cli"], "cases": []})
+        self.assertEqual(visits, 2)
+        self.assertEqual(report["status"], "unsettled")
+        self.assertIsNone(report["binding"])
+
     def test_upgrade_requires_uninstalled_role_and_cases_even_when_both_processes_omit_them(self):
         p = self.project
         p.change()

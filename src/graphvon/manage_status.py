@@ -304,8 +304,11 @@ from graphvon.contracts import content_digest
 with feedback_store.locked(Path(sys.argv[3]), shared=True) as state:
     if not state.revision or feedback_store._version() != sys.argv[2] or not state["enabled"] or not state["review"]:
         raise SystemExit(1)
-    output = json.dumps([content_digest(state.revision), feedback_report.summary(state)],
-                        allow_nan=False, separators=(",", ":"))
+    response = [content_digest(state.revision), feedback_report.summary(state)]
+    if sys.argv[2] == "0.6.2a5":
+        counts = feedback_report.judgments(len(state["events"]), state["notes"])
+        response.extend([state.remaining, state["incomplete"], counts["events_with_notes"], counts["mixed_events"]])
+    output = json.dumps(response, allow_nan=False, separators=(",", ":"))
     state["events"].clear()
     state["notes"].clear()
     state.recheck()
@@ -328,7 +331,7 @@ def _reader(python, root, entry):
     _require(folder and folder.resolve(strict=True) == folder and not folder.is_relative_to(root))
     kit = Bundle(folder)
     verified = transition._DIRECT.get(kit.version)
-    _require(verified and verified.manifest == kit.sha and kit.version in ("0.6.2a3", "0.6.2a4"))
+    _require(verified and verified.manifest == kit.sha and kit.version in ("0.6.2a3", "0.6.2a4", "0.6.2a5"))
     runtime = _runtime(python, kit.version)
     observed = transition.Installation(folder, runtime).observe(False, materials=True)
     _require(observed["manifest"] == verified.manifest and "feedback.py" in kit.providers(runtime))
@@ -398,16 +401,24 @@ def _earlier_session(stack, entry, root, python):
     os.set_blocking(reader.stdin.fileno(), False)
     os.set_blocking(reader.stdout.fileno(), False)
     response = parse_json(_exchange(reader, seconds).decode())
-    _require(isinstance(response, list) and len(response) == 2 and is_digest(response[0]))
-    revision, summary = response
+    size = 6 if runtime.version == "0.6.2a5" else 2
+    _require(isinstance(response, list) and len(response) == size and is_digest(response[0]))
+    revision, summary, *snapshot = response
     fields = feedback_report.summary({"events": [], "notes": [], "incomplete": False})
     _require(isinstance(summary, dict) and summary.keys() == fields.keys())
+    if snapshot:
+        remaining, incomplete, linked, mixed = snapshot
+        notes = summary["notes"] - summary["unlinked"]
+        _require(type(remaining) is int and type(incomplete) is bool and type(linked) is int and type(mixed) is int
+                 and remaining + summary["events"] + summary["notes"] == feedback_store.MAX_ROWS
+                 and 0 <= mixed <= linked <= min(summary["events"], notes)
+                 and bool(linked) == bool(notes) and linked + mixed <= notes)
 
     def confirm():
         _require(reader.poll() is None and _reader(python, root, entry) == (runtime, observed))
         _require(_exchange(reader, seconds, check=True) == b"ok\n" and reader.poll() is None)
 
-    return summary, confirm, revision, (runtime, observed), reader
+    return summary, confirm, revision, (runtime, observed), reader, snapshot
 
 
 def _source(root, version):
@@ -419,15 +430,19 @@ def _source(root, version):
             db.st_dev, db.st_ino, db.st_size, db.st_ctime_ns, db.st_mtime_ns)
 
 
-def _feedback_view(summary, state, *, earlier=False):
+def _feedback_view(summary, state, *, earlier=None):
     """Keep each aggregate beside its original summary under the same consent."""
-    if earlier:
-        # A prior reader discloses counts, never the individual links. Notes
-        # can refer to the same call, even when their judgments disagree.
+    if earlier is not None:
+        # Only the fifth Alpha counts distinct calls and mixed judgments.
+        # Earlier totals alone cannot distinguish repeated notes on one call.
         judgments = feedback_report.judgments(summary["events"], [])
         if summary["notes"]:
             judgments.update(status="reported", notes=summary["notes"], unlinked_notes=summary["unlinked"])
-            if summary["notes"] != summary["unlinked"]:
+            if earlier:
+                linked, mixed = earlier
+                judgments.update(events_with_notes=linked, events_without_notes=summary["events"] - linked,
+                                 mixed_events=mixed)
+            elif summary["notes"] != summary["unlinked"]:
                 judgments.update(events_with_notes=None, events_without_notes=None, mixed_events=None)
     else:
         judgments = feedback_report.judgments(summary["events"], state["notes"])
@@ -449,7 +464,7 @@ def prepare_review(entry: dict, *, details=False):
     try:
         Store().verify(entry, "feedback")
         with ExitStack() as stack:
-            summary, confirm, revision, provider, reader = _earlier_session(stack, entry, root, python)
+            summary, confirm, revision, provider, reader, snapshot = _earlier_session(stack, entry, root, python)
             # Bracket the source identity with the old reader's own live
             # consent checks, under its uninterrupted native lock.
             confirm()
@@ -460,7 +475,7 @@ def prepare_review(entry: dict, *, details=False):
         _require(reader.returncode == 0)
     except _UNAVAILABLE:
         raise Refusal("No current feedback review is available for this project.") from None
-    return _session(entry, (summary, revision, provider, source), details=details)
+    return _session(entry, (summary, revision, provider, source, snapshot), details=details)
 
 
 def review_session(entry: dict):
@@ -480,13 +495,17 @@ def _session(entry, previous, *, details=False):
             root = Path(entry["root"])
             python = _option(entry, "feedback_python")
             if previous is not None:
-                summary, revision, provider, source = previous
+                summary, revision, provider, source, snapshot = previous
                 # Serialize output with consent changes without reading an
                 # earlier installation's observations in this interpreter.
                 # Only the exact grant checked by that reader is applicable.
                 state = locks.enter_context(feedback_store.locked(root, rows=False))
+                # An automatic write in the fifth Alpha can commit after
+                # its read transaction but before we capture the file stamp.
+                if snapshot:
+                    _require(snapshot[:2] == [state.remaining, state["incomplete"]])
                 if details:
-                    summary = _feedback_view(summary, state, earlier=True)
+                    summary = _feedback_view(summary, state, earlier=snapshot[2:])
 
                 def confirm():
                     _require(_reader(python, root, entry) == provider and _source(root, provider[0].version) == source

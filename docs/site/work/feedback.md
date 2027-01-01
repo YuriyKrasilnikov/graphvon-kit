@@ -12,6 +12,14 @@ For example, the old report showed EUR in preview. The exported file had no curr
 
 With permission and collection enabled, record one useful finding. Choose `helpful` for a demonstrated benefit, `obstructed` for a barrier, `missed` for an overlooked problem or `suggestion` for a proposed improvement. Link only a matching event. A missing event need not prevent a note. Investigate [whether to change a practice](learning.md) independently of any decision to share. No regular quota applies.
 
+## Separate a project decision from optional feedback
+
+A required [local decision](../method/practices.md#review-a-local-practice-decision) stays in the project's decision source. Record the evidence, a credible alternative, the observable reason for the choice and the next check. A person can make that choice and [check a reservation](../integrate/service-review.md#check-a-local-reservation) in Alpha 6 with collection off or the feedback store full. A missing note is no reason to reject the work.
+
+Keep private deliberations, conversation history, decision records, paths and credentials out of feedback. There is no need to write a note for every choice. If you have permission and an observation would help someone make a decision, record the effect once. A successful check can miss the requested result. A refusal can protect it.
+
+Local collection, live review and approval of an individual file are separate decisions. The share procedure below includes linkable observations. Never treat it as permission to send project decisions or as an anonymous count. If a small group, a rare event or differences between copies could identify a person or project, withhold the file. Local evaluation can continue.
+
 ### Record a case with no matching event
 
 Use this route only for an actual finding you have verified. At the intended Git root, set `python` to the verified interpreter and `note_id` to a fresh 32-character lowercase hexadecimal ID. Keep the ID for a retry. Check `status` first. Leave recording off if consent is missing.

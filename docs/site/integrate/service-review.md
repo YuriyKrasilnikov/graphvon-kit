@@ -25,3 +25,27 @@ In an authorized trial, extend the export requirement to cover both writers. Kee
 Obtain a review covering both samples and compare preview and export for each. If delivery is confirmed but the original decision record is missing, preserve the effect. A later approval cannot establish which review applied then. Acceptance stays pending.
 
 A host missing the Alpha readers can still reconcile a known effect. New direct submissions and acceptance require the additional evidence. [Review the practice again](../method/practices.md#improve) when the recipient, risk or supported inputs change.
+
+## Check a local reservation
+
+Alpha 6 (`0.6.2a6`) also supports a project decision at the local `reservations` command. Configure every participating sender. With neither inventory setting, the ordinary version 1 procedure can still reserve work in the same database. A direct `ClaimStore` call does not automatically enforce this rule. Use one route per attempt. Reserving twice can block the work.
+
+Start with the [local decision](../method/practices.md#review-a-local-practice-decision) and the example in **Check a project decision before reserving work** in the archive's `docs/method/README.md`. The owner supplies an independent inventory tied to the original database source. Keep the owner, worker and reviewer distinct.
+
+In an authorized disposable trial, start with the required decision withdrawn. The owner sets its receipt to null. Set `inventory` to the private absolute path of that inventory and `approved_digest` to the approved SHA-256 of its bytes. Set `store` to the initialized database path and `request` to the authorized claim request. The final command below can reserve a worker and targets.
+
+```bash
+export GRAPHVON_PRACTICE_INVENTORY="$inventory"
+export GRAPHVON_PRACTICE_INVENTORY_SHA256="$approved_digest"
+graphvon-evidence reservations --store "$store" --input "$request" --write claim
+```
+
+Expect `held` and exit 1. Verify there is no new reservation. Restore the owner's approved selection with `observed` support and set both variables for the new inventory revision before retrying. On `claimed`, preserve the returned `claim` and `receipt`. The operator must check current permission at the actual send.
+
+Have the named reviewer inspect the export independently and record its effect. After the authorized release of the reservation, restore the same inputs on restart. Set `observation` to the absolute path of the reviewer's original record and check it without repeating the operation.
+
+```bash
+graphvon-evidence practice --store "$store" --input "$observation"
+```
+
+A `verified` match covers these records. To accept the practice, [test a later case and a valid neighbor](../work/learning.md#cost). On a mismatch preserve the original observations and investigate with their owners.

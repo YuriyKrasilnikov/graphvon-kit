@@ -1,4 +1,28 @@
-# Graphvon 0.6.2a5 release notes
+# Graphvon 0.6.2a6 release notes
+
+**Alpha 6 is an opt-in preview.** Stable remains 0.6.1. Use the
+[Alpha 6 guide](alpha-0.6.2a6.md) to check the release and preview
+a switch. Keep the [Alpha 5 kit](alpha-0.6.2a5.md) and its original
+installation for a return.
+
+## What to verify in the Alpha 6 trial
+
+- [Review one local practice](../method/practices.md#review-a-local-practice-decision).
+  Compare the chosen approach with an alternative. When the project
+  requires a review, check the [dependent reservation](../integrate/service-review.md#check-a-local-reservation)
+  with a missing decision and an approved one. Keep an unrelated request
+  available. Local feedback collection can stay off.
+- [Inspect the commands](../guide/maintenance.md#active-provider) used by the
+  project. Several launchers can share one interpreter. Check every command
+  and repeat the inspection after a change.
+- [Review a changed installation](../operate/interruption.md#managed-cache)
+  before attempting an upgrade. Keep the original files and policies.
+  Verify the send handler and each selected checkout separately.
+
+Check the original pin and actual events after a return. A change of
+version leaves collection and live review subject to separate decisions.
+
+## Graphvon 0.6.2a5 release notes
 
 **Alpha 5 is a preview. Stable remains 0.6.1.** Follow the
 [trial and return guide](alpha-0.6.2a5.md) with the published prerelease

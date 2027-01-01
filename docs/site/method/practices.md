@@ -21,6 +21,23 @@ Call `resolve(method, scope, facts, expected=expected, assessments=assessments)`
 
 Invalid TOML raises `MethodError` during parsing. A valid method with insufficient evidence holds the affected operation. Follow its owner and next step. Check for positive membership in `available`. The file runs no commands. To act on the decision, [connect the project’s chosen providers](../integrate/index.md#roles).
 
+## Review a local practice decision
+
+An analyst needs currency in both exports. One team can `keep` its existing comparison because it catches a missing currency in either format. A second can `reuse` an equivalent review from another team. Try it with only the files, permissions and tools available to the recipient.
+
+If a skill misses the older format, `adapt` it. Have its author add the earlier sample and retain the current one. If no suitable practice exists, `create` a check using the [skill factory](../integrate/index.md#skill-factory). Confirm a new recipient can find and run it. To `replace` a check, verify its successor before switching. To `retire` it, confirm the owner’s decision and check all remaining consumers.
+
+When a project requires this choice, keep the reason with its decision source. For example, “The new sample passed while the earlier export lost EUR. Add the earlier sample to the existing review. Compare both exports on the next change and revisit when a writer changes.” Keep the owner, recipient, version and alternative with the observation. The expected improvement still needs independent evaluation.
+
+Alpha 6 (`0.6.2a6`) can check a private decision record. In the archive, follow **Identify the decision in Alpha 6** in `docs/method/README.md`. Use the owner’s rule to obtain the scope, then check the proposed record.
+
+```bash
+graphvon-evidence practice --input "$rule" --basis
+graphvon-evidence practice --input "$decision"
+```
+
+Use absolute paths. A `receipt` identifies the choice that was checked. The proposal still needs owner approval and a [connected caller](../integrate/service-review.md#check-a-local-reservation). Keep the current practice in effect until its replacement has been approved and verified.
+
 <a id="improve"></a>
 
 ## Improve one project practice
