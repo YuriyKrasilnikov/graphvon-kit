@@ -1,0 +1,45 @@
+# Choose a release
+
+Choose Stable 0.6.1 for a regular installation or Alpha 0.6.2a2 for an explicit trial. For an existing project, first [identify the active installation](../guide/maintenance.md#active-provider). The launcher on your command path can be newer than the release selected for this checkout. The saved release selection is called a *pin*. For older installations, [find the matching guide](#archive).
+
+<a id="stable-061"></a>
+
+## Use Stable 0.6.1
+
+Download [v0.6.1](https://github.com/YuriyKrasilnikov/graphvon-kit/releases/tag/v0.6.1). Check that the release record has `draft` and `prerelease` both set to `false`. Get these three files from its assets.
+
+- `graphvon-0.6.1.tar`
+- `graphvon-0.6.1.tar.sha256`
+- `graphvon-0.6.1-py3-none-any.whl`
+
+Compare the archive and wheel digests with **Verified inputs** in the trusted record. Verify the archive before extraction. Follow the [installation guide](../guide/installation.md) to check the full manifest and compare the two copies of the wheel. Stop on a mismatch. A source snapshot omits the built wheel.
+
+Use `--stable 0.6.1` for this exact target. Bare `--stable` can select a later stable release. Neither selects an Alpha.
+
+For a settled version 2 journal with the supplied Git pair, 0.6.1 supports an [ordered switch](../operate/switch.md) from stable 0.6.0 and the six previews listed below from 0.3.0 through 0.5.2. For example, starting from 0.5.0, the plan checks the intervening states in order. Intermediate kits need no download. Keep both endpoint installations for a return. Check [all selected providers](../operate/switch.md#full-upgrade) if other commands, client registrations or shared Git checks also serve the project.
+
+## When to try Alpha 2
+
+[Try Alpha 0.6.2a2](alpha-0.6.2a2.md) if you need to evaluate a client-only transfer across registered worktrees or diagnose a disagreement between a pin and the project journal. Read [what changed for existing projects](active-projects.md) before changing the selection.
+
+Try the method on a familiar task. Suppose an analyst needs EUR in the preview and export of a saved report. Your application can display EUR from an old `subtitle` and still lose it when exporting. Try the old file and a new one using `caption`. Check both outputs. Verify that opening the old file leaves its bytes unchanged. The receiving team verifies these results in its application.
+
+<a id="archive"></a>
+
+## Find an earlier edition
+
+Match the exact tag to the release record you kept. Open `release/README.md` in that tag's verified installation archive. Use the original interpreter and selection for inspection.
+
+| Tag | Channel and starting point |
+| --- | --- |
+| `v0.6.2a1` | [Alpha 1 notes](active-projects.md#graphvon-062a1-release-notes). Preserve its inputs for an interrupted transfer. |
+| `v0.6.0` | Earlier stable. Keep its pin for an offline return. |
+| `v0.5.2` | Preview. Select `--preview 0.5.2` when returning to this pin. |
+| `v0.5.1` | Preview. Keep the original reader and its file permissions. |
+| `v0.5.0` | Preview. Check the ordered route for the intended target. |
+| `v0.4.1` | Preview. Preserve any configured preflight budget. |
+| `v0.4.0` | Preview. Check [recovery after a remount](../operate/interruption.md#remount) before switching. |
+| `v0.3.0` | [Installation preview](installation-preview.md). Keep any newer interpreter still serving the client. |
+| `v0.2.0` | Preview. [First release notes](first-release.md) cover the original manual procedure. |
+
+If the recorded version and the files disagree, [reconcile the interrupted change](../operate/interruption.md) before trying another target.

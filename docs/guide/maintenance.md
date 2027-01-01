@@ -19,6 +19,18 @@ and its limits. Keep each installation's original record, archive, wheel,
 guide and dependencies. Preserve the original 0.4.0 and 0.4.1 inputs
 for recovery.
 
+<a id="active-provider"></a>
+
+## Find the active provider
+
+Start in the working directory where the next action will run. A shell command, a project pin, a Git hook and a running client can each select a different installation.
+
+1. Identify the original selection and release record. For a direct setup, keep the original Python interpreter, bundle and profile. For a managed installation, check the retained pin and the active choice.
+2. Inspect the actual path and interpreter selected for each Git event. For a linked worktree, include the common hook owner. For a client event, check the definition that the running session loaded.
+3. Compare the selected files with the verified supply and observe a real event. Record which handler ran, the action it permitted or refused and the effect on the recipient.
+
+If a provider differs, [diagnose the missing or unexpected check](../operate/troubleshoot.md) before changing a selection. To [switch or return](../operate/switch.md), keep the working installation and its recovery inputs. After a lost reply, [resume from the last observed effect](../operate/interruption.md). For removal, [account for every consumer](../operate/withdraw.md).
+
 ## Try Alpha and return to stable
 
 The stable release remains 0.6.1. This example starts with an existing

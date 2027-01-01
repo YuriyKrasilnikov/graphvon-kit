@@ -208,11 +208,13 @@ Before 0.5.0, one first-launch trial used a trusted wheel with `--starter`. A se
 
 The entry stages nothing. Review the notice, method, selected skills and templates against the bundle, then stage only their approved project paths. Repeat `git hook run pre-commit` on the real index and check `commit-msg` with a reviewed message. A `prepared` report alone leaves execution unconfirmed. Keep the verified inputs for [recovery](maintenance.md).
 
+<a id="direct"></a>
+
 ### Choose the checks your project uses
 
 In a version 1 selection, new skill and template roles can reference an existing project file by its project-relative `path` and full `sha256`. Keep every other needed role in the map. Graphvon checks the reviewed file in place. It neither supplies nor runs that file. After a change, compare the file with the original selection using `verify` or `inspect` with the original `--profile`. A passing Git check on the staged tree can coexist with a changed skill in the working copy. Invoke the selected skill and verify the revision used and the resulting decision or form on a real task.
 
-With direct `graphvon.adopt`, select either or both Git events in `handlers`. Use `null` for a supplied handler or an object with `sha256` for an existing equivalent. For a client alone, choose `"handlers":{}` and `"codex":true` and review its settings and trust separately. Bind Git action checks only to selected events. Shared Git setup and `graphvon-obtain` require the supplied pair. Verify permitted, refused and skipped cases through the real caller. An omitted event has no coverage from that selection.
+With direct `graphvon.adopt`, select either or both Git events in `handlers`. Use `null` for a supplied handler or an object with `sha256` for an existing equivalent. For a client alone, choose `"handlers":{}` and `"codex":true` and review its settings and trust separately. Bind Git action checks only to selected events. A shared Git installation requires the supplied pair. For a local profile, check the events and providers selected in the preview. Verify permitted, refused and skipped cases through the real caller. An omitted event has no coverage from that selection.
 
 For a worked example, open **Use a local skill or form** in the extracted archive's `docs/method/README.md`. For project-wide changes, [review the selected providers](maintenance.md#upgrade-all-selected-project-providers) with their owners. A switch of the checkout alone leaves the other roles unverified. Observe the selected checks in both the active and a fresh client.
 
@@ -409,6 +411,8 @@ For partial setup, approve `--only profile --only pre-commit --only commit-msg` 
 1. **Git.** Locate both handlers with `git rev-parse --git-path hooks/pre-commit --git-path hooks/commit-msg`. If the preview reports `configured_hooks` as true, check `git config --show-origin --get core.hooksPath` with the hook owner. Inspect the effective executables and their interpreter. Keep existing handlers and the separate `pre-push` check. Have the owner resolve any overlap.
 2. **Codex.** In both the current session and a fresh one in this checkout, inspect the actual skill sources and use `/hooks` to check the enabled, trusted `PreToolUse` definition for native `apply_patch`. The documentation check uses `graphvon.ai_docs`. Trust requires a separate decision. Retain any assignment check such as `graphvon-preflight` and verify it independently.
 
+<a id="first-check"></a>
+
 ## Did the hook run?
 
 | Evidence available | Hook invocation confirmed? |
@@ -419,8 +423,10 @@ For partial setup, approve `--only profile --only pre-commit --only commit-msg` 
 
 In an authorized test project, record the client, event, handler version, interpreter, module origin, decision and actual effect each time. Before testing automatic checks, list every required handler, process and example. Give a corrected retry its own entry so a successful retry cannot hide an earlier missed call.
 
-- **Git.** In the disposable project, make a valid commit with the required files staged. Then remove a required template from the index alone and try another commit. Expect `pre-commit` to identify the gap and block it despite the working copy. Restore the valid index, then stage a separate valid change so the index differs from `HEAD`. Record `git rev-parse HEAD` and try `git commit -m ''`. With a required subject, look for `Missing commit subject.` and either `graphvon commit-msg: blocked` (default `block` rule) or `graphvon commit-msg: warning` (`warn`). With `warn`, Git itself rejects the empty message. Git’s rejection alone does not confirm that `commit-msg` ran. Check that `HEAD` is unchanged, then retry with a proper subject and any required sections. Confirm that `HEAD` now points to the new commit and that each retained handler ran once when due.
-- **Codex.** Try an allowed documentation patch. Check for a neutral response from `graphvon.ai_docs` and the intended change on disk. Separately try deleting a required template. Look for an explicit refusal from that handler, an unchanged template and continued read access. Check any assignment decision independently.
+- **Git.** Use the following two checks with the supplied pair in a disposable project. With a single event, run only its case and confirm only that event. Follow the owner's own rules for a project handler. First make a valid commit with the required files staged.
+  - **Selected pre-commit.** If your selection includes a required template, omit that template from the index. If no template is required, as with `--git`, omit the selected method from the index instead. Keep the working file. Try another commit. Expect `pre-commit` to identify the gap and block it despite the working copy. Restore the valid index before any further attempt.
+  - **Selected commit-msg.** Stage a separate valid change so the index differs from `HEAD`. Record `git rev-parse HEAD` and try `git commit -m ''`. With a required subject, look for `Missing commit subject.` and either `graphvon commit-msg: blocked` (default `block` rule) or `graphvon commit-msg: warning` (`warn`). With `warn`, Git itself rejects the empty message. Git’s rejection alone does not confirm that `commit-msg` ran. Check that `HEAD` is unchanged, then retry with a proper subject and any required sections. Confirm that `HEAD` now points to the new commit and that each retained handler ran once when due.
+- **Codex.** If the documentation handler is selected and connected, try an allowed documentation patch. Check for a neutral response from `graphvon.ai_docs` and the intended change on disk. Separately try deleting a required template. Look for an explicit refusal from that handler, an unchanged template and continued read access. Check any assignment decision independently.
 
 Repeat the failing case in a disposable setup where the handler is disconnected but its files remain. A skipped call, timeout or missing decision leaves enforcement unconfirmed. Even a refusal by a different check tells you nothing about this handler. Inspect the actual files, follow [maintenance and recovery](maintenance.md) and repeat both cases after repair.
 
