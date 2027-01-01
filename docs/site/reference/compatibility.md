@@ -7,6 +7,7 @@ When a command reports one release and a Git hook runs another, [check the relea
 | Where to look | What it identifies |
 | --- | --- |
 | `--stable 0.6.1` | That exact stable release. A bare `--stable` can select a later stable release. |
+| `--preview 0.6.2a6` | [Alpha 6](../releases/alpha-0.6.2a6.md). Keep the original Alpha 5 or stable pin for an offline return. Confirm each actual provider separately. |
 | `--preview 0.6.2a5` | [Alpha 5](../releases/alpha-0.6.2a5.md). Verify the published prerelease record and its three files before a trial. Check the earlier send handler and local feedback reader separately on return. |
 | `--preview 0.6.2a4` | [Alpha 4](../releases/alpha-0.6.2a4.md) introduced local management. Keep its input files and inspect its send launcher before a return. |
 | `--preview 0.6.2a3` | [Alpha 3](../releases/alpha-0.6.2a3.md) includes optional local feedback. It starts disabled. Use this release's own interpreter, record and supply. |
@@ -36,6 +37,8 @@ Check both the checkout and Git directory for reliable file identity, exclusive 
 ## Preserve a route back
 
 Keep each release record, tar, checksum, wheel, verified bundle and matching environment. Preserve the original selection, client inventory and ownership journal. For a [pinned switch](../operate/switch.md), also keep the release directory, `.versions` and `.switch`. After `switch waiting`, wait for the original writer and [reconcile the result](../operate/interruption.md). On storage without directory birth times, a lost handle and missing target pin can leave an unconfirmed directory. Keep its contents for review.
+
+For a managed Alpha 4 pin that changed after a send hook, keep an independent copy of its original selection and [review the recovery conditions](../operate/interruption.md#recover-pin). A replacement requires the original release inputs. Preserve the original installation, policy and release history.
 
 For a direct Codex-only transfer interrupted after publication to 0.6.2a1 in linked worktrees, follow the [Alpha 2 recovery procedure](../guide/maintenance.md#recover-a-direct-client-switch-to-062a1). The original target stays Alpha 1.
 

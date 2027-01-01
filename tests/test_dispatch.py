@@ -1,17 +1,24 @@
 """Exercise direct handoff with isolated recipients and a shared claim store."""
 
+from contextlib import redirect_stdout
 from copy import deepcopy
 from dataclasses import replace
+from hashlib import sha256
+from io import StringIO
+import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from graphvon.claims import Claim, ClaimStore
 from graphvon.contracts import Refusal
 from graphvon.delivery import basis
 from graphvon.dispatch import (Appointment, PracticeRequirement, PracticeReview, PracticeUse,
-                               Receipt, Recovery, advance, binding, observe, practice_subject)
-from graphvon.evidence_check import completion
+                               Receipt, Recovery, advance, binding, observe, practice_basis, practice_subject)
+from graphvon.evidence_check import completion, main
+from graphvon.learning import practice_decision
 from graphvon.method import Assessment, Evidence, Facts, parse_method, resolve
 from test_delivery import current, point, record
 
@@ -200,6 +207,70 @@ class DispatchTests(unittest.TestCase):
     def restart(self):
         self.client.mode = "recovered"
         return ClaimStore(self.path, self.store.source)
+
+    def test_partial_practice_settings_name_the_action_without_opening_the_store(self):
+        claim = self.client.appointment("reports", "export").claim
+        request = self.path.parent / "request.json"
+        request.write_text(json.dumps(dict(version=1, operation="claim", source=self.store.source,
+                                           claim=claim.record())))
+        args = ["reservations", "--store", str(self.path), "--input", str(request), "--write", "claim"]
+        for settings in ({"GRAPHVON_PRACTICE_INVENTORY": str(self.path.parent / "private.json")},
+                         {"GRAPHVON_PRACTICE_INVENTORY_SHA256": "a" * 64}):
+            with (self.subTest(setting=next(iter(settings))), patch.dict(os.environ, settings, clear=True),
+                  patch("graphvon.claims._transaction", side_effect=AssertionError("Unexpected store access")),
+                  redirect_stdout(StringIO()) as out):
+                self.assertEqual(main(args), 1)
+                result = json.loads(out.getvalue())
+                self.assertEqual((result["status"], result["action"]), ("held", "export"))
+                self.assertTrue(result["owner"] and result["next"])
+                self.assertIn("SHA-256", result["reason"])
+                self.assertNotIn("receipt", result)
+                self.assertNotIn(next(iter(settings.values())), out.getvalue())
+        self.assertEqual(self.store.inspect(), [])
+
+    def test_cli_rechecks_the_selected_rule_inside_the_claim_transaction(self):
+        root = self.path.parent
+        inventory, decision, request = (root / f"{key}.json" for key in ("rules", "decision", "claim"))
+        claim = self.client.appointment("reports", "export").claim
+        scope = dict(project=claim.project, action=claim.action, recipient=claim.recipient,
+                     requirement="retained inputs", owner="lead", revision="first")
+        review = dict(practice="two files", version="1", choice="reuse", basis=practice_basis(scope),
+                      support="observed", observation="Both examples cover the selected formats.",
+                      alternatives=[dict(practice="new checker", observation="Same coverage.")],
+                      reason="Avoid running both checks.", next_check="Reopen both files.",
+                      revisit="New format", owner=scope["owner"], requirement=scope["requirement"],
+                      recipient=claim.recipient)
+        rule = dict(scope, decision=str(decision), reviewer="reader", receipt=practice_decision(review)["receipt"])
+        selected = dict(version=1, source=self.store.source, actions=[rule])
+        request.write_text(json.dumps(dict(version=1, operation="claim", source=self.store.source,
+                                           claim=claim.record())))
+        command = ["reservations", "--input", str(request), "--store", str(self.path), "--write", "claim"]
+        history = ClaimStore._history
+        statements = []
+
+        def change_after_history(store, db, file_id):
+            current = history(store, db, file_id)
+            db.set_trace_callback(statements.append)
+            if case == "revoked":
+                inventory.write_text(json.dumps(dict(selected, actions=[dict(rule, receipt=None)])))
+            elif case == "changed":
+                decision.write_text(json.dumps(dict(review, reason="A different choice.")))
+            return current
+
+        for case in ("revoked", "changed", "current"):
+            inventory.write_text(json.dumps(selected))
+            decision.write_text(json.dumps(review))
+            settings = dict(GRAPHVON_PRACTICE_INVENTORY=str(inventory),
+                            GRAPHVON_PRACTICE_INVENTORY_SHA256=sha256(inventory.read_bytes()).hexdigest())
+            statements.clear()
+            with (self.subTest(case=case), patch.dict(os.environ, settings),
+                  patch.object(ClaimStore, "_history", change_after_history), redirect_stdout(StringIO()) as out):
+                self.assertEqual(main(command), 0 if case == "current" else 1)
+                result = json.loads(out.getvalue())
+                self.assertEqual(result["status"], "claimed" if case == "current" else "held")
+                self.assertEqual(sum(sql.startswith("INSERT INTO events") for sql in statements),
+                                 int(case == "current"))
+            self.assertEqual(len(self.restart().inspect()), int(case == "current"))
 
     def test_legacy_host_cannot_dispatch_on_controls_text_alone(self):
         c = self.client

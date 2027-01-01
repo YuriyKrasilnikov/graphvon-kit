@@ -35,6 +35,43 @@ At the original Git root, set `python` to the absolute `bin/python` path of an i
 
 Compare the selected inputs, journal and effective bindings with the prior records. The report describes files and registrations. An intact installation elsewhere cannot validate the previous pin. If the origin or scope of the change remains uncertain, leave that installation pending. The older `--recover` procedure for direct 0.4 installations does not repair a managed cache discrepancy.
 
+<a id="recover-pin"></a>
+
+## Review a managed Alpha 4 replacement
+
+Use this route only for an active managed Alpha 4 pin with its original verified inputs. The earlier send hook must belong to that installation. The selection must use the supplied Git pair with Codex disabled. For a shared pair, coordinate all participants and retain their separate verified executor. Finish any outstanding transfer first.
+
+The preview compares a temporary clean installation with the affected files. The original uv layout and the bytecode from the earlier sender must be reproducible. An unexplained change in code, policy, ownership or provider needs separate investigation. For a direct installation or a different release, use the procedure for that setup.
+
+Coordinate a pause with everyone using the installation. Throughout recovery, keep them paused and ensure only the recovery process can write to the release store. Without `RENAME_NOREPLACE`, the process reserves an empty destination and checks its owner and directory identity before the move. Concurrent writes can invalidate that check.
+
+From the original Git root, use the [verified Alpha 6 launcher](../releases/alpha-0.6.2a6.md) in a separate environment on the same base Python. Set `python` to its absolute `bin/python` path. Provide these absolute paths.
+
+- `a4_record` is the trusted full REST record for the published `v0.6.2a4` prerelease.
+- `a4_supply` holds the verified Alpha 4 archive, checksum and exactly one trusted compatible PyYAML wheel.
+- `selection` is the original project selection JSON retained independently outside the affected installation.
+
+Keep the inputs outside the affected installation and its recovery directory. Use an offline shell with `UV_INDEX`, `UV_DEFAULT_INDEX`, `UV_INDEX_URL`, `UV_EXTRA_INDEX_URL` and `UV_FIND_LINKS` unset.
+
+```bash
+"$python" -I -B -m graphvon.obtain --recover-pin \
+  --record "$a4_record" --offline "$a4_supply" --profile "$selection"
+```
+
+Require `status: review`. Review the proposed replacement with the owners. Preserve the original approval, installation ID, send policy and each worktree's registration. With explicit approval and the same inputs, set `plan_id` to the complete reviewed value and confirm only that plan.
+
+```bash
+"$python" -I -B -m graphvon.obtain --recover-pin \
+  --record "$a4_record" --offline "$a4_supply" --profile "$selection" \
+  --accept-current "$plan_id" --coordinated
+```
+
+For `recovered`, preserve the original at `retained` and verify the active Alpha 4 pin from the separate client. Keep the earlier send hook idle. Arrange a separate [full upgrade](switch.md#full-upgrade) with the affected owners, including the send owner's `--push-owner` approval for a compatible sender. Verify the [new launcher and policy](../integrate/git.md#send) before allowing real use.
+
+After an interruption, keep the records and wait for the writer to exit. If ownership of an empty reservation is uncertain, preserve everything and pause only this transfer until the storage owner verifies it. Never replace or delete the directory by hand.
+
+Otherwise repeat the first command with the same inputs. For `recovery pending`, check that the full `plan_id` still matches the approval before repeating the approved command. For `recovered`, verify `replacement_pin` and the retained original. On `recovery unconfirmed` (exit 2), resolve the reported discrepancy with the owners before any retry.
+
 ## Alpha 1 already wrote the Codex files
 
 [Direct client recovery](../guide/maintenance.md#recover-a-direct-client-switch-to-062a1) covers a specific unpinned transfer from 0.6.0 or 0.6.1 to 0.6.2a1 in linked worktrees. Require the original Codex-only hook selection, no active Git handlers and publication evidence for every changed file.

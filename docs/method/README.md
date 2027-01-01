@@ -243,6 +243,110 @@ decision and affected checks. Follow the project’s change procedure for any
 bound inputs. Verify the retained checks still run and try the missed case
 again. Reading this guide changes no selections or installations.
 
+## Review a local practice decision
+
+A reader needs the saved currency in every export. Try the existing check
+on a preserved earlier report and a valid current one before adding work.
+If both pass, change one export to omit its currency in a trial. A check
+that accepts the faulty export leaves a gap.
+
+Use the project's decision source. Record the requirement and its revision,
+the responsible role, the recipient, the option chosen, the observed
+difference from a credible alternative and when to reconsider. A short
+entry in the task can suffice. Record a verifiable reason. Keep private
+deliberations, conversations and investigation logs out of the record.
+
+| Choice | When it fits this task |
+| --- | --- |
+| `keep` | The current check detects the faulty export and accepts both valid formats. Retain it while those conditions hold. |
+| `reuse` | A different team already runs a suitable comparison. Verify that the recipient can use the same inputs and check. |
+| `adapt` | The current skill checks new saves only. Extend it with the earlier sample and retain the current check. |
+| `create` | After checking the available skills and equivalent procedures, the gap remains. Try the new skill with a recipient who lacks the author's setup. |
+| `replace` | The old reader cannot open a supported file. Verify the replacement on both formats and retain a route back during transfer. |
+| `retire` | The owner has withdrawn the requirement or confirmed another check covers it. Verify remaining consumers before removing anything. |
+
+Two projects can meet the same requirement through different choices.
+A decision to keep a working check needs no new skill. The procedure
+below applies when the project requires a recorded choice. It works
+with feedback collection off.
+
+### Identify the decision in Alpha 6
+
+This exercise uses the verified 0.6.2a6 client and private example data.
+It makes no reservation and grants no approval. Keep the version 1
+method's practice selection separate. For instance, `adapt` describes a
+change to evaluate. The current method can still select the previous check.
+
+Save this exercise rule in a private JSON file. Set `rule` to its absolute
+path. In a real project take these six values from the requirement owner
+independently of the proposed decision.
+
+~~~json
+{"project":"reports","action":"export","owner":"maintainer",
+ "recipient":"analyst","requirement":"currency","revision":"r2"}
+~~~
+
+~~~bash
+graphvon-evidence practice --input "$rule" --basis
+~~~
+
+The resulting `basis` identifies this scope. Check it against the example
+below. A different recipient or revision changes the basis. Resolve any
+difference with the owner before using a decision.
+
+~~~json
+{
+  "practice": "saved report check",
+  "version": "2",
+  "owner": "maintainer",
+  "recipient": "analyst",
+  "requirement": "currency",
+  "basis": "37abf78f9a1a76003f35e4af10aa0ddf9ac46c7e2c187cbab53a1ba39d534bcc",
+  "choice": "adapt",
+  "observation": "In the trial the earlier export omitted EUR.",
+  "support": "observed",
+  "alternatives": [
+    {"practice": "current file only", "observation": "The same build passed on a new save."}
+  ],
+  "reason": "Adding the earlier sample covers both writers with the existing reader.",
+  "next_check": "Compare both exports with their saved currency and check unchanged originals.",
+  "revisit": "A supported writer or the export format changes."
+}
+~~~
+
+Save the second example separately. Set `decision` to its absolute path.
+
+~~~bash
+graphvon-evidence practice --input "$decision"
+~~~
+
+Expect `choice` to be `adapt` and a `receipt` for the exact decision. The
+Python function `graphvon.learning.practice_decision(value)` validates the
+decision and returns the same two fields. Keep the practice version as text.
+Supply distinct alternatives, each with a practice and an observation.
+Use nonempty, trimmed, single-line text in Unicode NFC. The starting observation can be
+`observed`, `reported` or `unknown`. That classification describes what was
+known at the time. The expected benefit still needs a test.
+
+Ask an independent reader to compare the decision with the original
+requirement and evidence before the owner accepts it. Changing the stated
+reason changes the receipt even if the scope is unchanged. A receipt
+identifies the supplied record. Its presence cannot establish who made the
+decision, activate a check or prove the recipient obtained the result.
+
+### Check the outcome on the next case
+
+Have the analyst try the earlier export and a current report saved in a
+different currency. Compare the value with each original. A constant EUR
+label fails the second case. Check that opening alone preserves the bytes.
+If a sample is unavailable, report that comparison as open. Keep a valid
+neighbor's result. Reassess the affected practice before relying on it.
+
+For the separate reservation check see **Check a project decision before
+reserving work** below. Where the project uses a different caller, identify
+the actual enforcement point and verify that a missing decision stops the
+affected action there. A well-formed record alone changes no caller.
+
 ## Prepare one project practice
 
 Start with the project decision and its owner. Ask which action matters,
@@ -1380,6 +1484,84 @@ the separately verified outcome, evidence, stopped writer and exclusion
 of delayed delivery. Use the direct assignment API for automatic delivery.
 Do not reserve its attempt manually first. A reservation cannot authorize
 a command, disprove an outstanding submission or accept a result.
+
+### Check a project decision before reserving work
+
+Use this opt-in Alpha 6 check for a project that reserves work through the
+local `reservations` command. Keep the existing direct dispatch procedure
+separate. Do not make a second reservation for the same attempt.
+
+Start with **Identify the decision in Alpha 6**. The operator needs the
+approved decision file, the original store's `source` and a current inventory
+from the requirement owner. Keep decision owner, worker and reviewer
+distinct. Verify their actual independence. Store the inventory, decision
+and requests in separate private files. The owner supplies a JSON object
+with `version` 1, `source` and an `actions` array. For a required decision,
+each action has the six rule fields from the example
+plus `reviewer`, the absolute `decision` file path and the exact approved
+`receipt`. Include each project and action pair exactly once. A null
+receipt withdraws the decision. A required reservation needs `observed`
+support. A reported or unknown starting condition needs verification
+before the owner approves an updated decision. When the owner explicitly
+requires no decision, use only `project`, `action`, `owner`, `recipient` and
+`requirement` set to null. An omitted action cannot express that choice.
+
+Set `inventory` to the authorized inventory's absolute path and
+`approved_digest` to the independently confirmed SHA-256 of its bytes.
+Use the same environment throughout the trial, including after restarting.
+With neither setting, an unconfigured caller can still use the ordinary
+version 1 procedure on the same database. Supplying only one setting holds
+the affected request. Configure every participating sender. A direct
+`ClaimStore` call does not select this check automatically.
+
+~~~bash
+export GRAPHVON_PRACTICE_INVENTORY="$inventory"
+export GRAPHVON_PRACTICE_INVENTORY_SHA256="$approved_digest"
+~~~
+
+In an authorized disposable trial, set `store` to the initialized database
+path and `request` to the absolute path of a version 1 claim request for the
+same project, action, recipient and store. Supply `version` 1, `source`,
+`operation` set to `claim` and the application's `claim` object. It names
+`attempt`, `project`, `action`, `worker`, `targets` as an array, `recipient`,
+`intent` and the original `basis`. Use a fresh attempt with a free worker
+and targets. Check an omitted or withdrawn decision first.
+
+~~~bash
+graphvon-evidence reservations --store "$store" --input "$request" --write claim
+~~~
+
+Expect `held` and exit 1. Verify there was no new reservation. Check an independent
+eligible action separately. After the owner restores the decision, review
+the current inventory and its digest again. Set the two variables to the
+approved values for that revision before retrying. A successful claim returns
+`claimed`. Retain the exact returned `claim` and `receipt`. Its basis binds the
+decision. Do not substitute the request's original claim for release.
+
+Coordinate withdrawal with the actual effect. Check authority again before
+sending. Have the independent reviewer observe the result at the recipient.
+Keep one private JSON object with `version` 1, the original store `source`,
+the returned `claim` and `receipt`, the named `reviewer` and a factual
+`observation`. For a confirmed effect use a version 1 request with the
+same `source`, `operation` set to `release`, the returned `claim` and a
+`release` object. In that object set `outcome` to `present` and `evidence`
+to the lowercase SHA-256 of the observation file's exact bytes. Set
+`writer_stopped` and `no_delayed_delivery` to true only after verifying
+both conditions. An uncertain effect needs reconciliation first.
+
+Set `release_request` and `observation` to the two absolute paths. Release
+once after approval. The second command checks the recorded outcome.
+
+~~~bash
+graphvon-evidence reservations --store "$store" --input "$release_request" --write release
+graphvon-evidence practice --store "$store" --input "$observation"
+~~~
+
+Reopen the same store after restart and repeat only the last check. A
+`verified` result establishes correspondence with the supplied records.
+An altered observation or a withdrawn decision must leave acceptance open.
+Preserve the original effect. The analyst separately decides if both exports
+are usable. Keep the observation and all local identifiers private.
 
 ## Read and resolve a version 1 method
 

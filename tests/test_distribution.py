@@ -561,6 +561,11 @@ class DistributionTests(unittest.TestCase):
         status = json.loads(result.stdout)
         self.assertIs(status["enabled"], False)
         self.assertIs(status["review"], False)
+        self.assertEqual(status["recording_coverage"], "unknown")
+        capacity = status["capacity"]
+        self.assertEqual(capacity["used"], 0)
+        self.assertEqual(capacity["remaining"], capacity["limit"])
+        self.assertIs(capacity["full"], False)
         self.assertEqual(self.snapshot(), before)
 
     def test_installed_manager_reads_an_empty_local_catalogue_through_both_interfaces(self):

@@ -5,11 +5,51 @@ lesson. This analysis neither changes the plan nor authenticates a source.
 """
 
 from collections import defaultdict
+import re
 from typing import NamedTuple
+import unicodedata
 
 from .contracts import Refusal
 from .evidence_contracts import fields, identity, string
 from .priorities import _count_complete
+
+
+def practice_decision(value: dict) -> dict:
+    """Validate one project record and identify its exact contents without disclosing them.
+
+    The caller retains the local decision, checks its owner, recipient and
+    requirement against the independent scope, and verifies subsequent use.
+    Support describes the starting observation. Acceptance is a separate check.
+    """
+    def check_text(text):
+        string(text)
+        if text.strip() != text or not text.isprintable() or not unicodedata.is_normalized("NFC", text):
+            raise Refusal("Use normalized, trimmed, single-line project decision fields.")
+
+    keys = {"practice", "version", "owner", "recipient", "requirement", "basis", "choice",
+            "observation", "support", "reason", "next_check", "revisit"}
+    fields(value, keys | {"alternatives"})
+    for key in keys:
+        check_text(value[key])
+    if not re.fullmatch(r"[0-9a-f]{64}", value["basis"]):
+        raise Refusal("Bind the decision to the current project requirement.")
+    if value["choice"] not in {"keep", "reuse", "adapt", "create", "replace", "retire"}:
+        raise Refusal("Choose a project practice disposition explicitly.")
+    if value["support"] not in {"observed", "reported", "unknown"}:
+        raise Refusal("Identify the support for the starting observation.")
+
+    alternatives = value["alternatives"]
+    if not isinstance(alternatives, list) or not alternatives:
+        raise Refusal("Record which other option the project checked and what it found.")
+    seen = {value["practice"]}
+    for option in alternatives:
+        fields(option, {"practice", "observation"})
+        check_text(option["practice"])
+        check_text(option["observation"])
+        if option["practice"] in seen:
+            raise Refusal("Compare distinct alternatives and name the chosen practice separately.")
+        seen.add(option["practice"])
+    return {"choice": value["choice"], "receipt": identity("graphvon.practice.decision.v1", value)}
 
 
 class _Investigation(NamedTuple):

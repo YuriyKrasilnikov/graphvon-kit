@@ -548,7 +548,8 @@ def _selection_proof(value: object) -> bool:
             and (value[1] is None or is_digest(value[1])))
 
 
-_PREPARATION_EDITIONS = ("0.6.2a1", "0.6.2a2", "0.6.2a3", "0.6.2a4", "0.6.2a5", "0.6.2b1", "0.6.2rc1", "0.6.2")
+_PREPARATION_EDITIONS = ("0.6.2a1", "0.6.2a2", "0.6.2a3", "0.6.2a4", "0.6.2a5", "0.6.2a6",
+                         "0.6.2b1", "0.6.2rc1", "0.6.2")
 
 
 def _live_preparation_release(origin: Release | None, release: Release, trusted: File | None) -> bool:
@@ -5406,6 +5407,43 @@ def _recover(argv: list[str]) -> int:
     return 2
 
 
+def _recover_pin(argv: list[str]) -> int:
+    from graphvon.recovery import recover_pin
+
+    parser = argparse.ArgumentParser(
+        prog="graphvon-obtain --recover-pin", allow_abbrev=False,
+        description="Review a clean replacement of an Alpha 4 installation affected by pre-push.")
+    parser.add_argument("--record", required=True, type=Path, help="Original published Alpha 4 release JSON")
+    parser.add_argument("--offline", required=True, type=Path, help="Verified local supply for that release")
+    parser.add_argument("--profile", required=True, type=Path, help="Independently retained project selection")
+    parser.add_argument("--accept-current", metavar="PLAN", help="Explicitly accept the reviewed replacement")
+    parser.add_argument("--coordinated", action="store_true", help="Confirm conflicting uses have stopped")
+    args = parser.parse_args(argv)
+    if not sys.flags.isolated or not sys.flags.dont_write_bytecode:
+        parser.error("Use a separate verified client with -I -B.")
+    if args.coordinated != (args.accept_current is not None):
+        parser.error("Supply --accept-current PLAN and --coordinated together after reviewing the plan.")
+    if args.accept_current is not None and not is_digest(args.accept_current):
+        parser.error("Provide the complete reviewed plan ID.")
+    try:
+        result = recover_pin(Path.cwd(), args.record.absolute(), args.offline.absolute(),
+                             args.profile.absolute(), decision=args.accept_current, coordinated=args.coordinated)
+    except Refusal as error:
+        reason = str(error)
+    except (KeyboardInterrupt, EOFError):
+        reason = "The recovery was interrupted. Inspect the retained operation before continuing."
+    except (OSError, ValueError, RuntimeError, TypeError, KeyError, AttributeError,
+            BadZipFile, subprocess.SubprocessError):
+        reason = "The selected release and its recovery inputs could not be confirmed."
+    else:
+        print(canonical_json({"entry": _entry_identity(), **result}))
+        return 0
+    print(canonical_json({"status": "recovery unconfirmed", "reason": reason,
+                          "next": "Keep the original inventory, policy and recovery records. "
+                                  "Review the same recovery from an independent client."}), file=sys.stderr)
+    return 2
+
+
 def main(argv: list[str] | None = None, *, management=None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     if management is None and argv[:1] == ["manage"]:
@@ -5413,8 +5451,11 @@ def main(argv: list[str] | None = None, *, management=None) -> int:
         return manage.main(argv[1:])
     if management is None and argv[:1] == ["--recover"]:
         return _recover(argv[1:])
+    if management is None and argv[:1] == ["--recover-pin"]:
+        return _recover_pin(argv[1:])
     parser = argparse.ArgumentParser(prog="graphvon-obtain", description=__doc__, allow_abbrev=False)
-    parser.epilog = "For in-place direct 0.4.0 or 0.4.1 recovery, use graphvon-obtain --recover --help."
+    parser.epilog = ("For in-place direct 0.4.0 or 0.4.1 recovery, use graphvon-obtain --recover --help. "
+                     "For an affected Alpha 4 pin, use graphvon-obtain --recover-pin --help.")
     target = parser.add_mutually_exclusive_group(required=True)
     target.add_argument("--preview", metavar="VERSION", help="exact published preview")
     target.add_argument("--stable", metavar="VERSION", nargs="?", const="",

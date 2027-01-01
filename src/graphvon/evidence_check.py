@@ -914,6 +914,112 @@ def _coordinate(args):
     return _print_completion(coordinate(order, state))
 
 
+_PRACTICE = "GRAPHVON_PRACTICE_INVENTORY"
+_PRACTICE_HASH = "GRAPHVON_PRACTICE_INVENTORY_SHA256"
+
+
+def _practice_settings():
+    return environ.get(_PRACTICE), environ.get(_PRACTICE_HASH)
+
+
+def _governed_reservation(path, store, request, *, verify=False):
+    """Recheck the owner's independent selection at the actual local operation.
+
+    The host owns the settings and must serialize changes to the input files
+    with this call. A claim records selection, not receipt at the destination.
+    """
+    from dataclasses import replace
+    from .claims import Claim, ClaimStore
+    from .dispatch import practice_claim, practice_rule
+
+    owner = "Project inventory owner"
+    action = None
+    try:
+        expected = {"version", "source", "claim"}
+        fields(request, expected | ({"receipt", "reviewer", "observation"} if verify else {"operation"}))
+        if type(request["version"]) is not int or request["version"] != 1:
+            raise Refusal("Use a version 1 local reservation or observation.")
+        claim = Claim.from_record(request["claim"])
+        action = claim.action
+        selected = _practice_settings()
+        if not all(selected):
+            raise Refusal("Supply the independent practice inventory and its approved SHA-256 together.")
+        database = ClaimStore(store, string(request["source"]))
+
+        def evaluate():
+            nonlocal owner
+            if selected != _practice_settings():
+                raise Refusal("The selected practice inventory changed. Review the current decision.")
+            with reconciliation_inputs(path, *selected) as inputs:
+                if inputs.submission != request:
+                    raise Refusal("The submitted operation changed during review.")
+                rule = practice_rule(inputs.inventory, database.source, claim)
+                owner = rule["owner"]
+                if rule["requirement"] is None:
+                    if verify:
+                        raise Refusal("An exemption cannot confirm the use of a practice.")
+                    return claim, None, inputs.submission_sha256
+                if not rule["receipt"]:
+                    raise Refusal("The required practice decision is missing or withdrawn.")
+                location = rule["decision"]
+                before = _file_version("practice decision", location)
+                if before[:2] in (_file_version("inventory", selected[0])[:2], _file_version("input", path)[:2]):
+                    raise Refusal("Use separate decision, inventory and submission files.")
+                decision = parse_json(receipt(location))
+                original = claim
+                if verify:
+                    basis = fields(parse_json(claim.basis), {"prior", "practice"})
+                    original = replace(claim, basis=basis["prior"])
+                checked = practice_claim(original, rule, decision)
+                if verify and (checked != claim or request["receipt"] != rule["receipt"]
+                               or request["reviewer"] != rule["reviewer"] or not string(request["observation"]).strip()):
+                    raise Refusal("Match this observation to the original reservation, review and recipient.")
+                if before != _file_version("practice decision", location):
+                    raise Refusal("The selected decision changed. Review its current contents.")
+                return checked, rule["receipt"], inputs.submission_sha256
+
+        approved = evaluate()
+        bound, decision, digest = approved
+
+        def recheck():
+            if evaluate() != approved:
+                raise Refusal("Inputs changed before this operation. Reconcile the original reservation.")
+
+        if verify:
+            row = next((r for r in database.inspect() if r["attempt"] == claim.attempt), None)
+            if (not row or not row["release"] or row["release"]["outcome"] != "present"
+                    or row["release"]["evidence"] != digest
+                    or row != dict(bound.record(), release=row["release"])):
+                raise Refusal("Confirm the original effect and the digest of the recipient's exact observation.")
+            recheck()
+            result = dict(status="verified", attempt=claim.attempt, receipt=decision,
+                          limits="Record correspondence only. Verify the recipient's observation and benefit separately.")
+        else:
+            database.claim(bound, recheck=recheck)
+            result = dict(status="claimed", source=database.source, attempt=claim.attempt,
+                          claim=bound.record(), receipt=decision)
+    except Refusal as error:
+        result = dict(status="held", action=action, owner=owner, reason=str(error),
+                      next="Review the affected action with its owner. Check existing effects before retrying.")
+    print(json.dumps(result, indent=2))
+    return 1 if result["status"] == "held" else 0
+
+
+def _practice(args):
+    from .dispatch import practice_basis
+    from .learning import practice_decision
+
+    if (args.order or args.state or args.inventory or args.inventory_sha256 or args.write
+            or args.basis > 1 or (args.basis and args.store)):
+        raise Refusal("Use practice with --input and either --basis or --store for the selected stage.")
+    path = _single(args.input, "--input")
+    data = parse_json(receipt(path))
+    if args.store:
+        return _governed_reservation(path, _single(args.store, "--store"), data, verify=True)
+    print(json.dumps({"basis": practice_basis(data)} if args.basis else practice_decision(data)))
+    return 0
+
+
 def _reservations(args: argparse.Namespace) -> int:
     from .claims import claim_request
 
@@ -930,6 +1036,8 @@ def _reservations(args: argparse.Namespace) -> int:
         raise Refusal("Supply --input as an absolute path to a readable JSON reservation request.") from None
     if not isinstance(request, dict) or request.get("operation") != operation:
         raise Refusal("Use inspect without --write. For a change, match --write to the request operation.")
+    if operation == "claim" and _practice_settings() != (None, None):
+        return _governed_reservation(path, store, request)
     print(json.dumps(claim_request(request, store), indent=2))
     return 0
 
@@ -938,9 +1046,12 @@ def main(argv=None):
     parser = _Parser(description="Check evidence and completion or manage local reservations.", allow_abbrev=False,
                      epilog=f"Set {_INVENTORY} and {_INVENTORY_SHA256} together to reconcile "
                             f"completion against the project inventory. For Stop, {_TARGET} can "
-                            "select one native session and turn using a private JSON file.")
+                            "select one native session and turn using a private JSON file. "
+                            f"Set {_PRACTICE} and {_PRACTICE_HASH} for reviewed reservations. "
+                            "Use practice --input with --basis for a scope, alone for a decision, "
+                            "or with --store to verify a recorded outcome.")
     parser.add_argument("operation", choices=["check", "completion", "reconcile", "require-completion", "stop",
-                                              "coordinate", "reservations"])
+                                              "coordinate", "reservations", "practice"])
     parser.add_argument("--store", action="append", help="Absolute path to the private reservations database")
     parser.add_argument("--write", action="append", choices=("initialize", "claim", "release"),
                         help="Confirm the matching reservations operation. Omit for inspection only.")
@@ -966,8 +1077,10 @@ def main(argv=None):
             return 0
         if args.operation == "reservations":
             return _reservations(args)
+        if args.operation == "practice":
+            return _practice(args)
         if args.store or args.write:
-            raise Refusal("Use --store and --write with reservations only.")
+            raise Refusal("Use --store with practice or reservations and --write with reservations only.")
         if args.operation == "coordinate":
             return _coordinate(args)
         if args.order or args.state or args.basis:

@@ -2,6 +2,8 @@
 
 Alpha 5 is a preview. [Stable 0.6.1](index.md#stable-061) remains the regular release. For the previous preview, use [Alpha 4](alpha-0.6.2a4.md) with its own instructions.
 
+For a trial of [Alpha 6](alpha-0.6.2a6.md#return) from a retained Alpha 5 pin, use the verified Alpha 6 launcher for both directions. Keep the Alpha 5 record, package and original environment for the return. The commands below target Alpha 5.
+
 ## Check the starting installation
 
 Before a trial, identify the [active providers](../guide/maintenance.md#active-provider), the operating system account and the retained release. A previous `pre-push` hook can write bytecode inside a managed environment. If its integrity check already fails, [preserve the installation and recovery records](../operate/interruption.md#managed-cache). Deleting a cache cannot reproduce an earlier directory identity.
