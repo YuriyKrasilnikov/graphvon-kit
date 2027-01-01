@@ -97,6 +97,25 @@ class DirectObservationTests(unittest.TestCase):
         return obtain.Installation(self.root, release, "", -1,
                                    {"bundle": str(self.bundle), "python": str(self.root / "venv/bin/python")})
 
+    def test_full_upgrade_direct_participant_uses_original_publication_channel(self):
+        peer = Namespace(root=self.root, git_dir=self.bundle)
+        publication = self.root / "release.json"
+        request = Namespace(path=self.root / "selection.upgrade", checkout=None, saved=True,
+                            direct={str(self.root): {"record": str(publication), "profile": str(self.profile),
+                                                     "bundle": str(self.bundle),
+                                                     "python": str(self.root / "venv/bin/python")}})
+        for version, preview in (("0.4.0", True), ("0.6.0", False)):
+            with self.subTest(version=version), patch.object(obtain.Installation, "observation",
+                                                           autospec=True, return_value="verified") as verify:
+                publication.write_text(json.dumps(record(version, preview)))
+                installed, selection = obtain._FullUpgrade._participant(request, peer)
+                self.assertEqual(installed.release, obtain.Release.select(record(version, preview), version, preview))
+                self.assertEqual(selection, self.profile)
+                verify.assert_called_once_with(replace(installed, seal=""), selection)
+        publication.write_text(json.dumps(dict(record("0.6.0", False), draft=True)))
+        with self.assertRaises(Refusal):
+            obtain._FullUpgrade._participant(request, peer)
+
     def test_archive_identity_is_checked_for_each_original_release_before_provider_use(self):
         for version in PUBLISHED_ARCHIVES:
             with self.subTest(version=version):
@@ -387,6 +406,43 @@ else:
 
 
 class SelectionTests(unittest.TestCase):
+    def test_full_upgrade_rejects_ambiguous_or_unapproved_pending_members(self):
+        from graphvon import transition
+
+        trees = {name: Namespace(root=Path(name), git_dir=Path(name) / ".git") for name in ("one", "two")}
+        pair = Mock(entries={})
+        pair.selected.return_value = False
+        profile = Namespace(owner="graphvon", phase="installed", dependencies={"shared_git": "previous"})
+        approved = {"previous": "previous", "executor": "next", "original": "old", "target": "new",
+                    "members": dict.fromkeys(trees)}
+        with patch.object(transition, "Journal", return_value=Namespace(entries={"profile": profile})):
+            with self.assertRaisesRegex(Refusal, "Ambiguous"):
+                transition._pending_shared_member(pair, trees, approved)
+            del approved["members"]["two"]
+            with self.assertRaisesRegex(Refusal, "Unconfirmed"):
+                transition._pending_shared_member(pair, trees, approved)
+            profile.phase = "installing"
+            with self.assertRaisesRegex(Refusal, "Ambiguous"):
+                transition._pending_shared_member(pair, {"one": trees["one"]}, approved)
+
+    def test_full_upgrade_uses_one_switch_target_and_keeps_narrow_actions_separate(self):
+        with patch.object(obtain, "_run", return_value=0) as run:
+            self.assertEqual(obtain.main(["--full-upgrade", "--stable", "1.2.3", "--requirements", "roles.json",
+                                          "--coordinated", "--push-owner"]), 0)
+            args, = run.call_args.args
+            self.assertTrue(args.switch and args.full_upgrade and args.push_owner)
+            self.assertEqual(args.version, "1.2.3")
+            self.assertTrue(args.requirements.is_absolute())
+            run.reset_mock()
+            for flags in (["--switch", "--push-owner", "--coordinated"],
+                          ["--check-update", "--observations", "events.json"],
+                          ["--full-upgrade", "--preview", "2.0.0"],
+                          ["--full-upgrade", "--switch"], ["--full-upgrade", "--apply"],
+                          ["--full-upgrade", "--push-owner"]):
+                with self.subTest(flags=flags), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                    obtain.main(["--stable", "1.2.3", *flags])
+                run.assert_not_called()
+
     def test_adoption_revalidation_keeps_the_old_api_fallback_and_fresh_verification(self):
         for supported, changed in ((False, False), (True, False), (True, True), (True, "refused")):
             constructions, calls = [], []
@@ -817,12 +873,15 @@ class SelectionTests(unittest.TestCase):
                 obtain.Release.select(original | change, "0.2.0", True)
 
 
-def fixture(version, preview, *, materials=None):
+def fixture(version, preview, *, materials=None, transition_source=None):
     notices = build.select_notices([group + "=LICENSE" for group in build.COMPONENTS])
     paths = set(build.WHEEL_INPUTS) | build.companion_paths(notices)
     siblings = Path(os.environ.get("GRAPHVON_TEST_SIBLINGS", ROOT))
-    files = {name: ((ROOT if name == "src/graphvon/obtain.py" else siblings) / name).read_bytes()
+    files = {name: ((ROOT if name in {"src/graphvon/obtain.py", "src/graphvon/transition.py"}
+                     else siblings) / name).read_bytes()
              for name in paths}
+    if transition_source is not None:
+        files["src/graphvon/transition.py"] = transition_source
     if materials:
         for name in files:
             if name in materials and name.startswith(("docs/method/", "templates/", ".agents/skills/")):
@@ -851,12 +910,18 @@ def fixture(version, preview, *, materials=None):
 def original_fixture(version="0.3.0"):
     variable = "GRAPHVON_TEST_" + version.replace(".", "") + "_ARCHIVE"
     data = Path(os.environ[variable]).read_bytes()
-    if build.sha256(data) != PUBLISHED_ARCHIVES[version]:
+    stable = version == "0.6.0"
+    if not stable and build.sha256(data) != PUBLISHED_ARCHIVES[version]:
         raise ValueError(f"Expected the published {version} tar.")
     with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as archive:
         files = {p.name: archive.extractfile(p).read() for p in archive if p.isfile()}
     manifest = json.loads(files["manifest.json"])
-    metadata = record(version, True)
+    if stable and (build.sha256(files["manifest.json"]) !=
+                   "0b0cc67a0e2b4e322386b9a6c69eab3ac7a88f028a5c78565d2ef419af2d58bc"
+                   or build.pack(files) != data
+                   or any(build.sha256(files[row["path"]]) != row["sha256"] for row in manifest["files"])):
+        raise ValueError("Expected the original stable 0.6.0 archive and manifest.")
+    metadata = record(version, not stable)
     metadata["body"] = (metadata["body"].replace("a" * 40, manifest["revision"])
                         .replace("b" * 64, build.sha256(data))
                         .replace("c" * 64, build.sha256(files[manifest["wheel"]])))
@@ -908,6 +973,7 @@ class ObtainTests(unittest.TestCase):
         siblings = Path(os.environ.get("GRAPHVON_TEST_SIBLINGS", ROOT))
         shutil.copytree(siblings / "src/graphvon", self.entry.parent, ignore=shutil.ignore_patterns("__pycache__"))
         shutil.copyfile(ROOT / "src/graphvon/obtain.py", self.entry)
+        shutil.copyfile(ROOT / "src/graphvon/transition.py", self.entry.with_name("transition.py"))
         self.metadata = self.supply_release(self.preview)
         self.no_tools = self.base / "git-only"
         self.no_tools.mkdir()
@@ -989,6 +1055,155 @@ class ObtainTests(unittest.TestCase):
             message.write_text(text)
             check = self.git(self.root, "hook", "run", "commit-msg", "--", str(message), status=status)
             self.assertIn("graphvon commit-msg: " + outcome, check.stderr)
+
+    def test_full_upgrade_switches_real_pair_and_pre_push_and_keeps_missing_role_pending(self):
+        original, target = self.switch_inputs()
+        policy = self.base / "policy.json"
+        policy.write_text(json.dumps({"version": 1, "checkout": str(self.root), "destinations": "all",
+                                      "owner": "project", "protected_literals": [],
+                                      "authority": [{"locator": "local decision", "description": "all sends"}]}))
+        request = {"version": 1, "checkout": str(self.root), "policy": str(policy), "intent": "create"}
+        install = subprocess.run([original / "venv/bin/python", "-I", "-B", "-m", "graphvon.push_check", "install"],
+                                 cwd=self.root, env=self.env, input=json.dumps(request), text=True,
+                                 capture_output=True, timeout=30)
+        self.assertEqual(install.returncode, 0, install.stdout + install.stderr)
+        binding = self.root / ".git/graphvon/push-binding.json"
+        before = json.loads(binding.read_bytes())
+        saved = obtain.read(policy)
+        required = self.base / "requirements.json"
+        required.write_text(json.dumps({"version": 1, "roles": ["SessionStart", "skill:project"], "cases": []}))
+        flags = ("--full-upgrade", *target, "--requirements", required)
+        previous = snapshot(self.root)
+        self.call(*flags)
+        self.assertEqual(previous, snapshot(self.root))
+        reply = self.call(*flags, "--push-owner", "--coordinated", reply="upgrade\n", status=1)
+        result = json.loads(reply.stdout.splitlines()[-1])
+        self.assertFalse(result["complete"])
+        self.assertIn("SessionStart", result["pending"])
+        self.assertIn("skill:project", result["pending"])
+        self.assertEqual(result["status"], "upgrade pending")
+        python = Path(result["python"])
+        self.assertNotEqual(python, original / "venv/bin/python")
+        for event in (*obtain.EVENTS, "pre-push"):
+            self.assertIn(str(python), (self.root / ".git/hooks" / event).read_text())
+            self.assertEqual(result["roles"][event]["version"], "0.1.0")
+            self.assertTrue(result["roles"][event]["matches_target"])
+        self.assertTrue(result["roles"]["profile"]["matches_target"])
+        self.assertTrue(obtain.same_file(saved, obtain.read(policy)))
+        after = json.loads(binding.read_bytes())
+        self.assertEqual(after, {**before, "launcher_sha256": after["launcher_sha256"]})
+        self.assertNotEqual(before["launcher_sha256"], after["launcher_sha256"])
+        self.assertFalse(original.with_suffix(".upgrade").exists())
+        receipt = snapshot(self.root), snapshot(self.storage)
+        self.call(*flags, repeat=True, status=1)
+        self.assertEqual(receipt, (snapshot(self.root), snapshot(self.storage)))
+        self.assertIn("passed", self.git(self.root, "hook", "run", "pre-commit").stderr)
+        checked = subprocess.run(["git", "hook", "run", "pre-push", "--", "fixture", "local"],
+                                 cwd=self.root, env=self.env, input="", capture_output=True, text=True, timeout=30)
+        self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+        self.assertIn('"installation_verified": true', checked.stdout + checked.stderr)
+
+    def test_full_upgrade_reselects_shared_pair_for_all_members_only(self):
+        self._upgrade_shared_pair(interrupt=False)
+
+    def test_full_upgrade_recovers_peer_after_withdrawal_and_before_rejoining(self):
+        self._upgrade_shared_pair(interrupt=True)
+
+    def _upgrade_shared_pair(self, *, interrupt):
+        self.command_timeout = 300
+        target_record = self.supply_release(self.stable)
+        executors = []
+        for source in (self.preview, self.stable):
+            release = obtain.Release.select(source[0], source[0]["tag_name"][1:], source[0]["prerelease"])
+            folder = self.base / ("shared-" + release.version)
+            folder.mkdir()
+            bundle = release.unpack(source[2], folder / "bundle")
+            python = folder / "venv/bin/python"
+            for command in (["uv", "venv", "--no-config", "--no-python-downloads", "--offline",
+                             "--python", sys.executable, python.parent.parent],
+                            ["uv", "pip", "install", "--no-config", "--offline", "--python", python,
+                             "--find-links", self.supply, "--link-mode", "copy", bundle.folder / bundle.wheel]):
+                built = subprocess.run(command, env=self.env, capture_output=True, text=True, timeout=120)
+                self.assertEqual(built.returncode, 0, built.stderr)
+            executors.append(python)
+        old, new = executors
+        peer, inactive = self.base / "selected", self.base / "inactive"
+        for root in (peer, inactive):
+            self.git(self.root, "worktree", "add", "--orphan", "--quiet", str(root))
+        for root in (self.root, peer):
+            self.call("--preview", "0.2.0", "--git", "--record", self.metadata, "--offline", self.supply,
+                      "--shared-python", old, "--shared-owner", "--coordinated", "--apply", root=root,
+                      reply="apply\n", status=1)
+            self.git(root, "add", "--", ".graphvon")
+        kept = snapshot(inactive), snapshot(peer / ".graphvon")
+        target = ("--stable", "0.1.0", "--record", target_record, "--offline", self.supply)
+        flags = ("--full-upgrade", *target, "--shared-python", old, "--shared-bundle", old.parents[2] / "bundle",
+                 "--target-shared-python", new, "--shared-owner", "--coordinated")
+        if interrupt:
+            update = adoption_state.SharedPair.update_selection
+
+            def lose_reply(pair, local, *, removing):
+                if local.root == peer:
+                    if removing:
+                        update(pair, local, removing=True)
+                    raise KeyboardInterrupt
+                update(pair, local, removing=removing)
+
+            for expected in (old, new):
+                output = io.StringIO()
+                with (patch.dict(os.environ, self.env, clear=True), chdir(self.root),
+                      patch("builtins.input", return_value="upgrade"),
+                      patch.object(adoption_state.SharedPair, "update_selection", lose_reply),
+                      redirect_stdout(output), redirect_stderr(output)):
+                    status = obtain.main(list(map(str, flags)))
+                self.assertEqual(status, 2, output.getvalue())
+                self.assertIn("Interrupted", output.getvalue())
+                checkout = obtain.Checkout.discover(peer)
+                local = adoption_state.Journal(peer, checkout.git_dir)
+                self.assertFalse(adoption_state.SharedPair(checkout.common).selected(local))
+                self.assertEqual(json.loads(checkout.profile.read_bytes())["shared_executor"]["python"], str(expected))
+        result = self.call(*flags, reply="upgrade\n", status=1)
+        report = json.loads(result.stdout.splitlines()[-1])
+        # The two selected roots use the same physical slots. Each needs its own evidence.
+        linked = {item: role for item, role in report["roles"].items() if role.get("worktree") == str(peer)}
+        self.assertEqual({row["event"] for row in linked.values()}, {"pre-commit", "commit-msg"})
+        self.assertFalse(report["complete"])
+        for item, row in linked.items():
+            self.assertFalse(row["observed"])
+            self.assertNotEqual(row["binding"], report["roles"][row["event"]]["binding"])
+            gaps = {(gap["process"], gap["outcome"]) for gap in report["coverage_gaps"]
+                    if gap["item"] == item}
+            self.assertEqual(gaps, {(proc, outcome) for proc in ("existing", "fresh")
+                                    for outcome in ("allowed", "refused")})
+        self.assertNotIn("shared", report["held"])
+        for event in obtain.EVENTS:
+            self.assertIn(str(new), (self.root / ".git/hooks" / event).read_text())
+            self.assertEqual(report["roles"][event]["version"], "0.1.0")
+        for root in (self.root, peer):
+            private = Path(self.git(root, "rev-parse", "--absolute-git-dir").stdout.strip())
+            profile = json.loads((private / "graphvon/adoption/profile.json").read_bytes())
+            self.assertEqual(profile["shared_executor"]["python"], str(new))
+            self.assertIn("passed", self.git(root, "hook", "run", "pre-commit").stderr)
+        self.assertEqual(kept, (snapshot(inactive), snapshot(peer / ".graphvon")))
+        self.assertIn("inactive", self.git(inactive, "hook", "run", "pre-commit").stderr)
+        before = snapshot(self.root), snapshot(self.storage), snapshot(peer)
+        retry = self.call(*flags, repeat=True, status=1)
+        self.assertNotIn("shared", json.loads(retry.stdout.splitlines()[-1])["held"])
+        self.assertEqual(before, (snapshot(self.root), snapshot(self.storage), snapshot(peer)))
+
+    def test_same_version_local_build_cannot_claim_the_published_stable_origin(self):
+        local = self.supply_release(fixture("0.6.0", False))
+        self.call("--stable", "0.6.0", "--git", "--record", local, "--offline", self.supply,
+                  "--apply", reply="apply\n", status=1)
+        self.git(self.root, "add", "--", ".graphvon")
+        target = self.base / "target.json"
+        target.write_text(json.dumps(record("0.6.1", False)))
+        before = snapshot(self.base)
+        result = self.switch("--stable", "0.6.1", "--record", target, "--offline", self.supply,
+                             status=2, repeat=True)
+        self.assertIn("published original kit", result.stderr)
+        self.assertNotIn("preparation", result.stdout)
+        self.assertEqual(snapshot(self.base), before)
 
     def test_switch_preview_decline_bad_supply_and_changed_approval_keep_the_previous_pair(self):
         original, target = self.switch_inputs()
@@ -2496,6 +2711,150 @@ sys.exit(transition.main())
         self.assertTrue((self.root / ".git/hooks/pre-commit").exists())
         self.assertFalse((home / "retirement.json").exists())
 
+    def _t2_interrupt_retirement_record(self, *, published):
+        """Stop at the parent receipt boundary after real coordinated removal."""
+        self.first("--apply")
+        home, = self.storage.iterdir()
+        method = self.root / ".graphvon/method.toml"
+        notice = self.root / obtain.NOTICE
+        self.git(self.root, "add", "--", ".graphvon/method.toml", obtain.NOTICE)
+        kept = (method, notice, self.root / ".git/index")
+        original = {path: obtain.read(path) for path in kept}
+        self.assertTrue(all(original.values()))
+        local = self.root / ".git/graphvon/adoption"
+        detached = (local / "state.json", local / "profile.json",
+                    self.root / ".git/hooks/pre-commit", self.root / ".git/hooks/commit-msg")
+        self.assertTrue(all(path.is_file() for path in detached))
+        pin = obtain._record(home, "pin.json")
+        selection = (home / "selection.json").read_bytes()
+        supply = snapshot(home)
+        receipt = home / "retirement.json"
+        self.assertFalse(os.path.lexists(receipt))
+        self.assertIn("instance", pin)
+        self.assertTrue({"pin.json", "selection.json", "bundle", "venv"} <= supply.keys())
+        real_save = obtain._save_record
+        real_run = subprocess.run
+        removals = []
+        boundaries = []
+
+        class LostReply(Exception):
+            pass
+
+        def observe_run(*args, **kwargs):
+            command = args[0] if args else kwargs["args"]
+            remove = list(command[3:6]) == ["-m", "graphvon.adopt", "remove"]
+            if remove:
+                self.assertFalse(removals, "The original release was asked to remove twice")
+            result = real_run(*args, **kwargs)
+            if remove:
+                self.assertEqual(result.returncode, 0, result.stderr)
+                report = json.loads(result.stdout)
+                self.assertEqual(report["status"], "done")
+                self.assertFalse(report["blocked"])
+                self.assertFalse(report["unmapped"])
+                self.assertEqual(report["results"]["method"], "hand off to project")
+                self.assertEqual(report["results"]["license"], "retain Graphvon notice")
+                removals.append(command[command.index("--plan") + 1])
+            return result
+
+        def interrupt(directory, descriptor, name, data):
+            if name != "retirement.json":
+                return real_save(directory, descriptor, name, data)
+            self.assertEqual(directory, home)
+            self.assertEqual(removals, [data["removal_id"]])
+            self.assertEqual(data["release"], pin["release"])
+            self.assertEqual(data["selection"], obtain.digest(selection))
+            self.assertEqual(data["notice"], obtain.stamp(original[notice]))
+            self.assertEqual(data["entries"], obtain._inventory(descriptor, withdrawing=True))
+            self.assertEqual(snapshot(home), supply)
+            self.assertFalse(any(os.path.lexists(path) for path in detached))
+            if published:
+                saved = real_save(directory, descriptor, name, data)
+                self.assertEqual(saved, obtain._record(home, name))
+            boundaries.append(name)
+            raise LostReply()
+
+        # Keep observing direct child launches during the in-process retry.
+        monitor = patch.object(subprocess, "run", observe_run)
+        monitor.start()
+        self.addCleanup(monitor.stop)
+        with patch.object(obtain, "_save_record", interrupt), self.assertRaises(LostReply):
+            self.coordinated(lambda prompt: "withdraw")
+        self.assertEqual(boundaries, ["retirement.json"])
+        self.assertEqual(len(removals), 1)
+        self.assertEqual(os.path.lexists(receipt), published)
+        self.assertEqual(receipt.is_file(), published)
+        self.assertNotIn(obtain.RETIREMENT, os.listxattr(home))
+        self.assertIsNone(obtain._Choice.load(home).retiring)
+        self.assertEqual(obtain._record(home, "pin.json"), pin)
+        for path, prior in original.items():
+            self.assertTrue(obtain.same_file(obtain.read(path), prior))
+        self.assertFalse(any(os.path.lexists(path) for path in detached))
+        return home, removals
+
+    def test_t2_withdrawal_lost_before_retirement_record_keeps_supply(self):
+        home, removals = self._t2_interrupt_retirement_record(published=False)
+        before = snapshot(self.base)
+        refusal = self.withdraw("finish\n", status=2)
+        response = json.loads(refusal.stderr)
+        self.assertEqual(response["status"], "retirement or reuse unconfirmed")
+        self.assertIn("Incomplete adoption", response["reason"])
+        self.assertTrue(response["next"])
+        self.assertEqual(snapshot(self.base), before)
+        with self.assertRaisesRegex(Refusal, "Incomplete adoption"):
+            self.coordinated(lambda prompt: self.fail("No retirement evidence to approve"))
+        self.assertEqual(len(removals), 1)
+        self.assertEqual(snapshot(self.base), before)
+        self.assertNotIn(obtain.RETIREMENT, os.listxattr(home))
+        self.assertEqual({p.name for p in home.iterdir()},
+                         {"pin.json", "selection.json", "bundle", "venv"})
+
+    def test_t2_withdrawal_lost_after_retirement_record_finishes_only_cleanup(self):
+        home, removals = self._t2_interrupt_retirement_record(published=True)
+        before = snapshot(self.base)
+        preview = self.withdraw()
+        row = json.loads(preview.stdout.splitlines()[0])
+        self.assertEqual(row["status"], "interrupted retirement")
+        self.assertEqual(row["removal_id"], removals[0])
+        self.assertEqual(snapshot(self.base), before)
+        self.withdraw("withdraw\n", status=1)
+        self.assertEqual(snapshot(self.base), before)
+        project = snapshot(self.root)
+        decisions = []
+
+        def finish(prompt):
+            decisions.append(prompt)
+            return "finish"
+
+        with patch.object(obtain, "_save_record",
+                          side_effect=AssertionError("Cannot recreate the original retirement receipt")):
+            self.assertEqual(self.coordinated(finish), 0)
+        self.assertEqual(len(decisions), 1)
+        self.assertEqual(len(removals), 1)
+        self.assertFalse(os.path.lexists(home))
+        self.assertEqual(list(self.storage.iterdir()), [])
+        self.assertEqual(snapshot(self.root), project)
+
+    def test_t2_identical_retirement_record_copy_cannot_authorize_cleanup(self):
+        home, removals = self._t2_interrupt_retirement_record(published=True)
+        receipt = home / "retirement.json"
+        saved = receipt.read_bytes()
+        inode = receipt.stat().st_ino
+        replacement = self.base / "replacement-receipt"
+        shutil.copy2(receipt, replacement)
+        replacement.replace(receipt)
+        self.assertEqual(receipt.read_bytes(), saved)
+        self.assertNotEqual(receipt.stat().st_ino, inode)
+        before = snapshot(self.base)
+        refused = self.withdraw("finish\n", status=2)
+        self.assertIn("Changed retirement.json instance", json.loads(refused.stderr)["reason"])
+        self.assertEqual(snapshot(self.base), before)
+        with self.assertRaisesRegex(Refusal, "Changed retirement.json instance"):
+            self.coordinated(lambda prompt: self.fail("A different receipt must not reach approval"))
+        self.assertEqual(len(removals), 1)
+        self.assertEqual(snapshot(self.base), before)
+        self.assertNotIn(obtain.RETIREMENT, os.listxattr(home))
+
     def test_interrupted_release_checks_survivors_before_explicit_finish(self):
         self.first("--apply")
         home, = self.storage.iterdir()
@@ -3036,6 +3395,341 @@ sys.exit(transition.main())
         self.assertIn("graphvon pre-commit: passed", result.stderr)
 
 
+class LocalWithdrawalReceiptTests(unittest.TestCase):
+    """Offline first installation, supplied local pair, candidate stable 0.6.1 only."""
+
+    setUp = ObtainTests.setUp
+    supply_release = ObtainTests.supply_release
+    git = ObtainTests.git
+    call = ObtainTests.call
+    command_timeout = 300
+    request = ("--stable", "0.6.1", "--git", "--withdraw")
+
+    @classmethod
+    def setUpClass(cls):
+        # The inherited setup puts self.preview in the offline supply.
+        cls.preview = fixture("0.6.1", False)
+        cls.cache = subprocess.check_output(["uv", "cache", "dir", "--no-config"], text=True).strip()
+
+    def install_pair(self, root):
+        old = set(self.storage.iterdir()) if self.storage.exists() else set()
+        self.call("--stable", "0.6.1", "--git", "--record", self.metadata,
+                  "--offline", self.supply, "--apply", root=root, reply="apply\n", status=1)
+        home, = set(self.storage.iterdir()) - old
+        self.git(root, "add", "--", ".graphvon/method.toml", obtain.NOTICE)
+        self.assertEqual(obtain._record(home, "pin.json")["release"]["version"], "0.6.1")
+        for event in obtain.EVENTS:
+            self.assertIn(str(home / "venv/bin/python"), (root / ".git/hooks" / event).read_text())
+        return home
+
+    def neighbor(self):
+        peer = self.base / "neighbor"
+        self.git(self.base, "init", "--quiet", "--template=", str(peer))
+        return peer, self.install_pair(peer)
+
+    def coordinated(self, root, decide, *, allow_remove=False):
+        args = Namespace(preview=False, version="0.6.1", git=True, profile=None, record=None,
+                         offline=None, apply=False, withdraw=True, coordinated=True,
+                         codex_settings=None, shared_python=None, shared_owner=False)
+        spawn = subprocess.Popen
+
+        def watch(command, *pos, **kwargs):
+            if (list(command[3:6]) == ["-m", "graphvon.adopt", "remove"]
+                    or (len(command) > 7 and command[3] == "-c" and command[7] == "remove")):
+                self.assertTrue(allow_remove, "The original removal must not be dispatched again")
+            return spawn(command, *pos, **kwargs)
+
+        output = io.StringIO()
+        with (patch.dict(os.environ, self.env, clear=True), chdir(root),
+              patch("builtins.input", decide), patch.object(subprocess, "Popen", watch),
+              redirect_stdout(output)):
+            status = obtain._run(args)
+        return status, output.getvalue()
+
+    def interrupt(self, root, home, phase):
+        # Instrument only the disposable installed child. Keep its actual validation,
+        # plan, filesystem operation and receipt writer. Never synthesize success.
+        trace = self.base / (home.name + "-" + phase + ".jsonl")
+        probe = f"""
+import sys
+if sys.argv[3] == 'remove':
+    import os, json
+    from graphvon import adopt as _adopt, obtain as _obtain
+    _phase = {phase!r}
+    def _trace(*fields):
+        with open({str(trace)!r}, 'a', encoding='utf-8') as stream:
+            print(json.dumps(fields), file=stream)
+    _trace('reader', sys.executable, _obtain.__file__)
+    _original = _obtain._remove_local_and_record
+    _change = _adopt.Plan.change
+    _save = _obtain._save_record
+
+    def _remove(plan, home, fd, approved):
+        _trace('proposal', plan.removal_id)
+        if _phase == 'wrong-approval':
+            approved = '0' * 64 if approved != '0' * 64 else '1' * 64
+        try:
+            return _original(plan, home, fd, approved)
+        except _obtain.Refusal as error:
+            _trace('refused', str(error))
+            raise
+
+    def _observe_change(plan, operation, *args, **kwargs):
+        _trace('enter', operation)
+        result = _change(plan, operation, *args, **kwargs)
+        _trace('return', result['status'], result['results'], result['blocked'], result['unmapped'])
+        return result
+
+    def _stop(home, directory, name, data):
+        if name != 'withdrawal.json':
+            return _save(home, directory, name, data)
+        _trace('before-receipt', data['removal_id'])
+        if _phase == 'before-receipt':
+            os._exit(73)
+        saved = _save(home, directory, name, data)
+        _trace('after-receipt', saved['instance'])
+        os._exit(73)
+
+    _obtain._remove_local_and_record = _remove
+    _adopt.Plan.change = _observe_change
+    _obtain._save_record = _stop
+"""
+        kept = (root / ".graphvon/method.toml", root / obtain.NOTICE, root / ".git/index")
+        original = {path: obtain.read(path) for path in kept}
+        self.assertTrue(all(original.values()))
+        local = root / ".git/graphvon/adoption"
+        removed = [local / "state.json", local / "profile.json",
+                   *(root / ".git/hooks" / event for event in obtain.EVENTS)]
+        self.assertTrue(all(path.is_file() for path in removed))
+        project, supply = snapshot(root), snapshot(home)
+        pin = obtain._pin_identity(home)
+        release = obtain._record(home, "pin.json")["release"]
+        fd = os.open(home, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            entries = obtain._inventory(fd, withdrawing=True)
+        finally:
+            os.close(fd)
+        receipt = home / "withdrawal.json"
+        self.assertFalse(os.path.lexists(receipt))
+        with (patch.object(obtain, "_ADOPTION", probe + obtain._ADOPTION),
+              self.assertRaises(Refusal) as lost):
+            self.coordinated(root, lambda prompt: "withdraw", allow_remove=True)
+        self.assertIn("Withdrawal outcome unknown", str(lost.exception))
+        rows = [json.loads(line) for line in trace.read_text().splitlines()]
+        module, = (home / "venv/lib").glob("python*/site-packages/graphvon/obtain.py")
+        self.assertEqual(rows[0], ["reader", str(home / "venv/bin/python"), str(module)])
+        self.assertEqual(rows[1][0], "proposal")
+        self.assertTrue(obtain.is_digest(rows[1][1]))
+        self.assertFalse(os.path.lexists(home / "retirement.json"))
+        self.assertNotIn(obtain.RETIREMENT, os.listxattr(home))
+        self.assertEqual(obtain._pin_identity(home), pin)
+        if phase == "wrong-approval":
+            self.assertEqual(len(rows), 3)
+            self.assertEqual(rows[2][0], "refused")
+            self.assertIn("approved withdrawal no longer matches", rows[2][1])
+            self.assertEqual((snapshot(root), snapshot(home)), (project, supply))
+            return
+        self.assertEqual(rows[2], ["enter", "remove"])
+        self.assertEqual(rows[3][:2], ["return", "done"])
+        self.assertFalse(rows[3][3])
+        self.assertFalse(rows[3][4])
+        self.assertEqual(rows[3][2]["method"], "hand off to project")
+        self.assertEqual(rows[3][2]["license"], "retain Graphvon notice")
+        self.assertEqual(rows[4], ["before-receipt", rows[1][1]])
+        self.assertFalse(any(os.path.lexists(path) for path in removed))
+        for path, prior in original.items():
+            self.assertTrue(obtain.same_file(obtain.read(path), prior))
+        if phase == "before-receipt":
+            self.assertEqual(len(rows), 5)
+            self.assertEqual(snapshot(home), supply)
+            return
+        self.assertEqual(len(rows), 6)
+        saved = obtain._record(home, receipt.name)
+        self.assertEqual(rows[5], ["after-receipt", saved["instance"]])
+        self.assertEqual(saved["scope"], home.name)
+        self.assertEqual(saved["pin"], pin)
+        self.assertEqual(saved["release"], release)
+        self.assertEqual(saved["selection"], obtain.digest((home / "selection.json").read_bytes()))
+        self.assertEqual(saved["notice"], obtain.stamp(original[root / obtain.NOTICE]))
+        self.assertEqual(saved["removal_id"], rows[1][1])
+        self.assertEqual(saved["status"], "done")
+        self.assertEqual(saved["results"], rows[3][2])
+        self.assertEqual(saved["entries"], entries)
+        self.assertTrue(obtain.is_digest(saved["readback"]))
+        self.assertEqual({k: v for k, v in snapshot(home).items() if k != receipt.name}, supply)
+        return saved
+
+    def held_before_confirmation(self, home):
+        before = snapshot(self.base)
+        with self.assertRaises(Refusal) as failure:
+            self.coordinated(self.root, lambda prompt: self.fail("Unconfirmed effects cannot be approved"))
+        self.assertEqual(snapshot(self.base), before)
+        self.assertNotIn(obtain.RETIREMENT, os.listxattr(home))
+        self.assertFalse(os.path.lexists(home / "retirement.json"))
+        return str(failure.exception)
+
+    def test_local_finish_resumes_after_both_receipts_are_published(self):
+        home = self.install_pair(self.root)
+        proof = self.interrupt(self.root, home, "after-receipt")
+        project, supply = snapshot(self.root), snapshot(home)
+        save = obtain._save_record
+
+        def publish_then_stop(directory, fd, name, data):
+            self.assertEqual((directory, name), (home, "retirement.json"))
+            save(directory, fd, name, data)
+            raise InterruptedError("after terminal publication")
+
+        decide = Mock(return_value="finish")
+        with (patch.object(obtain, "_save_record", side_effect=publish_then_stop) as published,
+              self.assertRaisesRegex(InterruptedError, "after terminal publication")):
+            self.coordinated(self.root, decide)
+        published.assert_called_once()
+        decide.assert_called_once()
+        self.assertIn("Type finish to proceed", decide.call_args.args[0])
+        self.assertEqual(set(os.listdir(home)), obtain.SUPPLY | {"pin.json", "withdrawal.json", "retirement.json"})
+        self.assertNotIn(obtain.RETIREMENT, os.listxattr(home))
+        self.assertEqual(obtain._record(home, "withdrawal.json"), proof)
+        terminal = obtain._record(home, "retirement.json")
+        keys = ("release", "selection", "notice", "removal_id", "entries")
+        self.assertEqual({k: terminal[k] for k in keys}, {k: proof[k] for k in keys})
+        current = snapshot(home)
+        self.assertEqual({k: v for k, v in current.items() if k != "retirement.json"}, supply)
+        self.assertEqual(snapshot(self.root), project)
+
+        preview = self.call(*self.request, root=self.root, repeat=True)
+        report = json.loads(preview.stdout.splitlines()[0])
+        self.assertEqual(report["status"], "confirmed local withdrawal")
+        self.assertEqual(report["removal_id"], proof["removal_id"])
+        self.assertEqual((snapshot(self.root), snapshot(home)), (project, current))
+        decide.reset_mock()
+        with patch.object(obtain, "_save_record", side_effect=AssertionError("Do not republish either receipt")):
+            status, output = self.coordinated(self.root, decide)
+        decide.assert_called_once()
+        self.assertIn("Type finish to proceed", decide.call_args.args[0])
+        self.assertEqual(status, 0, output)
+        self.assertEqual(json.loads(output.splitlines()[-1])["status"], "retired")
+        self.assertFalse(os.path.lexists(home))
+        self.assertEqual(snapshot(self.root), project)
+
+    def test_local_finish_resumes_after_only_the_terminal_receipt_remains(self):
+        home = self.install_pair(self.root)
+        proof = self.interrupt(self.root, home, "after-receipt")
+        project, supply = snapshot(self.root), snapshot(home)
+        decide = Mock(return_value="finish")
+        with (patch.object(obtain, "_finish", side_effect=InterruptedError("before private retirement")) as finish,
+              self.assertRaisesRegex(InterruptedError, "before private retirement")):
+            self.coordinated(self.root, decide)
+        finish.assert_called_once()
+        decide.assert_called_once()
+        self.assertIn("Type finish to proceed", decide.call_args.args[0])
+        self.assertEqual(set(os.listdir(home)), obtain.SUPPLY | {"pin.json", "retirement.json"})
+        self.assertFalse(os.path.lexists(home / "withdrawal.json"))
+        self.assertNotIn(obtain.RETIREMENT, os.listxattr(home))
+        terminal = obtain._record(home, "retirement.json")
+        self.assertEqual(finish.call_args.args[3], terminal)
+        keys = ("release", "selection", "notice", "removal_id", "entries")
+        self.assertEqual({k: terminal[k] for k in keys}, {k: proof[k] for k in keys})
+        current = snapshot(home)
+        self.assertEqual({k: v for k, v in current.items() if k != "retirement.json"},
+                         {k: v for k, v in supply.items() if k != "withdrawal.json"})
+        self.assertEqual(snapshot(self.root), project)
+
+        preview = self.call(*self.request, root=self.root, repeat=True)
+        report = json.loads(preview.stdout.splitlines()[0])
+        self.assertEqual(report["status"], "interrupted retirement")
+        self.assertEqual(report["removal_id"], proof["removal_id"])
+        self.assertEqual((snapshot(self.root), snapshot(home)), (project, current))
+        decide.reset_mock()
+        with patch.object(obtain, "_save_record", side_effect=AssertionError("Do not republish either receipt")):
+            status, output = self.coordinated(self.root, decide)
+        decide.assert_called_once()
+        self.assertIn("Type finish to proceed", decide.call_args.args[0])
+        self.assertEqual(status, 0, output)
+        self.assertEqual(json.loads(output.splitlines()[-1])["status"], "retired")
+        self.assertFalse(os.path.lexists(home))
+        self.assertEqual(snapshot(self.root), project)
+
+    def test_real_child_rejects_different_approval_before_removal(self):
+        home = self.install_pair(self.root)
+        self.interrupt(self.root, home, "wrong-approval")
+        # The unchanged installation must also complete without fault injection.
+        status, output = self.coordinated(self.root, lambda prompt: "withdraw", allow_remove=True)
+        self.assertEqual(status, 0, output)
+        self.assertEqual(json.loads(output.splitlines()[-1])["status"], "retired")
+        self.assertFalse(os.path.lexists(home))
+
+    def test_completed_effect_without_child_evidence_keeps_supply(self):
+        home = self.install_pair(self.root)
+        self.interrupt(self.root, home, "before-receipt")
+        self.assertIn("Incomplete adoption", self.held_before_confirmation(home))
+
+    def test_child_receipt_survives_lost_reply_and_only_cleanup_resumes(self):
+        home = self.install_pair(self.root)
+        peer, other = self.neighbor()
+        neighbor = snapshot(peer), snapshot(other)
+        receipt = self.interrupt(self.root, home, "after-receipt")
+        before = snapshot(self.base)
+        preview = self.call(*self.request, repeat=True)
+        report = json.loads(preview.stdout.splitlines()[0])
+        self.assertEqual(report["status"], "confirmed local withdrawal")
+        self.assertEqual(report["removal_id"], receipt["removal_id"])
+        self.assertEqual(self.coordinated(self.root, lambda prompt: "withdraw")[0], 1)
+        self.assertEqual(snapshot(self.base), before)
+        project = snapshot(self.root)
+        status, output = self.coordinated(self.root, lambda prompt: "finish")
+        self.assertEqual(status, 0, output)
+        self.assertFalse(os.path.lexists(home))
+        self.assertEqual(snapshot(self.root), project)
+        self.assertEqual((snapshot(peer), snapshot(other)), neighbor)
+        self.assertEqual(list(self.storage.iterdir()), [other])
+        self.assertIn("passed", self.git(peer, "hook", "run", "pre-commit").stderr)
+
+    def test_empty_copied_and_foreign_receipts_do_not_release_either_supply(self):
+        home = self.install_pair(self.root)
+        peer, other = self.neighbor()
+        self.interrupt(self.root, home, "before-receipt")
+        foreign = self.interrupt(peer, other, "after-receipt")
+        self.assertNotEqual(foreign["scope"], home.name)
+        receipt = home / "withdrawal.json"
+        receipt.touch(mode=0o600)
+        self.assertIn("Invalid JSON record", self.held_before_confirmation(home))
+        receipt.unlink()
+        shutil.copy2(other / receipt.name, receipt)
+        self.assertIn("Changed withdrawal.json instance", self.held_before_confirmation(home))
+        receipt.unlink()
+        # Isolate the semantic check from the instance check. The foreign body
+        # is deliberately inconsistent and is used for refusal only.
+        fd = os.open(home, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            obtain._save_record(home, fd, receipt.name,
+                                {k: v for k, v in foreign.items() if k != "instance"})
+        finally:
+            os.close(fd)
+        self.assertEqual(obtain._record(home, receipt.name)["scope"], other.name)
+        self.assertIn("Withdrawal effects differ", self.held_before_confirmation(home))
+
+    @unittest.skipUnless(os.environ.get("GRAPHVON_TEST_060_ARCHIVE"), "Supply the original stable 0.6.0 archive")
+    def test_original_060_reader_preserves_a_pending_061_child_receipt(self):
+        home = self.install_pair(self.root)
+        proof = self.interrupt(self.root, home, "after-receipt")
+        self.preview = original_fixture("0.6.0")
+        _, python = EarlierObtainTests.install_preview(self, self.base / "reader-060", "0.6.0")
+        receipt = home / "withdrawal.json"
+        original = obtain.read(receipt)
+        self.assertEqual(obtain._record(home, receipt.name), proof)
+        before = snapshot(self.base)
+        result = subprocess.run([python, "-I", "-B", "-m", "graphvon.obtain", *self.request, "--coordinated"],
+                                cwd=self.root, env=self.env, input="finish\n", capture_output=True,
+                                text=True, timeout=120)
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("Unexpected private inventory", json.loads(result.stderr)["reason"])
+        self.assertEqual(obtain._record(home, receipt.name), proof)
+        self.assertTrue(obtain.same_file(obtain.read(receipt), original))
+        self.assertEqual(snapshot(self.base), before)
+        self.assertEqual(self.coordinated(self.root, lambda prompt: "finish")[0], 0)
+        self.assertFalse(os.path.lexists(home))
+
+
 @unittest.skipUnless(os.environ.get("GRAPHVON_TEST_030_ARCHIVE"), "Supply the verified 0.3.0 tar")
 class EarlierObtainTests(unittest.TestCase):
     setUp = ObtainTests.setUp
@@ -3090,7 +3784,7 @@ class EarlierObtainTests(unittest.TestCase):
 
     def install_preview(self, manual, previous, *, umask=-1):
         manual.mkdir()
-        release = obtain.Release.select(self.preview[0], previous, True)
+        release = obtain.Release.select(self.preview[0], previous, self.preview[0]["prerelease"])
         bundle = release.unpack(self.preview[2], manual / "bundle")
         python = manual / "venv/bin/python"
         environment = {**self.env, "TMPDIR": str(self.base), "PYTHONDONTWRITEBYTECODE": "1"}
@@ -3104,13 +3798,16 @@ class EarlierObtainTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
         return bundle, python
 
-    def manual_inputs(self, *, codex=False, full=False, previous="0.3.0", destination="0.4.0", umask=-1):
+    def manual_inputs(self, *, codex=False, full=False, previous="0.3.0", destination="0.4.0", umask=-1,
+                      handlers=None):
         """Install and adopt with the published wheel, without invoking obtain."""
         manual = self.base / "manual"
         bundle, python = EarlierObtainTests.install_preview(self, manual, previous, umask=umask)
         environment = {**self.env, "TMPDIR": str(self.base), "PYTHONDONTWRITEBYTECODE": "1"}
         selection = self.base / "manual-selection.json"
         material = {"version": 1} if full else obtain.GIT_ONLY
+        if handlers is not None:
+            material = {**material, "handlers": dict.fromkeys(handlers)}
         selection.write_text(json.dumps({**material, "codex": codex, "documents": [
             {"path": "note.md", "headings": ["Why"], "action": "block"}],
             "message": {"subject_required": True, "required_sections": ["Why"], "action": "block"}}))
@@ -3138,6 +3835,9 @@ class EarlierObtainTests(unittest.TestCase):
         message = self.base / "manual-message"
         message.write_text("Preserve the checks\n\nWhy: Confirm manual adoption.\n")
         for event in obtain.EVENTS:
+            if handlers is not None and event not in handlers:
+                self.assertFalse(os.path.lexists(self.root / ".git/hooks" / event))
+                continue
             args = ("--", str(message)) if event == "commit-msg" else ()
             self.assertIn(f"graphvon {event}: passed", self.git(self.root, "hook", "run", event, *args).stderr)
         self.assertFalse(self.storage.exists())

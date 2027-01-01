@@ -118,8 +118,8 @@ class NoticeTests(unittest.TestCase):
         self.assertEqual(set(release.COMPONENTS),
                          {"guides", "method", "adopt", "documentation", "templates", "git", "codex"})
         self.assertEqual(release.COMPONENTS["guides"], ("README.md", "release/README.md"))
-        self.assertEqual(current, "0.6.0")
-        for version in ("0.2.0", "0.3.0", "0.4.0", "0.4.1", "0.5.0", "0.5.1", "0.5.2"):
+        self.assertEqual(current, "0.6.1")
+        for version in ("0.2.0", "0.3.0", "0.4.0", "0.4.1", "0.5.0", "0.5.1", "0.5.2", "0.6.0"):
             release.check_build_configuration(configuration.replace(
                 f'version = "{current}"'.encode(), f'version = "{version}"'.encode(), 1))
         for version in ("", "0.4", "04.0.0", "0.4.0/local"):

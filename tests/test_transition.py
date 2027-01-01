@@ -123,6 +123,90 @@ def observed(path):
     return info.st_ino, info.st_ctime_ns, info.st_mode, path.read_bytes()
 
 
+class MigrationTests(unittest.TestCase):
+    versions = ("0.3.0", "0.4.0", "0.4.1", "0.5.0", "0.5.1", "0.5.2", "0.6.0", "0.6.1")
+
+    def setUp(self):
+        from graphvon import transition
+
+        self.module = transition
+        self.selection = SimpleNamespace(method="practice.toml", project_roles={}, codex=False,
+                                         needs_profile=False, handlers={})
+        identity = {"mode": 0o644, "sha256": "a" * 64}
+        self.entries = {"method": transition.Entry(
+            "practice.toml", "project", "practice.toml", "0.3.0", "b" * 40,
+            transition._MATERIAL_MANIFEST, "c" * 64, {}, identity, identity, identity,
+            observed=identity, phase="installed",
+        )}
+
+    def test_each_origin_checks_only_its_ordered_suffix_in_both_directions(self):
+        t = self.module
+        for index, version in enumerate(self.versions[:-1]):
+            path = t._migration_path(version, self.versions[-1])
+            self.assertEqual(tuple(c.version for c in path), self.versions[index:])
+            self.assertEqual(t._migration_path(self.versions[-1], version), path[::-1])
+            self.assertEqual(t._migrate(path, self.entries, self.selection), self.entries)
+        self.assertEqual(t._migration_path("0.6.1", "0.6.1"), ())
+        self.assertEqual(t._migration_path("0.5.0", "0.5.1"), ())
+        with self.assertRaisesRegex(t.Refusal, "Unknown"):
+            t._migration_path("0.2.0", "0.6.1")
+
+    def test_missing_late_step_prevents_even_the_first_conversion(self):
+        t = self.module
+        steps = list(t._CONTRACTS)
+        steps[1] = replace(steps[1], forward=lambda state: self.fail("ran first step"))
+        steps[-1] = replace(steps[-1], forward=None)
+        with patch.object(t, "_CONTRACTS", tuple(steps)):
+            for start, end in (("0.3.0", "0.6.1"), ("0.6.1", "0.3.0")):
+                with self.assertRaisesRegex(t.Refusal, "Missing migration"):
+                    t._migrate(t._migration_path(start, end), self.entries, self.selection)
+
+    def test_rejects_incompatible_intermediate_state_before_a_later_step_can_hide_it(self):
+        t = self.module
+        def damage(state):
+            state["method"].phase = "removing"
+            return state
+
+        steps = list(t._CONTRACTS)
+        index = self.versions.index("0.5.1")
+        steps[index] = replace(steps[index], forward=damage)
+        steps[index + 1] = replace(steps[index + 1], forward=lambda state: self.fail("used incompatible output"))
+        with patch.object(t, "_CONTRACTS", tuple(steps)):
+            with self.assertRaisesRegex(t.Refusal, "settled version 2"):
+                t._migrate(t._migration_path("0.3.0", "0.6.1"), self.entries, self.selection)
+        self.assertEqual(self.entries["method"].phase, "installed")
+        for key in ("codex", "profile", "pre-commit"):
+            with self.subTest(key=key), self.assertRaises(t.Refusal):
+                t._migrate(t._migration_path("0.6.0", "0.6.1"),
+                           {**self.entries, key: self.entries["method"]}, self.selection)
+
+    def test_future_adjacent_conversion_and_inverse_compose_with_all_prior_steps(self):
+        t = self.module
+        def upgrade(state):
+            method = state["method"]
+            return {**state, "method": replace(method, dependencies={"method_source": method.supplied["sha256"]})}
+
+        def restore(state):
+            return {**state, "method": replace(state["method"], dependencies={})}
+
+        def require_source(state, selection):
+            t._v2(state, selection)
+            method = state["method"]
+            if method.dependencies != {"method_source": method.supplied["sha256"]}:
+                raise t.Refusal("Missing method source binding.")
+
+        step = t._Contract("0.6.1", "0.6.2", require_source, upgrade, restore)
+        with (patch.object(t, "_CONTRACTS", (*t._CONTRACTS, step)),
+              patch.dict(t._DIRECT, {"0.6.1": t._Published("d" * 64, False)})):
+            path = t._migration_path("0.3.0", "0.6.2")
+            result = t._migrate(path, self.entries, self.selection)
+            self.assertEqual(result["method"].dependencies, {"method_source": "a" * 64})
+            self.assertEqual(self.entries["method"].dependencies, {})
+            self.assertEqual(t._migrate(path[::-1], result, self.selection), self.entries)
+            with self.assertRaisesRegex(t.Refusal, "Missing method source"):
+                t._migrate((*path[:-1], replace(step, forward=t._unchanged)), self.entries, self.selection)
+
+
 class GitControlTests(unittest.TestCase):
     def test_pair_diagnosis_requires_both_project_handlers_and_matching_digests(self):
         from graphvon.transition import Checkout, Entry, Refusal, Selection, _check_controls

@@ -1,13 +1,16 @@
-"""Offline transfer from a published preview to a local candidate.
+"""Offline transfer from a published installation to a local candidate.
 
 Use the original archived wheels and synthetic release records. These
 checks do not establish publication or recipient acceptance.
 """
 
+from contextlib import chdir
+from dataclasses import replace
 from functools import cache
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import stat
 import subprocess
@@ -23,12 +26,13 @@ from graphvon import transition
 
 PRIOR = "0.5.1"
 DESTINATION = "0.6.0"
+ORDERED = "0.6.1"
 SHARED = "0.5.0"
 
 
 @cache
-def candidate():
-    return entry.fixture(DESTINATION, False)
+def candidate(version=DESTINATION):
+    return entry.fixture(version, False)
 
 
 def reader(home):
@@ -40,7 +44,8 @@ class ClientTests(unittest.TestCase):
     def test_selects_the_compatible_client_in_each_direction(self):
         for earlier, client in ((transition.DIRECT_050, transition.DIRECT_051),
                                 (transition.DIRECT_051, "a" * 64),
-                                (transition.DIRECT_052, "a" * 64)):
+                                (transition.DIRECT_052, "a" * 64),
+                                (transition.DIRECT_060, "a" * 64)):
             self.assertTrue(transition._reverse_transition(client, earlier))
             self.assertFalse(transition._reverse_transition(earlier, client))
 
@@ -67,8 +72,66 @@ class ClientTests(unittest.TestCase):
               self.assertRaisesRegex(transition.Refusal, "adopt.py")):
             transition._check_readers(old, new, earlier, current, selection)
 
+    def test_skip_must_apply_the_data_change_even_when_the_list_of_versions_is_correct(self):
+        # An isolated conversion example. This does not claim that released schemas need this change.
+        identity = {"mode": 0o644, "sha256": "a" * 64}
+        original = transition.Entry("policy.toml", "project", "policy.toml", "0.5.0",
+                                    "b" * 40, transition.DIRECT_050, "c" * 64, {},
+                                    identity, identity, identity, observed=identity, phase="installed")
+        selected = SimpleNamespace(method="policy.toml", project_roles={}, codex=False,
+                                   needs_profile=False, handlers={})
+        initial = {"method": original}
+        path = transition._migration_path("0.5.0", "0.6.1")
+        self.assertEqual([c.version for c in path], ["0.5.0", "0.5.1", "0.5.2", "0.6.0", "0.6.1"])
+
+        def bind_source(state):
+            method = state["method"]
+            return {"method": replace(method, dependencies={"source": method.supplied["sha256"]})}
+
+        def require_source(state, selection):
+            if state["method"].dependencies != {"source": "a" * 64}:
+                raise transition.Refusal("Missing source evidence.")
+
+        def bind_choice(state):
+            method = state["method"]
+            return {"method": replace(method, dependencies={**method.dependencies, "choice": method.choice})}
+
+        first = replace(path[1], forward=bind_source, validate=require_source)
+        second = replace(path[2], forward=bind_choice)
+        route = (path[0], first, second, *path[3:])
+        expected = {"method": replace(original, dependencies={"source": "a" * 64, "choice": "c" * 64})}
+        self.assertEqual(transition._migrate(route, initial, selected), expected)
+        self.assertEqual(initial["method"].dependencies, {})
+        omitted = replace(first, forward=lambda state: state)
+        with self.assertRaisesRegex(transition.Refusal, "Missing source evidence"):
+            transition._migrate((path[0], omitted, *route[2:]), initial, selected)
+        self.assertEqual(initial["method"].dependencies, {})
+
+    def test_ordered_client_requires_the_original_manifest_and_its_own_selected_runtime(self):
+        old = transition.Installation(Path("old"), transition.Runtime("0.6.0", Path("old"), "old/python"))
+        package = Path(transition.__file__).resolve().parent
+        new = transition.Installation(Path("new"), transition.Runtime(ORDERED, package, "new/python"))
+        selection = SimpleNamespace(project_roles=False, needs_profile=False)
+        before = {"version": "0.6.0", "manifest": transition.DIRECT_060}
+        after = {"version": ORDERED, "manifest": "a" * 64}
+        with (patch.object(transition.Runtime, "selected", return_value=old.runtime),
+              self.assertRaisesRegex(transition.Refusal, "migration client")):
+            transition._check_readers(old, new, before, after, selection)
+        with (patch.object(transition.Runtime, "selected", return_value=new.runtime),
+              self.assertRaisesRegex(transition.Refusal, "verified original")):
+            transition._check_readers(old, new, {**before, "manifest": "b" * 64}, after, selection)
+
+        def contents(path):
+            return b"changed" if path == Path("old/adopt.py") else b"original"
+
+        with (patch.object(transition.Runtime, "selected", return_value=new.runtime),
+              patch.object(Path, "read_bytes", contents),
+              self.assertRaisesRegex(transition.Refusal, "adopt.py")):
+            transition._check_readers(new, old, after, before, selection)
+
 
 class _ObtainFixtures(unittest.TestCase):
+    destination = DESTINATION
     setUp = entry.ObtainTests.setUp
     supply_release = entry.ObtainTests.supply_release
     git = entry.ObtainTests.git
@@ -79,11 +142,13 @@ class _ObtainFixtures(unittest.TestCase):
     command_timeout = 300
 
     def pinned_inputs(self, *options, previous=PRIOR):
-        self.call("--preview", previous, "--git", *options, "--record", self.metadata, "--offline", self.supply,
+        channel = "--preview" if self.preview[0]["prerelease"] else "--stable"
+        self.call(channel, previous, "--git", *options, "--record", self.metadata, "--offline", self.supply,
                   "--apply", reply="apply\n", status=1, umask=0o022)
         self.git(self.root, "add", "--", ".graphvon")
         initial, = self.storage.iterdir()
-        return initial, ("--stable", DESTINATION, "--record", self.supply_release(self.stable), "--offline", self.supply)
+        return initial, ("--stable", self.destination, "--record", self.supply_release(self.stable),
+                         "--offline", self.supply)
 
     def interrupt(self, boundary, *inputs, umask=-1):
         script = f"""
@@ -220,12 +285,12 @@ class _ManualRoundTrip:
     @classmethod
     def setUpClass(cls):
         cls.preview = entry.original_fixture(cls.previous)
-        cls.stable = candidate()
+        cls.stable = candidate(cls.destination)
         cls.cache = subprocess.check_output(["uv", "cache", "dir", "--no-config"], text=True).strip()
 
     def test_mixed_modes_manual_takeover_return_and_repeat_without_supply(self):
         manual, selection, target, takeover = self.manual_inputs(
-            previous=self.previous, destination=DESTINATION, umask=0o077,
+            previous=self.previous, destination=self.destination, umask=0o077,
         )
         source = reader(manual)
         self.assertEqual(stat.S_IMODE(source.stat().st_mode), 0o600)
@@ -238,8 +303,10 @@ class _ManualRoundTrip:
                 plan, = [row["plan"] for row in reports if "plan" in row]
                 self.assertEqual(plan["status"], "ready")
                 self.assertEqual(plan["from"]["manifest"], self.manifest)
+                if self.destination != DESTINATION:
+                    self.assertEqual(plan["migration_path"], self.expected_path())
                 staging, = [row["preparation"] for row in reports
-                            if row.get("preparation", {}).get("directory", "").endswith("/" + DESTINATION)]
+                            if row.get("preparation", {}).get("directory", "").endswith("/" + self.destination)]
                 self.assertEqual(staging["owner_uid"], os.geteuid())
                 self.assertTrue(staging["lifetime"])
                 self.assertEqual((entry.snapshot(self.root), entry.snapshot(manual), pair.observed(selection)), before)
@@ -254,12 +321,14 @@ class _ManualRoundTrip:
         self.assertEqual(installed.stat().st_uid, source.stat().st_uid)
         self.assertEqual(installed.read_bytes(), source.read_bytes())
         self.assertEqual((updated / "selection.json").read_bytes(), selection.read_bytes())
+        self.assertEqual(set(self.storage.rglob("venv")), {updated / "venv"})
         self.events()
         shutil.rmtree(self.supply)
         self.metadata.unlink()
         target[3].unlink()
-        for request, python in ((("--preview", self.previous), manual / "venv/bin/python"),
-                                (("--stable", DESTINATION), updated / "venv/bin/python")):
+        channel = "--preview" if self.preview[0]["prerelease"] else "--stable"
+        for request, python in (((channel, self.previous), manual / "venv/bin/python"),
+                                (("--stable", self.destination), updated / "venv/bin/python")):
             output = self.switch(*request, repeat=True).stdout.splitlines()
             reports = [json.loads(line) for line in output if line.startswith("{")]
             executors, = [row["executors"] for row in reports if "executors" in row]
@@ -272,6 +341,918 @@ class _ManualRoundTrip:
             self.assertEqual((entry.snapshot(self.storage), entry.snapshot(self.root)), saved)
             self.assertEqual((entry.snapshot(manual), pair.observed(selection)), before[1:])
             self.events()
+
+
+class _OrderedRoundTrip(_ManualRoundTrip):
+    destination = ORDERED
+    compare = entry.ObtainTests.compare
+    assert_active = entry.ObtainTests.assert_active
+    interrupt_switch = entry.ObtainTests.interrupt_switch
+
+    def expected_path(self):
+        versions = pair.MigrationTests.versions
+        return list(versions[versions.index(self.previous):])
+
+    def test_pin_uses_only_the_two_endpoints_and_returns_offline(self):
+        initial, target = self.pinned_inputs(previous=self.previous)
+        channel = "--preview" if self.preview[0]["prerelease"] else "--stable"
+        previous = channel, self.previous, "--record", self.metadata
+        updated = initial.with_suffix(".versions") / self.destination
+        saved = entry.snapshot(initial)
+        self.assertEqual(entry.build.sha256((initial / "bundle/manifest.json").read_bytes()), self.manifest)
+        versions = self.expected_path()
+        for request, home, path in ((target, updated, versions), (previous, initial, versions[::-1]),
+                                    (target[:4], updated, versions)):
+            with self.subTest(request=request[:2]):
+                result = self.switch(*request, repeat=request != target)
+                rows = [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
+                report, = [row for row in rows if "plan" in row]
+                self.assertEqual(report["plan"]["migration_path"], path)
+                self.assertEqual(report["executors"]["transition"], str(updated / "venv/bin/python"))
+                self.assertEqual(rows[-1]["status"], "switched")
+                if request == target:
+                    shutil.rmtree(self.supply)
+                self.assertEqual(set(self.storage.rglob("venv")), {initial / "venv", updated / "venv"})
+                self.assertEqual((updated / "selection.json").read_bytes(), (initial / "selection.json").read_bytes())
+                self.assert_active(home, request[:4])
+                before = entry.snapshot(self.base)
+                current = self.switch(*request[:2], repeat=True)
+                self.assertEqual(json.loads(current.stdout.splitlines()[-1])["status"], "current")
+                self.assertEqual(entry.snapshot(self.base), before)
+                self.assertEqual(entry.snapshot(initial), saved)
+
+
+class FutureStableTests(_OrderedRoundTrip, _ObtainFixtures):
+    """Exercise a newly published stable through the normal entry and installed clients."""
+
+    previous = ORDERED
+    destination = "0.6.2"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.preview = candidate(cls.previous)
+        cls.manifest = entry.build.sha256(cls.preview[1]["manifest.json"])
+        source = (entry.ROOT / "src/graphvon/transition.py").read_text()
+        head, guard, tail = source.rpartition('\nif __name__ == "__main__":')
+        if not guard:
+            raise AssertionError("Missing transition entry point")
+        # The next wheel adds just the verified origin and one adjacent step.
+        # A selected client exercises a change the existing writer cannot represent.
+        extension = f"""
+_DIRECT["{cls.previous}"] = _Published({cls.manifest!r}, False)
+
+def _upgrade(state):
+    if "codex" in state:
+        state["method"].dependencies["client_definition"] = state["codex"].supplied["sha256"]
+    return state
+
+def _restore(state):
+    state["method"].dependencies.pop("client_definition", None)
+    return state
+
+_CONTRACTS += (_Contract("{cls.previous}", "{cls.destination}", _v2, _upgrade, _restore),)
+"""
+        cls.module = (head + extension + guard + tail).encode()
+        cls.stable = entry.fixture(cls.destination, False, transition_source=cls.module)
+        cls.cache = subprocess.check_output(["uv", "cache", "dir", "--no-config"], text=True).strip()
+
+    def setUp(self):
+        super().setUp()
+        self.entry.with_name("transition.py").write_bytes(self.module)
+
+    def expected_path(self):
+        return [self.previous, self.destination]
+
+    def test_unpublishable_conversion_holds_before_intent(self):
+        manual, selection, target, takeover = self.manual_inputs(
+            previous=self.previous, destination=self.destination, codex=True,
+        )
+        before = entry.snapshot(self.root), entry.snapshot(manual), pair.observed(selection)
+        refused = self.switch(*target, *takeover, reply=None, status=2)
+        self.assertIn("Cannot publish the migrated method", refused.stderr)
+        self.assertEqual((entry.snapshot(self.root), entry.snapshot(manual), pair.observed(selection)), before)
+        self.assertFalse(self.storage.exists())
+
+
+@unittest.skipUnless(os.environ.get("GRAPHVON_TEST_060_ARCHIVE"), "Supply the original stable 0.6.0 archive")
+class Ordered060Tests(_OrderedRoundTrip, _ObtainFixtures):
+    previous = "0.6.0"
+    manifest = transition.DIRECT_060
+
+    def _method_only_installation(self, *, occupied=False):
+        # Exercise the installed entry from the same wheel as the destination.
+        # The normal self.call runs a source script and cannot attest this provider.
+        previous, source_python = self.install_preview(self.base / "manual", self.previous)
+        with patch.object(self, "preview", self.stable):
+            target, target_python = self.install_preview(self.base / "entry", self.destination)
+        previous.check_notices()
+        target.check_notices()
+        self.assertEqual(previous.sha, self.manifest)
+        self.assertEqual(target.sha, entry.build.sha256(self.stable[1]["manifest.json"]))
+        self.assertEqual(target.version, self.destination)
+        launcher = target_python.with_name("graphvon-obtain")
+        self.assertTrue(os.access(launcher, os.X_OK))
+        # No globally installed Graphvon command or client definition participates.
+        (self.no_tools / "uv").symlink_to(shutil.which("uv"))
+        env = {**self.env, "PATH": str(self.no_tools)}
+        method = self.root / "practice.toml"
+        method.write_text(pair.METHOD)
+        method.chmod(0o640)
+        self.git(self.root, "add", "--", method.name)
+        terms = self.root / "LICENSE"
+        terms.write_text("Project terms\n")
+        notice = self.root / ".graphvon/GRAPHVON-LICENSE"
+        if occupied:
+            notice.parent.mkdir(exist_ok=True)
+            notice.write_text("Unrelated file at the notice path\n")
+            notice.chmod(0o640)
+        selection = self.base / "method-only.json"
+        selection.write_text(json.dumps({"version": 1, "method": method.name, "templates": {},
+                                         "skills": {}, "handlers": {}, "codex": False}))
+        requirements = self.base / "method-requirements.json"
+        requirements.write_text(json.dumps({"version": 1, "roles": ["cli", "method"], "cases": [
+            {"item": item, "example": "read " + item, "outcome": "invoked", "effect": "visible"}
+            for item in ("cli", "method")]}))
+        settings = self.base / "method-settings.json"
+        settings.write_text(json.dumps({"version": 1, "reviewed": [],
+                                        "settings": {"user": str(self.home / ".codex/hooks.json")}}))
+        journal = self.root / ".git/graphvon/adoption/state.json"
+        with patch.dict(os.environ, env, clear=True), chdir(self.root):
+            checkout = entry.obtain.Checkout.discover(self.root)
+            home = self.storage / entry.obtain._scope(checkout)
+        self.assertFalse(any(os.path.lexists(f) for f in
+                             (home, home.with_suffix(".versions"), home.with_suffix(".switch"), journal)))
+        fixed = [method, terms, notice, selection, settings, checkout.profile,
+                 self.root / ".git/index", self.root / ".codex/hooks.json",
+                 self.home / ".codex/hooks.json", *checkout.slots.values()]
+
+        def fingerprints():
+            current = {}
+            for path in fixed:
+                if not os.path.lexists(path):
+                    current[path] = None
+                    continue
+                info = path.lstat()
+                current[path] = pair.observed(path), info.st_dev, info.st_uid, info.st_gid, info.st_nlink
+            return current
+
+        baseline = fingerprints()
+
+        def run(command, *, status=0, reply=""):
+            output = subprocess.run(command, cwd=self.root, env=env, text=True, input=reply,
+                                    capture_output=True, timeout=self.command_timeout)
+            self.assertEqual(output.returncode, status, output.stdout + output.stderr)
+            self.assertEqual(fingerprints(), baseline)
+            channel = output.stderr if status == 2 else output.stdout
+            return [json.loads(line) for line in channel.splitlines() if line.startswith("{")]
+
+        def check_state(bundle):
+            state = json.loads(journal.read_bytes())
+            self.assertEqual(state["version"], 2)
+            self.assertNotIn("release_change", state)
+            self.assertEqual(set(state["items"]), {"method"})
+            row = state["items"]["method"]
+            self.assertEqual((row["target"], row["owner"], row["phase"]), (method.name, "project", "installed"))
+            self.assertEqual((row["version"], row["revision"], row["release"]),
+                             (bundle.version, bundle.revision, bundle.sha))
+            self.assertNotIn("license", row["dependencies"])
+            self.assertEqual(row["installed"], {"sha256": entry.build.sha256(method.read_bytes()), "mode": 0o640})
+            self.assertEqual(fingerprints(), baseline)
+
+        def adopt(operation, *options):
+            command = [source_python, "-I", "-B", "-m", "graphvon.adopt", operation,
+                       "--bundle", previous.folder, "--profile", selection, *options]
+            return run(command)[-1]
+
+        preview = adopt("plan")
+        self.assertEqual(set(preview["items"]), {"method"})
+        self.assertEqual(adopt("apply", "--plan", preview["plan_id"], "--coordinated")["status"], "done")
+        self.assertEqual(adopt("verify")["status"], "prepared")
+        check_state(previous)
+        self.assertFalse(self.storage.exists())
+        source = ["--from-python", source_python, "--from-bundle", previous.folder, "--profile", selection]
+        record = self.supply_release(self.stable)
+        full = [launcher, "--full-upgrade", "--stable", self.destination, "--record", record,
+                "--offline", self.supply, "--requirements", requirements, "--codex-settings", settings]
+        handoff = [*source, "--from-record", self.metadata]
+
+        def direct(operation, *options, status=0):
+            return run([target_python, "-I", "-B", "-m", "graphvon.transition", operation,
+                        "--bundle", target.folder, *source, *options], status=status)[-1]
+
+        def snapshot():
+            return (entry.snapshot(self.root), entry.snapshot(self.storage),
+                    entry.snapshot(self.base / "manual"), entry.snapshot(self.base / "entry"))
+
+        return SimpleNamespace(run=run, direct=direct, full=full, handoff=handoff, target=target,
+                               source=previous, journal=journal, selection=selection, requirements=requirements,
+                               initial=home, check_state=check_state, snapshot=snapshot)
+
+    def _check_method_plan(self, plan, status):
+        self.assertEqual(plan["status"], status)
+        self.assertEqual(plan["migration_path"], [self.previous, self.destination])
+        self.assertFalse(plan["git_pair"])
+        self.assertNotIn("Graphvon notice", plan["retained"])
+        self.assertEqual(plan["from"]["manifest"], self.manifest)
+        effect, = plan["effects"]
+        self.assertEqual((effect["item"], effect["action"]), ("method", "retain project"))
+        self.assertEqual((effect["owner"], effect["next_owner"]), ("project", "project"))
+        self.assertNotIn("license", effect["requires"])
+        if status in ("done", "unchanged"):
+            self.assertIsNone(plan["verification"]["profile"])
+
+    def _preview_method_pin(self, case):
+        before = case.snapshot()
+        rows = case.run([*case.full, *case.handoff])
+        plan, = [row["plan"] for row in rows if "effects" in row.get("plan", {})]
+        self._check_method_plan(plan, "ready")
+        self.assertEqual(plan["operation"], "apply")
+        self.assertEqual(plan["to"]["manifest"], case.target.sha)
+        self.assertEqual(case.snapshot(), before)
+        case.check_state(case.source)
+        self.assertFalse(self.storage.exists())
+
+    def _activate_method_pin(self, case):
+        self._preview_method_pin(case)
+        rows = case.run([*case.full, *case.handoff, "--coordinated"], reply="upgrade\n", status=1)
+        result = rows[-1]
+        self.assertEqual(result["status"], "upgrade pending")
+        self.assertEqual(result["release"]["version"], self.destination)
+        self.assertEqual(result["entry"]["version"], self.destination)
+        self.assertEqual(Path(result["entry"]["python"]).parent, case.full[0].parent)
+        self.assertNotEqual(result["entry"]["python"], result["python"])
+        self.assertFalse(result["complete"])
+        self.assertEqual(result["notice"]["state"], "not selected")
+        self.assertIs(result["notice"]["recorded"], False)
+        self.assertIs(result["notice"]["target_checked"], True)
+        self.assertEqual(set(result["roles"]), {"cli", "method"})
+        self.assertEqual(result["roles"]["method"]["state"], "alternative pending")
+        self.assertTrue(result["roles"]["cli"]["matches_target"])
+        self.assertEqual(set(result["pending"]), {"method"})
+        self.assertFalse(result["held"])
+        for field in ("declared", "selected", "profile", "journal", "required"):
+            self.assertEqual(result["git_scope"][field], [])
+        self.assertFalse(result["git_scope"]["conflicts"])
+        case.check_state(case.target)
+        choice = entry.obtain._Choice.load(case.initial)
+        self.assertEqual(choice.active, self.destination)
+        self.assertIsNone(choice.pending)
+        self.assertIsNone(choice.preparing)
+        self.assertIsNone(choice.staging)
+        self.assertEqual(set(choice.pins), {"initial", self.destination})
+        for name, kit in (("initial", case.source), (self.destination, case.target)):
+            choice.check_pin(name)
+            home = choice.home(name)
+            retained = entry.obtain._pinned(home, -1)
+            self.assertEqual((retained.release.version, entry.obtain.Bundle(retained.bundle).sha),
+                             (kit.version, kit.sha))
+            if name == "initial":
+                self.assertEqual(retained.bundle, case.source.folder)
+                self.assertIsNotNone(retained.manual)
+            else:
+                self.assertIsNone(retained.manual)
+                self.assertEqual(retained.bundle, home / "bundle")
+            self.assertEqual((home / "selection.json").read_bytes(), case.selection.read_bytes())
+            self.assertNotIn(entry.obtain.PREPARATION, os.listxattr(home))
+            self.assertNotIn(entry.obtain.RETIREMENT, os.listxattr(home))
+        self.assertEqual(Path(result["python"]), choice.home(choice.active) / "venv/bin/python")
+        self.assertFalse(case.initial.with_suffix(".upgrade").exists())
+        choice.check()
+        before = case.snapshot()
+        repeated = case.run(case.full, status=1)[-1]
+        self.assertEqual(repeated["binding"], result["binding"])
+        self.assertEqual(repeated["pending"], result["pending"])
+        self.assertEqual(case.snapshot(), before)
+        choice.check()
+        return repeated
+
+    def test_direct_method_transfer_never_creates_an_obtain_pin(self):
+        case = self._method_only_installation(occupied=True)
+        before = case.snapshot()
+        plan = case.direct("preview")
+        self._check_method_plan(plan, "ready")
+        self.assertEqual(case.snapshot(), before)
+        result = case.direct("apply", "--plan", plan["plan_id"], "--coordinated")
+        self._check_method_plan(result, "done")
+        case.check_state(case.target)
+        after = case.snapshot()
+        self._check_method_plan(case.direct("preview"), "unchanged")
+        self.assertEqual(case.snapshot(), after)
+        self.assertFalse(self.storage.exists())
+
+    def test_full_upgrade_receives_method_from_unpinned_source_and_reuses_the_target(self):
+        case = self._method_only_installation()
+        result = self._activate_method_pin(case)
+        self.assertEqual(result["notice"]["file"], "absent")
+        # Supply a fresh model of the project decision, then observations of both roles.
+        request = json.loads(case.requirements.read_bytes())
+        request["alternatives"] = [{"item": "method", "owner": "fixture owner",
+                                    "decision": "retain the local rule",
+                                    "binding": result["roles"]["method"]["binding"]}]
+        case.requirements.write_text(json.dumps(request))
+        before = case.snapshot()
+        current = case.run(case.full, status=1)[-1]
+        self.assertNotEqual(current["binding"], result["binding"])
+        observations = self.base / "reported-material-events.json"
+        cases = [{"item": item, "example": "read " + item, "outcome": "invoked", "effect": "visible",
+                  "process": process, "invocation": "automatic", "elapsed_ms": 4, "total_ms": 7,
+                  "loaded_sha256": current["roles"][item]["expected_sha256"],
+                  "enabled": None, "trusted": None, "timeout_ms": None}
+                 for item in ("cli", "method") for process in ("existing", "fresh")]
+        observations.write_text(json.dumps({"version": 2, "binding": current["binding"], "events": cases}))
+        accepted = case.run([*case.full, "--observations", observations])[-1]
+        self.assertEqual(accepted["status"], "verified with exceptions")
+        self.assertEqual(accepted["exceptions"], ["method"])
+        self.assertTrue(accepted["complete"])
+        self.assertTrue(accepted["roles"]["method"]["observed"])
+        self.assertEqual(accepted["roles"]["method"]["state"], "approved exception")
+        self.assertIsNone(accepted["same_attempt_verified"])
+        self.assertEqual(case.snapshot(), before)
+
+    def test_method_pin_resumes_after_persisting_the_intent_before_activation(self):
+        case = self._method_only_installation(occupied=True)
+        self._preview_method_pin(case)
+        original = json.loads(case.journal.read_bytes())
+        python = case.full[0].with_name("python")
+        # Use interrupt_after_intent's existing save boundary in the installed obtain process.
+        # The method transfer runs in that process, without a separate transition subprocess.
+        interrupt = """
+import os, sys
+from graphvon import obtain, transition
+save = transition.Journal.save
+def stop(journal, **kwargs):
+    save(journal, **kwargs)
+    if journal.release_change is not None and not journal.release_change["files"]:
+        os._exit(73)
+transition.Journal.save = stop
+sys.exit(obtain.main())
+"""
+        first = case.run([python, "-I", "-B", "-c", interrupt, *case.full[1:],
+                          *case.handoff, "--coordinated"], reply="upgrade\n", status=73)
+        reviewed, = [row for row in first if "effects" in row.get("plan", {})]
+        plan = reviewed["plan"]
+        self._check_method_plan(plan, "ready")
+        self.assertEqual(plan["operation"], "apply")
+        self.assertEqual(reviewed["entry"]["version"], self.destination)
+        self.assertEqual(Path(reviewed["executors"]["transition"]), python)
+
+        state = json.loads(case.journal.read_bytes())
+        self.assertEqual(state["items"], original["items"])
+        intent = state["release_change"]
+        self.assertEqual(intent["plan"], plan["plan_id"])
+        self.assertEqual(intent["order"], ["method"])
+        self.assertEqual(intent["files"], {})
+        self.assertEqual(intent["basis"]["migration_path"], [self.previous, self.destination])
+        self.assertEqual(intent["basis"]["from"]["manifest"], case.source.sha)
+        self.assertEqual(intent["basis"]["to"]["manifest"], case.target.sha)
+        pending = entry.obtain._Choice.load(case.initial)
+        self.assertEqual((pending.active, pending.pending), ("initial", self.destination))
+        self.assertEqual(set(pending.pins), {"initial", self.destination})
+        self.assertIsNone(pending.preparing)
+        self.assertIsNone(pending.staging)
+        pending.check()
+        pins = {}
+        for key in pending.pins:
+            pending.check_pin(key)
+            pins[key] = pair.observed(pending.home(key) / "pin.json")
+
+        # A fresh normal console must recover the recorded request, without another manual takeover.
+        rows = case.run([*case.full, "--coordinated"], reply="upgrade\n", status=1)
+        retry, = [row for row in rows if "effects" in row.get("plan", {})]
+        resumed = retry["plan"]
+        self._check_method_plan(resumed, "ready")
+        self.assertEqual(resumed["operation"], "resume")
+        self.assertEqual(resumed["previous_plan"], intent["plan"])
+        self.assertNotEqual(resumed["plan_id"], intent["plan"])
+        self.assertEqual(resumed["to"]["manifest"], case.target.sha)
+        self.assertEqual(retry["executors"]["transition"], retry["entry"]["python"])
+        self.assertEqual(retry["entry"]["version"], self.destination)
+        result = rows[-1]
+        self.assertEqual(result["status"], "upgrade pending")
+        self.assertFalse(result["complete"])
+        self.assertEqual(set(result["pending"]), {"method"})
+        self.assertEqual(result["notice"]["state"], "not selected")
+        self.assertTrue(result["notice"]["target_checked"])
+        case.check_state(case.target)
+        current = entry.obtain._Choice.load(case.initial)
+        self.assertEqual((current.active, current.pending), (self.destination, None))
+        self.assertEqual(current.pins, pending.pins)
+        self.assertEqual(Path(result["python"]), current.home(current.active) / "venv/bin/python")
+        for key, saved in pins.items():
+            current.check_pin(key)
+            self.assertEqual(pair.observed(current.home(key) / "pin.json"), saved)
+        before = case.snapshot()
+        readback = case.run(case.full, status=1)[-1]
+        self.assertEqual(readback["binding"], result["binding"])
+        self.assertEqual(case.snapshot(), before)
+        current.check()
+
+    def test_missing_method_journal_holds_before_creating_a_manual_reference(self):
+        case = self._method_only_installation()
+        self._preview_method_pin(case)
+        saved = case.journal.rename(self.base / "retained-original-journal")
+        before = case.snapshot()
+        failed = case.run([*case.full, *case.handoff, "--coordinated"], reply="upgrade\n", status=2)[-1]
+        self.assertEqual(failed["status"], "full upgrade unconfirmed")
+        self.assertRegex(failed["reason"].lower(), "journal|recovery record|adoption record")
+        self.assertEqual(case.snapshot(), before)
+        self.assertFalse(self.storage.exists())
+        saved.rename(case.journal)
+        self._preview_method_pin(case)
+
+    def test_live_pin_holds_a_competing_selection_and_an_earlier_direct_plan(self):
+        case = self._method_only_installation(occupied=True)
+        earlier = case.direct("preview")
+        self._check_method_plan(earlier, "ready")
+        current = self._activate_method_pin(case)
+        self.assertEqual(current["notice"]["file"], "present")
+        other = self.base / "another-selection.json"
+        alternative = json.loads(case.selection.read_bytes())
+        other.write_text(json.dumps({**alternative, "scope": "different-project-rule"}))
+        self.assertNotEqual(entry.obtain.Selection.load(other, None),
+                            entry.obtain.Selection.load(case.selection, None))
+        before = case.snapshot()
+        refused = case.run([*case.full, "--profile", other, "--coordinated"], reply="upgrade\n", status=2)[-1]
+        self.assertEqual(refused["status"], "full upgrade unconfirmed")
+        self.assertRegex(refused["reason"].lower(), "different project selection|recorded selection")
+        self.assertEqual(case.snapshot(), before)
+        for options in (("preview",), ("apply", "--plan", earlier["plan_id"], "--coordinated")):
+            blocked = case.direct(*options, status=2)
+            self.assertEqual(blocked["status"], "held")
+            self.assertRegex(blocked["reason"].lower(), "private installation|checkout.s pin|pinned selection")
+            self.assertEqual(case.snapshot(), before)
+        confirmed = case.run(case.full, status=1)[-1]
+        self.assertEqual(confirmed["binding"], current["binding"])
+        self.assertEqual(case.snapshot(), before)
+
+    def _notice_transition(self, *, foreign=False, retained=False, damage=None, stale=False):
+        from graphvon import inspection
+
+        manual = self.base / "manual"
+        bundle, python = self.install_preview(manual, self.previous)
+        bundle.check_notices()
+        self.assertEqual(bundle.sha, self.manifest)
+        selection = self.base / "notice-selection.json"
+        settings = self.base / "notice-settings.json"
+        settings.write_text(json.dumps({"version": 1, "reviewed": [],
+            "settings": {"user": str(self.home / ".codex/hooks.json")}}))
+        notice = self.root / ".graphvon/GRAPHVON-LICENSE"
+        state = self.root / ".git/graphvon/adoption/state.json"
+        profile = state.with_name("profile.json")
+        hook = self.root / ".git/hooks/pre-commit"
+        other = hook.with_name("commit-msg")
+        hook.parent.mkdir(exist_ok=True)
+        self.assertFalse(os.path.lexists(hook))
+        self.assertFalse(os.path.lexists(other))
+        terms = self.root / "LICENSE"
+        method = self.root / "practice.toml"
+        readme = self.root / "README.md"
+        terms.write_text("Museum project terms\n")
+        method.write_text(pair.METHOD)
+        method.chmod(0o600)
+        readme.write_text("A valid document\n")
+        self.git(self.root, "add", "--", method.name, readme.name)
+        readme.write_text("Local edits must survive\n")
+        other.write_text("#!/bin/sh\nexit 0\n")
+        other.chmod(0o755)
+        spec = None
+        if not damage:
+            hook.write_text(f"""#!/bin/sh
+echo project-check >&2
+exec {shlex.quote(sys.executable)} -I -B - <<'PY'
+from subprocess import check_output
+item = check_output(["git", "ls-files", "--stage", "--", "README.md"])
+if not item.startswith((b"100644 ", b"100755 ")):
+    raise SystemExit("Expected a regular README.md")
+try:
+    check_output(["git", "cat-file", "blob", ":README.md"]).decode("utf-8")
+except UnicodeDecodeError:
+    raise SystemExit("Expected a UTF-8 README.md")
+PY
+""")
+            hook.chmod(0o755)
+            spec = {"sha256": entry.build.sha256(hook.read_bytes())}
+        if foreign:
+            notice.parent.mkdir(exist_ok=True)
+            notice.write_text("Unrelated notice\n")
+            notice.chmod(0o640)
+
+        def adopt(operation, *options):
+            cmd = [python, "-I", "-B", "-m", "graphvon.adopt", operation, "--bundle", bundle.folder,
+                   "--profile", selection, "--codex-settings", settings, *options]
+            result = subprocess.run(cmd, cwd=self.root, env=self.env, capture_output=True, text=True, timeout=120)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            return json.loads(result.stdout)
+
+        if retained:
+            selection.write_text(json.dumps({"version": 1, "method": method.name, "skills": {},
+                "templates": {"task": "forms/task.md"}, "handlers": {}, "codex": False}))
+            initial = adopt("plan")
+            adopt("apply", "--plan", initial["plan_id"], "--coordinated", "--only", "license")
+            self.assertEqual(set(json.loads(state.read_bytes())["items"]), {"license"})
+        handlers = {"pre-commit": spec}
+        selection.write_text(json.dumps({"version": 1, "method": method.name, "templates": {}, "skills": {},
+                                         "handlers": handlers, "codex": False}))
+
+        def preserved(paths):
+            result = {}
+            for path in paths:
+                if os.path.lexists(path):
+                    info = path.lstat()
+                    result[path] = (pair.observed(path), info.st_dev, info.st_uid, info.st_gid, info.st_nlink)
+                else:
+                    result[path] = None
+            return result
+
+        protected = preserved([terms, method, selection, settings, readme, other, self.root / ".git/index",
+                              *([] if damage else [notice, hook])])
+        keys = {"method", "profile", "pre-commit"}
+        if damage or retained:
+            keys.add("license")
+        start = adopt("plan")
+        self.assertEqual(set(start["items"]), keys)
+        self.assertEqual(adopt("apply", "--plan", start["plan_id"], "--coordinated")["status"], "done")
+        self.assertEqual(adopt("verify")["status"], "prepared")
+        self.assertEqual(preserved(protected), protected)
+        original = json.loads(state.read_bytes())["items"]
+        self.assertEqual(set(original), keys)
+        if not damage:
+            self.assertEqual(original["pre-commit"]["owner"], "project")
+            self.assertEqual(original["method"]["owner"], "project")
+            self.assertTrue(all("license" not in row["dependencies"] for row in original.values()))
+
+        requirements = self.base / "required-roles.json"
+        target_manifest = entry.build.sha256(self.stable[1]["manifest.json"])
+        request = {"version": 1, "roles": ["cli", "method", *handlers], "cases": []}
+        if spec:
+            # A fixture decision for the exact target provider. A previous decision is not carried forward.
+            with patch.dict(os.environ, self.env, clear=True), chdir(self.root):
+                checkout = entry.obtain.Checkout.discover(self.root)
+                selected = entry.obtain.Selection.load(selection, None)
+                binding = inspection.project_hook_binding(checkout, selected, "pre-commit", target_manifest)
+            request["alternatives"] = [{"item": "pre-commit", "owner": "fixture project",
+                                        "binding": binding, "decision": "retain the staged document check"}]
+        requirements.write_text(json.dumps(request))
+        options = ("--full-upgrade", "--stable", self.destination, "--requirements", requirements,
+                   "--record", self.supply_release(self.stable), "--offline", self.supply, "--codex-settings", settings)
+        source = ("--from-record", self.metadata, "--from-bundle", bundle.folder,
+                  "--from-python", python, "--profile", selection)
+
+        def preview_plan():
+            untouched = entry.snapshot(self.root), entry.snapshot(manual)
+            result = self.call(*options, *source)
+            self.assertEqual(untouched, (entry.snapshot(self.root), entry.snapshot(manual)))
+            self.assertEqual(preserved(protected), protected)
+            rows = [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
+            plan, = [row["plan"] for row in rows if "effects" in row.get("plan", {})]
+            before, = [row["before"] for row in rows if "before" in row and "held" in row]
+            self.assertEqual(plan["migration_path"], ["0.6.0", "0.6.1"])
+            self.assertEqual(plan["to"]["manifest"], target_manifest)
+            self.assertEqual(before["notice"]["state"], "required" if retained or damage else "not selected")
+            self.assertIs(before["notice"]["recorded"], bool(retained or damage))
+            effects = {row["item"]: row for row in plan["effects"]}
+            self.assertEqual(set(effects), keys)
+            if "license" in effects:
+                self.assertEqual(effects["license"]["action"], "reuse")
+            if not damage:
+                for name in ("method", *handlers):
+                    self.assertEqual(effects[name]["action"], "retain project")
+                    self.assertEqual(effects[name]["next_owner"], "project")
+                self.assertEqual(effects["profile"]["action"], "reuse")
+            return effects
+
+        preview_plan()
+        if stale:
+            # The original selection still resolves. Only the decision has lost its target binding.
+            request["alternatives"][0]["binding"] = "0" * 64
+            requirements.write_text(json.dumps(request))
+            frozen = entry.snapshot(self.root), entry.snapshot(manual)
+            refusal = self.call(*options, *source, "--coordinated", reply="upgrade\n", status=2)
+            stopped = json.loads(refusal.stderr.splitlines()[-1])
+            self.assertRegex(stopped["reason"].lower(), "pre-commit|project hook|equivalent|binding")
+            self.assertEqual(frozen, (entry.snapshot(self.root), entry.snapshot(manual)))
+            self.assertEqual(preserved(protected), protected)
+            return
+        if damage:
+            # Damage a known working fixture only after a successful transition preview.
+            if damage in ("file", "both"):
+                notice.rename(self.base / "prior-notice")
+            if damage in ("record", "both"):
+                journal = json.loads(state.read_bytes())
+                del journal["items"]["license"]
+                journal.pop("sha256")
+                journal["sha256"] = entry.obtain.content_digest(journal)
+                state.write_text(json.dumps(journal))
+            frozen = entry.snapshot(self.root), entry.snapshot(manual), entry.snapshot(self.storage)
+            protected_after_loss = preserved([state, profile, notice, hook, *protected])
+            refusal = self.call(*options, *source, "--coordinated", reply="upgrade\n", status=2)
+            stopped = json.loads(refusal.stderr.splitlines()[-1])
+            self.assertRegex(stopped["reason"].lower(), "notice|license")
+            self.assertEqual(frozen, (entry.snapshot(self.root), entry.snapshot(manual), entry.snapshot(self.storage)))
+            self.assertEqual(preserved(protected_after_loss), protected_after_loss)
+            return
+
+        result = self.call(*options, *source, "--coordinated", reply="upgrade\n", status=1)
+        finish = json.loads(result.stdout.splitlines()[-1])
+        self.assertEqual(finish["status"], "upgrade pending")
+        self.assertFalse(finish["complete"])
+        self.assertFalse(finish["roles"]["method"]["observed"])
+        self.assertFalse(finish["roles"]["pre-commit"]["observed"])
+        self.assertEqual(finish["release"]["version"], self.destination)
+        self.assertEqual(finish["notice"]["state"], "required" if retained else "not selected")
+        self.assertIs(finish["notice"]["recorded"], retained)
+        self.assertEqual(finish["notice"]["file"], "present" if retained or foreign else "absent")
+        self.assertNotIn("license", finish["pending"])
+        self.assertFalse(any(gap["item"] == "license" for gap in finish["coverage_gaps"]))
+        if retained:
+            self.assertTrue(finish["roles"]["license"]["matches_target"])
+        else:
+            self.assertNotIn("license", finish["roles"])
+        self.assertEqual(preserved(protected), protected)
+        installed = Path(finish["python"]).parents[2]
+        destination = entry.obtain.Bundle(installed / "bundle")
+        destination.check_notices()
+        self.assertEqual(destination.sha, target_manifest)
+        self.assertEqual((installed / "selection.json").read_bytes(), selection.read_bytes())
+        actual = json.loads(state.read_bytes())["items"]
+        self.assertEqual(set(actual), keys)
+        for key in keys:
+            self.assertEqual(actual[key]["owner"], original[key]["owner"])
+            self.assertEqual(actual[key]["release"], target_manifest)
+            self.assertEqual(actual[key]["phase"], "installed")
+        self.assertEqual(json.loads(profile.read_bytes())["selected_events"], ["pre-commit"])
+        before = entry.snapshot(self.root), entry.snapshot(self.storage)
+        again = self.call(*options, repeat=True, status=1)
+        self.assertEqual(json.loads(again.stdout.splitlines()[-1])["notice"], finish["notice"])
+        self.assertEqual(before, (entry.snapshot(self.root), entry.snapshot(self.storage)))
+        self.assertEqual(preserved(protected), protected)
+
+        # Explicit Git checks exercise the installed equivalent, not automatic client acceptance.
+        working = readme.read_bytes()
+        for data, status in ((b"Valid\n", 0), (b"\xff\n", 1), (b"Corrected\n", 0)):
+            readme.write_bytes(data)
+            self.git(self.root, "add", "--", "README.md")
+            readme.write_bytes(working)
+            decision = self.git(self.root, "hook", "run", "pre-commit", status=status)
+            self.assertIn("project-check", decision.stderr)
+            if status:
+                self.assertIn("Expected a UTF-8 README.md", decision.stderr)
+        self.assertEqual(readme.read_bytes(), working)
+        remaining = {k: v for k, v in protected.items() if k not in (readme, self.root / ".git/index")}
+        self.assertEqual(preserved(remaining), remaining)
+
+    def test_update_of_local_method_and_hook_needs_no_new_notice(self):
+        self._notice_transition()
+
+    def test_update_leaves_the_foreign_notice_and_unselected_slot_alone(self):
+        self._notice_transition(foreign=True)
+
+    def test_update_refuses_an_unrelated_project_hook_decision(self):
+        self._notice_transition(stale=True)
+
+    def test_update_preserves_the_prior_confirmed_notice(self):
+        self._notice_transition(retained=True)
+
+    def test_update_refuses_a_lost_required_notice_file(self):
+        self._notice_transition(damage="file")
+
+    def test_update_refuses_a_lost_required_notice_record(self):
+        self._notice_transition(damage="record")
+
+    def test_update_refuses_a_lost_required_notice_and_record(self):
+        self._notice_transition(damage="both")
+
+    def _assert_client_definition(self, path, python):
+        def unique(pairs):
+            values = dict(pairs)
+            self.assertEqual(len(values), len(pairs), "Duplicate registration or setting")
+            return values
+
+        document = json.loads(path.read_bytes(), object_pairs_hook=unique)
+        launcher = shlex.quote(str(python))
+        # These are the two synchronous definitions in the reviewed fixture.
+        expected = {
+            "project_setting": True,
+            "hooks": {
+                "PreToolUse": [{"matcher": "^apply_patch$", "hooks": [
+                    {"type": "command", "command": f"{launcher} -I -B -m graphvon.ai_docs", "timeout": 45}
+                ]}],
+                "Stop": [{"hooks": [
+                    {"type": "command", "command": f"{launcher} -I -B -m graphvon.evidence_check stop",
+                     "timeout": 10}
+                ]}],
+            },
+        }
+        self.assertEqual(document, expected)
+
+    def _full_selected(self, handlers, *, codex=False):
+        manual, selection, target, takeover = self.manual_inputs(
+            previous=self.previous, destination=self.destination, codex=codex, handlers=handlers)
+        roles = ["cli", *handlers, *(["ai_docs", "Stop"] if codex else [])]
+        requirements = self.base / "required-roles.json"
+        requirements.write_text(json.dumps({"version": 1, "roles": roles, "cases": []}))
+        options = ("--full-upgrade", *target, "--requirements", requirements)
+        source = (*takeover, "--from-python", manual / "venv/bin/python")
+        client = self.root / entry.obtain.CODEX
+        if codex:
+            self._assert_client_definition(client, manual / "venv/bin/python")
+        before = entry.snapshot(self.root)
+        saved = selection.read_bytes(), entry.snapshot(manual)
+        self.call(*options, *source)
+        self.assertEqual(entry.snapshot(self.root), before)
+        reply = self.call(*options, *source, "--coordinated", reply="upgrade\n", status=1)
+        result = json.loads(reply.stdout.splitlines()[-1])
+        # The transfer happened, but the operator has supplied no actual event evidence.
+        self.assertEqual(result["status"], "upgrade pending")
+        self.assertFalse(result["complete"])
+        self.assertEqual(result["release"]["version"], self.destination)
+        self.assertNotEqual(result["python"], str(manual / "venv/bin/python"))
+        self.assertEqual(saved, (selection.read_bytes(), entry.snapshot(manual)))
+        profile_path = self.root / ".git/graphvon/adoption/profile.json"
+        profile = json.loads(profile_path.read_bytes())
+        self.assertEqual(set(profile["handlers"]), set(handlers))
+        self.assertTrue(result["roles"]["profile"]["matches_target"])
+        for event in entry.obtain.EVENTS:
+            hook = self.root / ".git/hooks" / event
+            if event not in handlers:
+                self.assertFalse(os.path.lexists(hook))
+                self.assertNotIn(event, result["pending"])
+                self.assertFalse(any(row["item"] == event for row in result["coverage_gaps"]))
+                continue
+            self.assertIn(result["python"], hook.read_text())
+            self.assertTrue(result["roles"][event]["matches_target"])
+            if event == "commit-msg":
+                message = self.base / "message"
+                message.write_text("")
+                denied = self.git(self.root, "hook", "run", event, "--", message, status=1)
+                message.write_text("Document the decision\n\nWhy: Confirm the chosen role.\n")
+                retry = self.git(self.root, "hook", "run", event, "--", message)
+            else:
+                note = self.root / "note.md"
+                saved_note = note.read_bytes()
+                note.write_text("The required heading is missing.\n")
+                self.git(self.root, "add", "--", note.name)
+                note.write_bytes(saved_note)
+                denied = self.git(self.root, "hook", "run", event, status=1)
+                self.git(self.root, "add", "--", note.name)
+                retry = self.git(self.root, "hook", "run", event)
+            self.assertIn(f"graphvon {event}: blocked", denied.stderr)
+            self.assertIn(f"graphvon {event}: passed", retry.stderr)
+        if codex:
+            self._assert_client_definition(client, result["python"])
+            for name in ("ai_docs", "Stop"):
+                row = result["roles"][name]
+                self.assertEqual(row["provider"], result["python"])
+                self.assertFalse(row["observed"])
+            self.assertTrue(result["roles"]["ai_docs"]["matches_target"])
+            # This environment has no completion inputs. Correct registration alone is insufficient.
+            self.assertIn("Stop", result["pending"])
+            self.assertEqual(result["roles"]["Stop"]["state"], "pending")
+            self.assertIsNone(result["same_attempt_verified"])
+        else:
+            self.assertFalse(client.exists())
+        current = entry.snapshot(self.root), entry.snapshot(self.storage)
+        self.call(*options, repeat=True, status=1)
+        self.assertEqual(current, (entry.snapshot(self.root), entry.snapshot(self.storage)))
+
+    def test_full_upgrade_preserves_only_pre_commit(self):
+        self._full_selected(["pre-commit"])
+
+    def test_full_upgrade_preserves_only_commit_msg(self):
+        self._full_selected(["commit-msg"])
+
+    def test_full_upgrade_preserves_only_the_client(self):
+        self._full_selected([], codex=True)
+
+    def test_rejects_the_wrong_archive_or_channel_before_manual_preparation(self):
+        manual, _, target, takeover = self.manual_inputs(previous=self.previous, destination=self.destination)
+        record = self.preview[0]
+        for change in ({"prerelease": True},
+                       {"body": record["body"].replace(entry.build.sha256(self.preview[2]), "0" * 64)}):
+            self.metadata.write_text(json.dumps({**record, **change}))
+            before = entry.snapshot(self.root), entry.snapshot(manual)
+            self.switch(*target, *takeover, status=2, reply=None)
+            self.assertEqual((entry.snapshot(self.root), entry.snapshot(manual)), before)
+            self.assertFalse(self.storage.exists())
+
+    def test_existing_client_keeps_its_events_prior_settings_and_owner_on_return(self):
+        manual, _, target, takeover = self.manual_inputs(previous=self.previous, destination=self.destination,
+                                                         codex=True)
+        client = self.root / entry.obtain.CODEX
+        journal = self.root / ".git/graphvon/adoption/state.json"
+        original = json.loads(journal.read_bytes())["items"]["codex"]
+        definition = json.loads(client.read_bytes())
+        before = entry.snapshot(self.root)
+        self.switch(*target[:-2], *takeover, status=2, reply=None)
+        self.assertEqual(entry.snapshot(self.root), before)
+        result = self.switch(*target, *takeover)
+        active = json.loads(result.stdout.splitlines()[-1])
+        self.assertIn(active["python"], client.read_text())
+        self.assertEqual(json.loads(client.read_bytes())["hooks"].keys(), definition["hooks"].keys())
+        self.assertTrue(json.loads(client.read_bytes())["project_setting"])
+        self.events()
+        shutil.rmtree(self.supply)
+        self.switch("--stable", self.previous, *target[-2:], repeat=True)
+        self.assertIn(str(manual / "venv/bin/python"), client.read_text())
+        self.assertEqual(json.loads(client.read_bytes()), definition)
+        returned = json.loads(journal.read_bytes())["items"]["codex"]
+        for key in ("owner", "prior", "release", "choice"):
+            self.assertEqual(returned[key], original[key])
+        self.events()
+
+
+@unittest.skipUnless(os.environ.get("GRAPHVON_TEST_052_ARCHIVE"), "Supply the original 0.5.2 archive")
+class Ordered052Tests(_OrderedRoundTrip, _ObtainFixtures):
+    previous = "0.5.2"
+    manifest = transition.DIRECT_052
+
+
+@unittest.skipUnless(os.environ.get("GRAPHVON_TEST_050_ARCHIVE"), "Supply the original 0.5.0 archive")
+class Ordered050Tests(_OrderedRoundTrip, _ObtainFixtures):
+    previous = "0.5.0"
+    manifest = transition.DIRECT_050
+
+    def test_skip_retains_the_independent_method_and_each_git_decision(self):
+        manual, selection, target, takeover = self.manual_inputs(
+            previous=self.previous, destination=self.destination)
+        original_profile = self.root / ".git/graphvon/adoption/profile.json"
+        method = self.root / ".graphvon/method.toml"
+        source = json.loads(original_profile.read_bytes())
+        self.assertEqual(set(source["handlers"]), {"pre-commit", "commit-msg"})
+        # Every historical step on this input preserves these owner decisions.
+        # No expected field is derived from the updater's plan or its migration table.
+        fields = ("method", "method_sha256", "documents", "message", "skills", "templates", "sources", "records")
+        expected = {field: source[field] for field in fields}
+        kept = method.read_bytes(), selection.read_bytes(), entry.snapshot(manual)
+        self.events()
+        result = self.switch(*target, *takeover)
+        reports = [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
+        plan, = [report["plan"] for report in reports if "plan" in report]
+        self.assertEqual(plan["migration_path"], ["0.5.0", "0.5.1", "0.5.2", "0.6.0", "0.6.1"])
+        current = json.loads(original_profile.read_bytes())
+        self.assertEqual({key: current[key] for key in fields}, expected)
+        self.assertEqual(set(current["handlers"]), {"pre-commit", "commit-msg"})
+        self.assertEqual(kept, (method.read_bytes(), selection.read_bytes(), entry.snapshot(manual)))
+        target_python = Path(reports[-1]["python"])
+        self.assertEqual(reports[-1]["release"]["version"], "0.6.1")
+        self.assertEqual(set(self.storage.rglob("venv")), {target_python.parent.parent})
+        for name in ("pre-commit", "commit-msg"):
+            hook = self.root / ".git/hooks" / name
+            self.assertIn(str(target_python), hook.read_text())
+            self.assertEqual(current["handlers"][name]["sha256"], entry.build.sha256(hook.read_bytes()))
+        self.events()
+
+    def test_missing_final_step_holds_before_even_the_manual_reference(self):
+        manual, selection, target, _ = self.manual_inputs(previous=self.previous, destination=self.destination)
+        args = SimpleNamespace(switch=True, version=self.destination, preview=False,
+                               from_record=self.metadata, from_bundle=manual / "bundle",
+                               from_python=manual / "venv/bin/python", profile=selection,
+                               record=target[3], offline=self.supply)
+        before = entry.snapshot(self.base)
+        with (patch.dict(os.environ, self.env, clear=True), chdir(self.root),
+              patch.object(transition, "_CONTRACTS", transition._CONTRACTS[:-1]),
+              patch.object(entry.obtain, "_manual_selection") as reference,
+              patch.object(entry.obtain, "_prepare") as prepare,
+              self.assertRaisesRegex(transition.Refusal, "Missing migration")):
+            entry.obtain._run(args)
+        reference.assert_not_called()
+        prepare.assert_not_called()
+        self.assertEqual(entry.snapshot(self.base), before)
+
+    def test_resume_partial_publication_in_each_direction_without_a_middle_kit(self):
+        initial, target = self.pinned_inputs(previous=self.previous)
+        previous = "--preview", self.previous, "--record", self.metadata
+        journal = self.root / ".git/graphvon/adoption/state.json"
+        updated = initial.with_suffix(".versions") / self.destination
+        for request, home in ((target, updated), (previous, initial)):
+            self.interrupt_switch(request, "pre-commit", operation="apply")
+            partial = json.loads(journal.read_bytes())["release_change"]
+            self.assertTrue(partial["files"]["pre-commit"][1])
+            self.assertEqual(partial["basis"]["migration_path"][-1], request[1])
+            published = pair.observed(self.root / ".git/hooks/pre-commit")
+            self.assertIn('"operation":"resume"', self.switch(*request, repeat=True).stdout)
+            self.assertEqual(pair.observed(self.root / ".git/hooks/pre-commit"), published)
+            self.assert_active(home, request[:4])
+            self.assertEqual(set(self.storage.rglob("venv")), {initial / "venv", updated / "venv"})
+
+
+@unittest.skipUnless(os.environ.get("GRAPHVON_TEST_041_ARCHIVE"), "Supply the original 0.4.1 archive")
+class Ordered041Tests(_OrderedRoundTrip, _ObtainFixtures):
+    previous = "0.4.1"
+    manifest = transition.DIRECT_041
+
+
+@unittest.skipUnless(os.environ.get("GRAPHVON_TEST_040_ARCHIVE"), "Supply the original 0.4.0 archive")
+class Ordered040Tests(_OrderedRoundTrip, _ObtainFixtures):
+    previous = "0.4.0"
+    manifest = transition.DIRECT_040
+
+
+@unittest.skipUnless(os.environ.get("GRAPHVON_TEST_030_ARCHIVE"), "Supply the original 0.3.0 archive")
+class Ordered030Tests(_OrderedRoundTrip, _ObtainFixtures):
+    previous = "0.3.0"
+    manifest = transition._MATERIAL_MANIFEST
+
 
 @unittest.skipUnless(os.environ.get("GRAPHVON_TEST_052_ARCHIVE"), "Supply the original 0.5.2 archive")
 class HotfixUpdateTests(_ManualRoundTrip, _ObtainFixtures):
@@ -475,6 +1456,15 @@ class ManualUpdateTests(_ManualRoundTrip, _ObtainFixtures):
             self.assertIn("graphvon pre-commit: passed", check.stderr)
 
 
+@unittest.skipUnless(os.environ.get("GRAPHVON_TEST_051_ARCHIVE"), "Supply the original 0.5.1 archive")
+class Ordered051Tests(_OrderedRoundTrip, _ObtainFixtures):
+    previous = PRIOR
+    manifest = transition.DIRECT_051
+    test_repeat_uses_the_verified_pin_serving_the_shared_executor = (
+        ManualUpdateTests.test_repeat_uses_the_verified_pin_serving_the_shared_executor
+    )
+
+
 class ReaderTests(pair._Recipients):
     @classmethod
     def setUpClass(cls):
@@ -522,6 +1512,7 @@ class ReaderTests(pair._Recipients):
 class SharedUpdateTests(pair._Recipients):
     earlier = True
     command_timeout = 360
+    destination = DESTINATION
 
     @classmethod
     def setUpClass(cls):
@@ -530,7 +1521,7 @@ class SharedUpdateTests(pair._Recipients):
             return json.loads(files["manifest.json"])["wheel"], files
 
         executor = kit(entry.original_fixture(SHARED))
-        cls.kits = {pair.OLD: kit(entry.original_fixture(PRIOR)), pair.NEW: kit(candidate()),
+        cls.kits = {pair.OLD: kit(entry.original_fixture(PRIOR)), pair.NEW: kit(candidate(cls.destination)),
                     "neighbor": executor, "shared": executor}
 
     def select(self, version, root, heading):
@@ -617,7 +1608,7 @@ class SharedUpdateTests(pair._Recipients):
         keep = [neighbor, neighbor.with_name("state.json"), self.root / "practice.toml", other / "practice.toml",
                 *(self.root / ".git/hooks" / event for event in ("pre-commit", "commit-msg"))]
         saved = list(map(pair.observed, keep))
-        for reverse, version in ((False, DESTINATION), (True, PRIOR)):
+        for reverse, version in ((False, self.destination), (True, PRIOR)):
             plan = self.switch("preview", *shared, reverse=reverse)
             retained = plan["shared_pair"]
             self.assertEqual((retained["version"], retained["manifest"]), (SHARED, transition.DIRECT_050))
@@ -630,3 +1621,7 @@ class SharedUpdateTests(pair._Recipients):
             self.assertEqual(list(map(pair.observed, keep)), saved)
             self.events(self.root, "Project")
             self.events(other, "Neighbor")
+
+
+class OrderedSharedUpdateTests(SharedUpdateTests):
+    destination = ORDERED

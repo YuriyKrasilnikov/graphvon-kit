@@ -1,6 +1,7 @@
 """Receipt validation and in-place recovery in disposable direct-release recipients."""
 
 import base64
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from copy import deepcopy
 from dataclasses import asdict
 import io
@@ -8,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import stat
 import tarfile
 from types import SimpleNamespace
 import unittest
@@ -141,6 +143,338 @@ class ReceiptTests(unittest.TestCase):
                 change(saved)
                 with self.assertRaises(Refusal):
                     self.review._check_receipt(*self.receipt(saved))
+
+
+class SharedJournalRecoveryTests(unittest.TestCase):
+    """Storage checks after the caller has verified registrations and supplies."""
+
+    def setUp(self):
+        fixture = self.fixture = pair.SharedTransferPublicationTests()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        self.state = fixture.state
+        self.selected = {fixture.neighbor_root: fixture.common, fixture.root: fixture.git_dir}
+        other = fixture.base / "other"
+        other.mkdir()
+        other_git = fixture.common / "worktrees/other"
+        other_git.mkdir()
+        (other / "keep").write_bytes(b"local work")
+        self.review = SimpleNamespace(
+            common=fixture.common, registered={**self.selected, other: other_git},
+            selected=tuple(self.selected), basis={"executor": fixture.executor},
+            old_device=None, tracked_skills={}, check_plans=lambda selected, shared, preserved: None,
+            recheck=lambda: None, check_result=lambda: None,
+        )
+        self.profiles = [directory / "graphvon/adoption/profile.json"
+                         for directory in self.selected.values()]
+        self.hooks = [fixture.common / "hooks" / event for event in self.state.EVENTS]
+
+    @staticmethod
+    def replace_instance(path):
+        temporary = path.with_suffix(".replacement")
+        shutil.copy2(path, temporary)
+        temporary.replace(path)
+
+    def recover(self, decision=None, *, coordinated=False):
+        return recovery._recover_shared_journals(
+            self.review, decision=decision, coordinated=coordinated)
+
+    def test_new_instances_require_one_current_decision_for_every_member(self):
+        fixture = self.fixture
+        for path in self.profiles + self.hooks:
+            self.replace_instance(path)
+        before = fixture.snapshot()
+        offer = self.recover()
+        self.assertEqual(offer["status"], "decision required")
+        stale = offer["plan_id"]
+        with self.assertRaises(Refusal):
+            self.recover(stale)
+        self.review.selected = (fixture.root,)
+        with self.assertRaises(Refusal):
+            self.recover()
+        self.review.selected = (fixture.neighbor_root,)
+        del self.review.registered[fixture.root]
+        with self.assertRaises(Refusal):
+            self.recover()
+        self.review.registered[fixture.root] = fixture.git_dir
+        self.review.selected = tuple(self.selected)
+        self.assertEqual(fixture.snapshot(), before)
+
+        self.replace_instance(self.profiles[0])
+        before = fixture.snapshot()
+        with self.assertRaises(Refusal):
+            self.recover(stale, coordinated=True)
+        fresh = self.recover()
+        decision = fresh["plan_id"]
+        self.assertNotEqual(decision, stale)
+        self.assertEqual(fixture.snapshot(), before)
+        self.assertEqual(self.recover(decision, coordinated=True)["status"], "accepted")
+
+        shared = self.state.SharedPair(fixture.common)
+        shared.check_slots()
+        expected = {}
+        for root, directory in self.selected.items():
+            local = self.state.Journal(root, directory)
+            local.check_profile()
+            self.assertTrue(shared.selected(local))
+            expected.update(shared.dependency(local))
+        self.assertEqual(len(expected), 4)
+        for event in self.state.EVENTS:
+            self.assertEqual(shared.entries[event].dependencies, expected)
+        journals = {fixture.local.path, fixture.neighbor.path, fixture.pair_path}
+        after = fixture.snapshot()
+        evidence = Path(fresh["evidence"])
+        self.assertEqual(after.keys() - before.keys(), {evidence})
+        receipt = json.loads(evidence.read_bytes())
+        self.assertEqual(content_digest(["accept-shared-current-v1", receipt["snapshot"]]), decision)
+        records = receipt["snapshot"]["journals"]
+        self.assertEqual(set(records), {str(path) for path in journals})
+        for path, snapshot in before.items():
+            if path in journals:
+                self.assertEqual(base64.b64decode(records[str(path)]["previous"]), snapshot[-1])
+            else:
+                self.assertEqual(after[path], snapshot, path)
+        self.assertEqual(self.recover(decision, coordinated=True)["status"], "unchanged")
+        self.assertEqual(fixture.snapshot(), after)
+        self.replace_instance(self.profiles[1])
+        replaced = fixture.snapshot()
+        with self.assertRaises(Refusal):
+            self.recover(decision, coordinated=True)
+        self.assertEqual(fixture.snapshot(), replaced)
+
+    def test_changed_material_holds_the_whole_group(self):
+        self.replace_instance(self.profiles[0])
+        decision = self.recover()["plan_id"]
+        self.hooks[1].write_bytes(b"local edit")
+        before = self.fixture.snapshot()
+        with self.assertRaises(Refusal):
+            self.recover()
+        with self.assertRaises(Refusal):
+            self.recover(decision, coordinated=True)
+        self.assertEqual(self.fixture.snapshot(), before)
+
+    def test_unchanged_group_and_contended_writer_do_not_publish(self):
+        before = self.fixture.snapshot()
+        offer = self.recover()
+        self.assertEqual(offer["status"], "unchanged")
+        self.assertEqual(self.recover(offer["plan_id"], coordinated=True)["status"], "unchanged")
+        self.assertEqual(self.fixture.snapshot(), before)
+        self.replace_instance(self.hooks[0])
+        offer = self.recover()
+        before = self.fixture.snapshot()
+        for directory in self.review.registered.values():
+            with self.state.writer(directory), self.assertRaisesRegex(Refusal, "in progress"):
+                self.recover(offer["plan_id"], coordinated=True)
+        self.assertEqual(self.fixture.snapshot(), before)
+
+    def test_interruption_keeps_every_key_and_resumes_only_unpublished_records(self):
+        fixture = self.fixture
+        for path in self.profiles:
+            self.replace_instance(path)
+        offer = self.recover()
+        evidence = Path(offer["evidence"])
+        save = self.state.Journal.save
+        published = []
+
+        def interrupt(journal, *, recheck):
+            self.assertTrue(evidence.is_file())
+            for directory in self.review.registered.values():
+                with self.assertRaisesRegex(Refusal, "in progress"), self.state.writer(directory):
+                    pass
+            save(journal, recheck=recheck)
+            published.append(journal.path)
+            raise OSError("Stopped after one local record")
+
+        with patch.object(self.state.Journal, "save", interrupt):
+            with self.assertRaisesRegex(OSError, "one local record"):
+                self.recover(offer["plan_id"], coordinated=True)
+        self.assertEqual(len(published), 1)
+        shared = self.state.SharedPair(fixture.common)
+        shared.check_slots()
+        for event in self.state.EVENTS:
+            self.assertEqual(shared.entries[event].dependencies,
+                             {**fixture.previous, **fixture.neighbor_binding})
+        # An interrupted group cannot be the basis for a new, partial decision.
+        with self.assertRaises(Refusal):
+            self.recover()
+        kept = {path: fixture.file_snapshot(path) for path in [evidence, *published]}
+        self.assertEqual(self.recover(offer["plan_id"], coordinated=True)["status"], "accepted")
+        self.assertEqual({path: fixture.file_snapshot(path) for path in kept}, kept)
+        self.assertEqual(self.recover()["status"], "unchanged")
+
+    def test_damaged_evidence_during_pair_publication_holds_then_refuses_retry(self):
+        fixture = self.fixture
+        self.replace_instance(self.hooks[0])
+        offer = self.recover()
+        evidence = Path(offer["evidence"])
+        before = fixture.file_snapshot(fixture.pair_path)
+        save = self.state.SharedPair.save
+
+        def damage(shared, *, recheck):
+            def late_change():
+                saved = json.loads(evidence.read_bytes())
+                del saved["snapshot"]["journals"][str(fixture.neighbor.path)]["previous"]
+                evidence.write_text(canonical_json(saved) + "\n")
+                recheck()
+            save(shared, recheck=late_change)
+
+        with patch.object(self.state.SharedPair, "save", damage), self.assertRaises(Refusal):
+            self.recover(offer["plan_id"], coordinated=True)
+        self.assertEqual(fixture.file_snapshot(fixture.pair_path), before)
+        damaged = fixture.snapshot()
+        with self.assertRaises(Refusal):
+            self.recover(offer["plan_id"], coordinated=True)
+        self.assertEqual(fixture.snapshot(), damaged)
+
+    def test_late_inventory_change_holds_before_the_first_local_publication(self):
+        fixture = self.fixture
+        self.replace_instance(self.profiles[0])
+        decision = self.recover()["plan_id"]
+        before = fixture.snapshot()
+        save = self.state.Journal.save
+
+        def changed(journal, *, recheck):
+            def late_change():
+                self.review.basis["executor"] = "d" * 64
+                recheck()
+            save(journal, recheck=late_change)
+
+        with patch.object(self.state.Journal, "save", changed), self.assertRaisesRegex(Refusal, "inventory"):
+            self.recover(decision, coordinated=True)
+        self.assertEqual({path: fixture.file_snapshot(path) for path in before}, before)
+
+    @contextmanager
+    def directory_devices(self, devices):
+        """Let the unchanged reader observe the original directory devices."""
+        by_node = {(path.stat().st_dev, path.stat().st_ino): device for path, device in devices.items()}
+        native_stat, native_fstat = Path.stat, os.fstat
+
+        def observed(info):
+            device = by_node.get((info.st_dev, info.st_ino))
+            if device is None:
+                return info
+            fields = list(info)
+            fields[stat.ST_DEV] = device
+            return os.stat_result(fields)
+
+        def path_stat(path, **kwargs):
+            return observed(native_stat(path, **kwargs))
+
+        # Path.lstat can call os.lstat directly, independently of Path.stat.
+        with patch.object(Path, "stat", path_stat), \
+                patch.object(Path, "lstat", lambda path: path_stat(path, follow_symlinks=False)), \
+                patch.object(os, "fstat", lambda fd: observed(native_fstat(fd))):
+            yield
+
+    def test_previous_device_applies_to_each_directory_on_the_remounted_volume_only(self):
+        fixture = self.fixture
+        current = fixture.common.stat().st_dev
+        old, independent = current + 1, current + 2
+        shared = self.state.SharedPair(fixture.common)
+        previous = {}
+        with self.directory_devices({fixture.common: old, fixture.git_dir: old,
+                                     fixture.neighbor_root: old, fixture.root: independent}):
+            for root, directory in self.selected.items():
+                previous.update(shared.dependency(self.state.Journal(root, directory)))
+        for entry in shared.entries.values():
+            entry.dependencies = previous.copy()
+        shared.save()
+        for path in self.profiles + self.hooks:
+            self.replace_instance(path)
+        with self.directory_devices({fixture.root: independent}):
+            before = fixture.snapshot()
+            self.review.old_device = independent
+            with self.assertRaises(Refusal):
+                self.recover()
+            self.review.old_device = old
+            offer = self.recover()
+            self.assertEqual(offer["previous_members"], previous)
+            self.assertNotEqual(offer["proposed_members"], previous)
+            self.assertEqual(fixture.snapshot(), before)
+            self.assertEqual(self.recover(offer["plan_id"], coordinated=True)["status"], "accepted")
+            actual = self.state.SharedPair(fixture.common)
+            for root, directory in self.selected.items():
+                self.assertTrue(actual.selected(self.state.Journal(root, directory)))
+            after = fixture.snapshot()
+            self.assertEqual(self.recover(offer["plan_id"], coordinated=True)["status"], "unchanged")
+            self.assertEqual(self.recover()["status"], "unchanged")
+            self.assertEqual(fixture.snapshot(), after)
+
+    def test_changed_project_skills_are_bound_but_never_adopted_or_rewritten(self):
+        fixture = self.fixture
+        original = {}
+        for local in (fixture.neighbor, fixture.local):
+            path = local.root / "skill.md"
+            path.write_bytes(b"original skill")
+            material = self.state.read(path).identity()
+            entry = Entry("skill.md", "project", "skill.md", pair.OLD, "a" * 40, "b" * 64,
+                          "c" * 64, {}, material, material, material, material, "installed")
+            local.entries["skill:guide"] = entry
+            local.save()
+            original[path] = entry
+            path.write_bytes(b"project changes")
+        self.replace_instance(self.profiles[0])
+        with self.assertRaises(Refusal):
+            self.recover()
+        self.review.tracked_skills = {root: {"skill.md"} for root in self.selected}
+        offer = self.recover()
+        self.assertEqual(set(offer["preserved_project_skills"]), set(map(str, original)))
+        self.assertEqual(offer["review"], [str(self.profiles[0])])
+        self.replace_instance(fixture.root / "skill.md")
+        before = fixture.snapshot()
+        with self.assertRaises(Refusal):
+            self.recover(offer["plan_id"], coordinated=True)
+        self.assertEqual(fixture.snapshot(), before)
+        fresh = self.recover()
+        self.assertEqual(self.recover(fresh["plan_id"], coordinated=True)["status"], "accepted")
+        for path, entry in original.items():
+            local = self.state.Journal(path.parent, self.selected[path.parent])
+            self.assertEqual(local.entries["skill:guide"], entry)
+            self.assertEqual(fixture.file_snapshot(path), before[path])
+
+    def test_group_requires_explicit_unique_selections_and_both_approvals(self):
+        root = self.fixture.root
+        inputs = root, self.fixture.base / "bundle", self.fixture.base / "bin/python"
+        row = root, root / "selection.json"
+        for profiles in ([], [row, row], [(self.fixture.neighbor_root, row[1])]):
+            with self.assertRaises(Refusal):
+                recovery.recover_shared(*inputs, profiles, 1)
+        for coordinated, owner in ((True, False), (False, True), (False, False)):
+            with self.assertRaises(Refusal):
+                recovery.recover_shared(*inputs, [row], 1, decision="a" * 64,
+                                        coordinated=coordinated, shared_owner=owner)
+
+    def test_substitute_executor_or_manifest_refused_before_profile_probe(self):
+        review = object.__new__(recovery._GroupReview)
+        review.manifest = "b" * 64
+        review.basis = {"provider": {"version": pair.OLD, "revision": "a" * 40},
+                        "binding": self.fixture.executor}
+        shared = self.state.SharedPair(self.fixture.common)
+        for name in ("choice", "release"):
+            wrong = deepcopy(shared)
+            for entry in wrong.entries.values():
+                setattr(entry, name, "d" * 64)
+            with patch.object(recovery, "_SharedPlan") as plan, self.assertRaises(Refusal):
+                review.check_plans([self.fixture.neighbor, self.fixture.local], wrong, set())
+            plan.assert_not_called()
+
+    def test_cli_dispatches_every_selection_and_refuses_ambiguous_modes(self):
+        flags = SimpleNamespace(isolated=True, dont_write_bytecode=True)
+        argv = ["--from-bundle", "/bundle", "--from-python", "/shared/bin/python",
+                "--shared-profile", "/main", "/first", "--shared-profile", "/linked", "/second"]
+        with patch.object(direct.obtain, "sys", SimpleNamespace(flags=flags)), \
+                patch.object(direct.obtain, "_entry_identity", return_value={}), \
+                patch.object(recovery, "recover_shared", return_value={}) as run, \
+                redirect_stderr(io.StringIO()), redirect_stdout(io.StringIO()):
+            for extra in ([], ["--old-device", "1", "--profile", "/first"],
+                          ["--old-device", "1", "--accept-current", "a" * 64, "--coordinated"]):
+                with self.assertRaises(SystemExit):
+                    direct.obtain._recover(argv + extra)
+            run.assert_not_called()
+            self.assertEqual(direct.obtain._recover(argv + ["--old-device", "1"]), 0)
+            run.assert_called_once_with(Path.cwd(), Path("/bundle"), Path("/shared/bin/python"),
+                                        [(Path("/main"), Path("/first")), (Path("/linked"), Path("/second"))],
+                                        1, decision=None, coordinated=False, shared_owner=False)
 
 
 def original_040():

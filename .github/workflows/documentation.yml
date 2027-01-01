@@ -1,6 +1,16 @@
 name: Kit verification
 
 on:
+  workflow_dispatch:
+    inputs:
+      expected_sha:
+        description: Full commit SHA of the approved public main merge
+        required: true
+        type: string
+      expected_version:
+        description: Exact package version in the approved commit
+        required: true
+        type: string
   pull_request:
     branches: [main]
     types: [opened, reopened, synchronize, edited, ready_for_review]
@@ -10,6 +20,7 @@ permissions:
 
 jobs:
   pages-source:
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -284,6 +295,19 @@ jobs:
     outputs:
       revision: ${{ steps.verify.outputs.revision }}
     steps:
+      - name: Confirm the requested public revision
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+        run: |
+          set -eu
+          test "$GITHUB_REPOSITORY" = YuriyKrasilnikov/graphvon-kit
+          test "$GITHUB_REF" = refs/heads/main
+          test -n "$EXPECTED_SHA"
+          test "$GITHUB_SHA" = "$EXPECTED_SHA"
+          test "$WORKFLOW_SHA" = "$GITHUB_SHA"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
@@ -291,6 +315,17 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.14.4'
+      - name: Check the selected package version
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        env:
+          EXPECTED_VERSION: ${{ inputs.expected_version }}
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          version=$(python3 -I -B -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+          test -n "$EXPECTED_VERSION"
+          test "$version" = "$EXPECTED_VERSION"
       - name: Install build dependencies
         run: python3 -m pip install 'uv==0.12.8' 'PyYAML==6.0.4'
       - name: Reproduce the package and test the release contracts
@@ -319,10 +354,33 @@ jobs:
             "$RUNNER_TEMP/first/$archive" --sha256 "$digest" --require-pair
           python3 -I -B tests/test_release.py
           echo "revision=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+      - name: Take the wheel from the verified archive
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        env:
+          VERSION: ${{ inputs.expected_version }}
+        run: |
+          set -euC
+          cd "$RUNNER_TEMP/first"
+          archive="graphvon-$VERSION.tar"
+          wheel="graphvon-$VERSION-py3-none-any.whl"
+          sha256sum --check --strict "$archive.sha256"
+          tar --extract --to-stdout --file "$archive" "$wheel" > "$wheel"
+          test -s "$wheel"
+      - name: Retain the verified package for the release operator
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: graphvon-${{ inputs.expected_version }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/first/graphvon-${{ inputs.expected_version }}.tar
+            ${{ runner.temp }}/first/graphvon-${{ inputs.expected_version }}.tar.sha256
+            ${{ runner.temp }}/first/graphvon-${{ inputs.expected_version }}-py3-none-any.whl
 
   required:
     name: Graphvon kit required
-    if: ${{ always() }}
+    if: ${{ always() && github.event_name == 'pull_request' }}
     needs: [pages-source, package]
     runs-on: ubuntu-latest
     timeout-minutes: 2

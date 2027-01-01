@@ -13,7 +13,7 @@ import sys
 import tempfile
 import uuid
 
-from .contracts import Refusal, parse_json
+from .contracts import Refusal, content_digest, parse_json
 from .issue_contracts import obj, text
 from .push_check import InvalidInput, Unsupported, check_push, git, identity, policy_from_bytes, profile, read_ordinary, updates_from_bytes
 
@@ -22,8 +22,8 @@ def sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def launcher(binding: dict) -> bytes:
-    args = [sys.executable, "-m", "graphvon.push_installation", "--installed", binding["installation_id"],
+def launcher(binding: dict, *, python: str | None = None) -> bytes:
+    args = [python or sys.executable, "-m", "graphvon.push_installation", "--installed", binding["installation_id"],
             binding["checkout"], binding["git_directory"], binding["common_directory"],
             binding["binding_path"], binding["launcher_path"]]
     return ("#!/bin/sh\nexec " + " ".join(shlex.quote(x) for x in args) + ' "$@"\n').encode()
@@ -75,14 +75,103 @@ def _load(path: Path) -> dict:
     return value
 
 
-def _owned(binding: dict, root: Path, gitdir: Path, common: Path, binding_path: Path, hook: Path, expected: str) -> None:
+def _owned(binding: dict, root: Path, gitdir: Path, common: Path, binding_path: Path, hook: Path,
+           expected: str, *, python: str | None = None) -> None:
     expected_values = {"installation_id": expected, "checkout": str(root), "git_directory": str(gitdir), "common_directory": str(common),
                        "binding_path": str(binding_path), "launcher_path": str(hook)}
     if any(binding[key] != value for key, value in expected_values.items()): raise Refusal("Installation identity differs.")
-    generated = launcher(binding)
+    generated = launcher(binding, python=python)
     if sha(generated) != binding["launcher_sha256"]: raise Refusal("Launcher identity differs.")
     if not _absent(hook):
         if read_ordinary(hook) != generated or not (os.lstat(hook).st_mode & 0o111): raise Refusal("Foreign or modified hook.")
+
+
+def inspect_binding(root: Path, gitdir: Path, common: Path, hook: Path) -> dict:
+    """Identify an existing local launcher without running its interpreter or exposing policy text."""
+    binding_path = gitdir / "graphvon" / "push-binding.json"
+    binding = _load(binding_path)
+    command = shlex.split(read_ordinary(hook).decode())
+    if (hook != common / "hooks/pre-push" or binding["lifecycle"] != "active"
+            or len(command) < 3 or not Path(command[2]).is_absolute()):
+        raise Refusal("Check the effective pre-push slot and finish the original installation or removal.")
+    python = command[2]
+    _owned(binding, root, gitdir, common, binding_path, hook, binding["installation_id"], python=python)
+    policy = read_ordinary(_path(binding["policy_path"]))
+    if sha(policy) != binding["policy_sha256"]:
+        raise Refusal("Policy binding changed.")
+    policy_from_bytes(policy, root)
+    return {"python": python, "policy_sha256": binding["policy_sha256"],
+            "policy_binding": content_digest([binding["policy_path"], binding["policy_sha256"]])}
+
+
+def plan_transfer(root: Path, gitdir: Path, common: Path, python: Path) -> dict:
+    """Keep the same installation ID, owner and policy. Change only the selected interpreter."""
+    from .adoption_state import read, stamp
+
+    hook = common / "hooks/pre-push"
+    path = gitdir / "graphvon/push-binding.json"
+    before, installed = read(path), read(hook)
+    current = inspect_binding(root, gitdir, common, hook)
+    binding = _load(path)
+    policy = read(_path(binding["policy_path"]))
+    if (not python.is_absolute() or not os.access(hook, os.X_OK) or policy is None
+            or sha(policy.data) != binding["policy_sha256"] or not before or not installed
+            or parse_json(before.data.decode()) != binding or sha(installed.data) != binding["launcher_sha256"]):
+        raise Refusal("Reconcile the pre-push launcher, policy and owner before transferring it.")
+    return {**current, "root": str(root), "git_directory": str(gitdir), "target": str(python),
+            "binding_mode": before.mode, "launcher_mode": installed.mode,
+            "policy_instance": stamp(policy), "binding_instance": stamp(before), "launcher_instance": stamp(installed),
+            "binding": content_digest(binding), "launcher": binding["launcher_sha256"],
+            "target_launcher": sha(launcher(binding, python=str(python)))}
+
+
+def transfer(common: Path, plan: dict, *, recheck) -> None:
+    """Reconcile an approved transfer under the common writer, including a lost publication reply."""
+    from .adoption_state import File, _change, inspect_destination, read, same_file, stamp
+
+    root, gitdir = Path(plan["root"]), Path(plan["git_directory"])
+    path, hook = gitdir / "graphvon/push-binding.json", common / "hooks/pre-push"
+    for destination in (path, hook):
+        inspect_destination(destination, "Pre-push transfer")
+    before, installed = read(path), read(hook)
+    binding = _load(path)
+    previous = {**binding, "launcher_sha256": plan["launcher"]}
+    updated = {**binding, "launcher_sha256": plan["target_launcher"]}
+    command = launcher(updated, python=plan["target"])
+    if (content_digest(previous) != plan["binding"] or binding not in (previous, updated)
+            or before is None or installed is None or not os.access(hook, os.X_OK)
+            or before.mode != plan["binding_mode"] or installed.mode != plan["launcher_mode"]
+            or sha(command) != updated["launcher_sha256"]
+            or (binding == previous and stamp(before) != plan["binding_instance"])
+            or (installed.data != command and (binding != previous
+                or stamp(installed) != plan["launcher_instance"] or sha(installed.data) != plan["launcher"]))):
+        raise Refusal("Pre-push transfer conflicts with the approved installation. Preserve both files.")
+
+    def check():
+        recheck()
+        policy = read(_path(binding["policy_path"]))
+        if (policy is None or stamp(policy) != plan["policy_instance"]
+                or sha(policy.data) != binding["policy_sha256"]
+                or before.mode != plan["binding_mode"] or installed.mode != plan["launcher_mode"]
+                or not same_file(before, read(path)) or not same_file(installed, read(hook))):
+            raise Refusal("Pre-push inputs changed. Restore the approved policy and reconcile the installation.")
+        policy_from_bytes(policy.data, root)
+
+    check()
+    if installed.data != command:
+        installed = _change(hook, installed, File(command, plan["launcher_mode"]), location="Pre-push launcher",
+                            recheck=check)
+        check()
+    # A new launcher cannot pass the old binding. Only the matching approved
+    # operation may finish this interval after interruption.
+    if binding != updated:
+        data = (json.dumps(updated, ensure_ascii=False, indent=2) + "\n").encode()
+        before = _change(path, before, File(data, plan["binding_mode"]), location="Pre-push binding", recheck=check)
+    check()
+    current = inspect_binding(root, gitdir, common, hook)
+    if current["python"] != plan["target"] or current["policy_binding"] != plan["policy_binding"]:
+        raise Refusal("Unconfirmed pre-push transfer. Recheck the original installation and policy.")
+    check()
 
 
 def _install_hook(hook: Path, data: bytes) -> None:

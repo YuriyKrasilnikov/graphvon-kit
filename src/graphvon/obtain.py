@@ -47,9 +47,9 @@ from graphvon.adoption_state import (
 from graphvon.contracts import Refusal, canonical_json, content_digest, parse_json
 from graphvon.sources import _pages
 from graphvon.transition import (
-    DIRECT_040, DIRECT_041, DIRECT_050, DIRECT_051, DIRECT_052, Installation as TransitionInstallation,
-    Transition, _PREVIEWS_FOR_060,
-    _MATERIAL_MANIFEST, _SharedTransfer, _check_monitor, _confirmed, _reader_access, _reverse_transition,
+    DIRECT_050, DIRECT_051, Installation as TransitionInstallation, Transition, _DIRECT,
+    _PREVIEWS_FOR_060, _MATERIAL_MANIFEST, _SharedTransfer, _check_monitor, _confirmed,
+    _migrate, _migration_path, _ordered_clients, _reader_access, _reverse_transition,
 )
 
 
@@ -60,17 +60,6 @@ SUPPLY = {"venv", "bundle", "selection.json"}
 RETIREMENT = "user.graphvon.retirement"
 PREPARATION = "user.graphvon.preparation"
 _TRANSITION_NOTICE_SECONDS = 240
-
-# A version label alone cannot authenticate a manual installation.
-# Bind each published manifest to its exact distribution archive.
-_DIRECT = {
-    "0.3.0": (_MATERIAL_MANIFEST, "7ef9caccc9c3114a0ead64c335ccd43cf8c1ef5d5baa5169008c2aa6d2752876"),
-    "0.4.0": (DIRECT_040, "fe63c529b7d90540cfe1713ec066c09be4e6cc8299ca3d090e4288a4b7bf4c6f"),
-    "0.4.1": (DIRECT_041, "91700cc24ee57ef85dcf50f3435adb31038d03ca6ae5a5e6d90834619628617b"),
-    "0.5.0": (DIRECT_050, "ebed3b5f44ee390a65adaef9970789134cd62aa83e24a9291fe2ee6c6953cf83"),
-    "0.5.1": (DIRECT_051, "3915e44923d3eee6a6d5fc67cfd0ea64e6e42399a1b58116ca192c2c657eacee"),
-    "0.5.2": (DIRECT_052, "6b153347a0ccba34abba8dc2f8e3897c20d29ca68ab43fbaa23c9fc5332dd440"),
-}
 
 
 def _entry_identity() -> dict:
@@ -609,7 +598,13 @@ try:
                version('graphvon'), adopt.__file__, git_docs.__file__,
                version('PyYAML'), yaml.__version__, yaml.__file__]
     plan = current()
-    report([origins, plan.verify() if operation == 'verify' else plan.preview()])
+    report([origins, plan.verify() if operation in ('verify', 'remove') else plan.preview()])
+    if operation == 'remove':
+        from graphvon import obtain
+        if (not options.get('coordinated') or Path(obtain.__file__).resolve() != plan.runtime.package / 'obtain.py'):
+            raise Refusal('Use the verified local removal reader and original approval.')
+        result = obtain._remove_local_and_record(plan, profile.parent, options['withdrawal_fd'], input())
+        report(result)
     if operation == 'apply':
         approved = input()
         if approved != plan.plan_id:
@@ -654,6 +649,35 @@ def _response(process: subprocess.Popen):
     return response
 
 
+def _published_supply(release: Release, bundle: Bundle) -> bool:
+    """Bind the original channel and archive to the reviewed manifest."""
+    if release.version not in _DIRECT or release.version != bundle.version:
+        return False
+    published = _DIRECT[release.version]
+    if bundle.sha != published.manifest or release.preview is not published.preview:
+        return False
+    archive = published.archive
+    if archive is None:
+        # The verified manifest pins every member. Reproduce the release's
+        # deterministic USTAR stream from those checked bytes, even offline.
+        output = BytesIO()
+        with tarfile.open(fileobj=output, mode="w", format=tarfile.USTAR_FORMAT) as stream:
+            for name in sorted([*bundle.files, "manifest.json"]):
+                member = tarfile.TarInfo(name)
+                if name == "manifest.json":
+                    data = _bytes(bundle.folder / name)
+                    if digest(data) != published.manifest:
+                        return False
+                    member.mode = 0o644
+                else:
+                    file = bundle.source(name)
+                    data, member.mode = file.data, file.mode
+                member.size = len(data)
+                stream.addfile(member, BytesIO(data))
+        archive = digest(output.getvalue())
+    return archive == release.archive_sha256
+
+
 @dataclass(frozen=True)
 class Installation:
     home: Path
@@ -688,9 +712,7 @@ class Installation:
         manifest = (None if self.release.version == "0.3.0" else
                     _required_file(self.bundle / "manifest.json"))
         bundle = Bundle(self.bundle)
-        if (not self.release.preview
-                or (bundle.sha, self.release.archive_sha256) != _DIRECT.get(self.release.version)
-                or bundle.version != self.release.version
+        if (not _published_supply(self.release, bundle)
                 or bundle.revision != self.release.revision
                 or digest(bundle.source(bundle.wheel).data) != self.release.wheel_sha256):
             raise Refusal("Manual takeover requires the matching published bundle and record for "
@@ -710,7 +732,8 @@ class Installation:
 
     def inspect(self, execution: ExitStack, operation: str, *, codex_settings: Path | None = None,
                 shared_python: Path | None = None, coordinated: bool = False,
-                shared_owner: bool = False, checkout: Checkout | None = None) -> tuple[subprocess.Popen, dict]:
+                shared_owner: bool = False, checkout: Checkout | None = None,
+                original_selection: Path | None = None) -> tuple[subprocess.Popen, dict]:
         # Use the target's adoption API even when its wheel predates this entry.
         if shared_python is None:
             profile = read((checkout or Checkout.discover(Path.cwd())).profile)
@@ -721,14 +744,25 @@ class Installation:
         options = {"codex_settings": str(codex_settings) if codex_settings else None,
                    "shared_python": str(shared_python) if shared_python else None,
                    "coordinated": coordinated, "shared_owner": shared_owner}
+        if operation == "remove":
+            if (not coordinated or shared_owner or shared_python or codex_settings or self.manual
+                    or self.descriptor < 0 or self.release.version != "0.6.1" or self.release.preview):
+                raise Refusal("Use the approved first local removal with its original provider.")
+            options["withdrawal_fd"] = self.descriptor
+        # A manual reference has no storage descriptor or private selection
+        # until its original Plan has been verified with the actual reader.
+        if original_selection is not None and (operation != "verify" or not self.manual
+                                                or self.descriptor >= 0 or coordinated or shared_owner):
+            raise Refusal("Require a verified original installation for this read-only manual preview.")
         command = [self.python, "-I", "-B", "-c", _ADOPTION,
-                   self.bundle, self.home / "selection.json", operation, canonical_json(options)]
+                   self.bundle, original_selection or self.home / "selection.json", operation, canonical_json(options)]
         process = execution.enter_context(subprocess.Popen(
-            command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, pass_fds=(self.descriptor,),
+            command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            pass_fds=() if original_selection is not None else (self.descriptor,),
         ))
         execution.callback(process.kill)
         origins, plan = _response(process)
-        if operation != "apply" and process.wait(timeout=120):
+        if operation not in ("apply", "remove") and process.wait(timeout=120):
             raise Refusal("The selected installation could not complete the inspection.")
         python, prefix, site, version, adopt, git, dependency, loaded, yaml = origins
         environment = self.python.parent.parent
@@ -795,6 +829,13 @@ def _prepare(args, pending: Preparation, record: dict | None, selection: bytes,
     if record is None:
         record, _ = _lookup(args)
     release = Release.select(record, args.version, args.preview)
+    if getattr(args, "profile", None):
+        requested = _git_selection(args.profile)
+        if _bytes(args.profile) != selection:
+            raise Refusal("The selected profile changed before preparation.")
+        _check_selection_reader(requested, release.version)
+        if getattr(args, "shared_python", None) and requested.handlers != dict.fromkeys(EVENTS):
+            raise Refusal("An existing common executor must retain its supplied Git pair.")
     data = release.obtain(record.get("assets", []), args.offline)
     pending.check()
     home = pending.home
@@ -863,19 +904,204 @@ def _retained(args, home: Path, record: dict | None, selection: bytes, descripto
 
 
 def _git_selection(profile: Path) -> Selection:
+    """Read the original selection. An omitted handler map and an empty map differ."""
+    before = _required_file(profile)
     choice = Selection.load(profile, None)
-    if choice.handlers != dict.fromkeys(EVENTS):
-        raise Refusal("Select the supplied Git pair, or use the manual adoption route. "
-                      "Use graphvon.adopt for individual events, verified local handlers or a client alone.")
+    if not same_file(before, read(profile)):
+        raise Refusal("The selection changed while reading it. Repeat with the original inputs.")
     return choice
+
+
+def _check_selection_reader(selected: Selection, version: str) -> None:
+    # The early technical profile cannot express a subset, a client without
+    # Git events, or additional roles. Never let a legacy default add a hook.
+    if _version_key(version) < _version_key("0.5.0") and (
+            selected.project_roles or selected.needs_profile and selected.handlers.keys() != set(EVENTS)):
+        raise Refusal("Keep these project roles and selected events on a compatible reader.")
+
+
+def _method_only(selected: Selection) -> bool:
+    return (not selected.needs_profile and not selected.skills and not selected.templates
+            and not selected.project_roles and not selected.pre_action)
+
+
+def _method_settings(checkout: Checkout, settings: Path | None) -> str | None:
+    if settings is None:
+        return None
+    inventory = _required_file(settings)
+    inputs, paths = _settings_paths(inventory, checkout.root)
+    if (inputs["reviewed"] or any(read(path) is not None for path in paths.values())
+            or not same_file(inventory, read(settings))):
+        raise Refusal("Resolve the active or changed client inventory before transferring the project method.")
+    return content_digest([str(settings), stamp(inventory)])
+
+
+def _method_controls(checkout: Checkout, settings: Path | None) -> None:
+    """Check controls even on a same-release readback with no transfer."""
+    from graphvon.transition import _material_consumers
+
+    _check_monitor(checkout.root)
+    _material_consumers(checkout, checkout.common)
+    _method_settings(checkout, settings)
+
+
+def _recorded_method(checkout: Checkout, selected: Selection, journal: Journal) -> bool:
+    """Recognize the single project-owned method, with all declared inputs intact."""
+    from graphvon.adopt import BASE
+
+    if (not _method_only(selected) or journal.entries.keys() != {"method"} or journal.directories
+            or read(checkout.profile) is not None or any(doc["path"] == NOTICE for doc in selected.documents)):
+        return False
+    method = journal.entries["method"]
+    expected = {name: content_digest(path) for name, path in selected.method_inputs().items()}
+    return (method.owner == "project" and method.phase == "installed" and method.source == BASE
+            and method.target == selected.method and method.dependencies == expected
+            and method.prior == method.installed == method.observed
+            and not method.prior_stamp and not method.prepared and not method.published
+            and method.outcome(read(checkout.root / selected.method)) == "installed")
+
+
+def _targets(selected: Selection, *, common: bool = False, without_notice: bool = False) -> dict[str, str]:
+    """Resolve the selected destinations. Exclusion needs a separately proved local projection."""
+    if without_notice and (common or not (_method_only(selected) or (
+            selected.handlers and all(selected.handlers.values())))):
+        raise Refusal("Require the original project selection before excluding a notice.")
+    targets = {
+        **({} if without_notice else {"license": NOTICE}), "method": selected.method,
+        **{"template:" + k: v for k, v in selected.templates.items()},
+        **{"skill:" + k: v for k, v in selected.skills.items()},
+    }
+    if selected.needs_profile:
+        targets["profile"] = "graphvon/adoption/profile.json"
+    if selected.codex:
+        targets["codex"] = CODEX
+    if common:
+        if selected.handlers != dict.fromkeys(EVENTS):
+            raise Refusal("Require a confirmed common pair. Keep every participant's selection.")
+    else:
+        targets.update({event: "hooks/" + event for event in selected.handlers})
+    return targets
+
+
+def _local_notice(checkout: Checkout, selected: Selection, journal: Journal,
+                  requirements: Path | None) -> str | None:
+    """A missing local key is inconclusive. Bind a proved exclusion to the untouched slot."""
+    if "license" in journal.entries:
+        return None
+    from graphvon.transition import project_profile_without_notice
+
+    eligible = (project_profile_without_notice(selected, journal.entries) if selected.needs_profile
+                else _recorded_method(checkout, selected, journal))
+
+    if (journal.legacy or checkout.configured or checkout.shared or checkout.roots != (checkout.root,)
+            or read(checkout.common / SharedPair.state) is not None
+            or NOTICE in selected.method_inputs().values()
+            or not eligible):
+        raise Refusal("Missing or uncertain notice record. Preserve the files and restore the original "
+                      "selection, owners and required notice before upgrading.")
+    journal.check_current()
+    return _notice_inputs(checkout, selected, requirements)
+
+
+def _notice_inputs(checkout: Checkout, selected: Selection, requirements: Path | None) -> str:
+    """Share the read-only inventory guard without reopening an in-flight journal."""
+    from graphvon.inspection import upgrade_requirements
+
+    if not requirements:
+        raise Refusal("Verify this local notice exclusion with the original installation and a reviewed "
+                      "--full-upgrade --requirements inventory. Keep the project and both supplies.")
+    reviewed = _required_file(requirements)
+    inventory = upgrade_requirements(requirements)
+    specified = set(inventory["roles"])
+    declared = specified | inventory["alternatives"].keys() | inventory.get("owners", {}).keys()
+    declared.update(case["item"] for case in inventory["cases"])
+    if (not inventory["specified"] or not {"method", *selected.handlers} <= specified
+            or "license" in declared or not same_file(reviewed, read(requirements))
+            or _method_only(selected) and any(name not in ("method", "cli") and not name.startswith("cli:")
+                                              for name in declared)):
+        raise Refusal("Reconcile the independent method, Git roles and notice requirements with their owners.")
+
+    path = checkout.root / NOTICE
+    inspect_destination(path, "Unselected project notice location")
+    observed = read(path)
+    owner = None
+    if observed is not None:
+        info = path.lstat()
+        if (info.st_dev, info.st_ino) != observed.node:
+            raise Refusal("The unselected notice location changed. Preserve the file for its owner.")
+        owner = [info.st_uid, info.st_gid]
+    if not same_file(observed, read(path)):
+        raise Refusal("The unselected notice location changed. Reconcile the project inventory.")
+    return content_digest([str(requirements), stamp(reviewed), inventory,
+                           str(path), identity(observed), stamp(observed), owner])
+
+
+def _notice_plan(checkout: Checkout, installed: Installation, selection: Path, selected: Selection,
+                 journal: Journal, settings: Path | None) -> None:
+    """Confirm the exclusion with this installation's Plan, including before creating a manual pin."""
+    source = _required_file(selection)
+    journal.observe_private_hooks()
+    if installed.descriptor >= 0 and selection != installed.home / "selection.json":
+        raise Refusal("Restore the selected installation's exact profile before checking its notice.")
+    with ExitStack() as handles:
+        _, report = installed.inspect(handles, "verify", checkout=checkout, codex_settings=settings,
+                                      original_selection=selection if installed.descriptor < 0 else None)
+    journal.check_current()
+    targets = _targets(selected, without_notice=True)
+    items = report.get("items")
+    if (report.get("status") != "prepared" or report.get("same_release") is not True
+            or report.get("matching_installation") is not True or report.get("legacy_record") is not False
+            or report["unmapped"] or report["setup"] or report["gaps"] or report.get("shared_pair")
+            or report["configured_hooks"] or report["shared_hooks"]
+            or report["version"] != installed.release.version or report["revision"] != installed.release.revision
+            or report["release_sha256"] != Bundle(installed.bundle).sha
+            or report["installed_version"] != installed.release.version or not is_digest(report["plan_id"])
+            or report["checkout_id"] != content_digest([str(checkout.root), str(checkout.git_dir)])
+            or report["recovery_sha256"] != journal.binding or not same_file(source, read(selection))
+            or not isinstance(items, dict) or items.keys() != targets.keys() or items.keys() != journal.entries.keys()):
+        raise Refusal("The original Plan did not establish the local notice exclusion. Keep the installation.")
+    for key, item in items.items():
+        entry = journal.entries[key]
+        if (item["target"] != targets[key] or item["source"] != entry.source or item["owner"] != entry.owner
+                or item["action"] != "unchanged" or item["reason"] or "license" in item["requires"]
+                or not set(item["requires"]) <= entry.dependencies.keys()
+                or item["choice_sha256"] != entry.choice or item["supplied"] != entry.supplied
+                or item["local"] != entry.installed or item["proposed"] != entry.installed
+                or item["instance_sha256"] != stamp(read(checkout.destination(key, targets[key])))):
+            raise Refusal(f"Restore the original local binding for {key} before excluding the notice.")
+
+
+def _preserved_slots(checkout: Checkout, selected: Selection) -> dict[str, str]:
+    """Record existing independent slots without acquiring ownership or invoking them."""
+    kept = {}
+    if checkout.shared:
+        return kept
+    for name, path in checkout.slots.items():
+        if name in selected.handlers and selected.handlers[name] is None:
+            continue
+        file = read(path)
+        if file is not None:
+            kept[name] = content_digest([str(path), identity(file), stamp(file)])
+    return kept
+
+
+def _check_preserved(checkout: Checkout, kept: dict[str, str]) -> None:
+    for event, proof in kept.items():
+        path = checkout.slots[event]
+        file = _required_file(path)
+        if content_digest([str(path), identity(file), stamp(file)]) != proof:
+            raise Refusal("An independent Git slot changed. Preserve the surrounding selection.")
 
 
 def _selection(profile: Path | None, starter: bool = False) -> bytes:
     if profile is None:
         # Omitted maps deliberately retain the adoption parser's full defaults.
         return canonical_json({"version": 1, "codex": False} if starter else GIT_ONLY).encode()
+    before = _required_file(profile)
     _git_selection(profile)
-    return _bytes(profile)
+    if not same_file(before, read(profile)):
+        raise Refusal("Project selection changed. Review the original file before continuing.")
+    return before.data
 
 
 def _selected(args) -> bool:
@@ -906,7 +1132,7 @@ def _mark(fd: int, value: bytes) -> None:
 
 
 def _inventory(fd: int, *, receipt: dict | None = None, release: dict | None = None,
-               withdrawing: bool = False) -> dict:
+               withdrawing: bool = False, withdrawal: tuple[Path, File] | None = None) -> dict:
     """Inspect actual children only. Never traverse a link or delete from a stored pathname."""
     if release is not None and receipt is None:
         raise Refusal("Missing retirement evidence. Preserve the private supply.")
@@ -918,6 +1144,13 @@ def _inventory(fd: int, *, receipt: dict | None = None, release: dict | None = N
     def visit(parent: int, prefix: str) -> None:
         for name in sorted(os.listdir(parent), key=lambda n: n == "pin.json"):
             if not prefix and name == "retirement.json":
+                continue
+            if not prefix and name == _WITHDRAWAL and withdrawal is not None:
+                home, answer = withdrawal
+                if (not withdrawing or receipt is not None or release is not None
+                        or not os.path.samestat(os.fstat(fd), home.lstat())
+                        or not same_file(answer, read(home / name))):
+                    raise Refusal("Unconfirmed removal response. Preserve all private entries.")
                 continue
             key = prefix + name
             info = os.stat(name, dir_fd=parent, follow_symlinks=False)
@@ -1042,7 +1275,8 @@ def _unused(checkout: Checkout | None, home: Path, codex_settings: Path | None =
             raise Refusal("Running consumer visibility is incomplete. Preserve the supply before retrying.") from error
 
 
-def _controls(checkout: Checkout, home: Path, *, detached: bool) -> None:
+def _controls(checkout: Checkout, home: Path, *, detached: bool,
+              kept: dict[str, str] | None = None, codex_settings: Path | None = None) -> None:
     scope = _installation_scope(home)
     _current(checkout, scope)
     if checkout.configured:
@@ -1065,20 +1299,50 @@ def _controls(checkout: Checkout, home: Path, *, detached: bool) -> None:
                     continue
             raise Refusal(f"Another registration at {path} refers to the installation. Transfer it first.")
     if detached:
+        kept = kept or {}
+        if (not isinstance(kept, dict) or kept.keys() - set(EVENTS)
+                or not all(is_digest(value) for value in kept.values()) or kept and checkout.shared):
+            raise Refusal("Unconfirmed independent Git slots. Keep the installation for review.")
+        _check_preserved(checkout, kept)
         journal = checkout.profile.with_name("state.json")
-        for path in (journal, checkout.profile, *(() if checkout.shared else checkout.slots.values())):
+        removable = () if checkout.shared else tuple(
+            path for event, path in checkout.slots.items() if event not in kept)
+        for path in (journal, checkout.profile, *removable):
             inspect_destination(path, str(path), journal=path == journal)
             if read(path):
                 raise Refusal(f"Remaining binding at {path}. Finish recovery with the recorded release.")
-        _unused(checkout, home)
+        _unused(checkout, home, codex_settings)
 
 
-def _pair(checkout: Checkout, installed: Installation, bundle: Bundle) -> None:
+def _pair(checkout: Checkout, installed: Installation, bundle: Bundle,
+          selected: Selection | None = None) -> None:
+    """Verify exactly the selected Git routes, including an explicitly empty set."""
+    if selected is None:
+        selected = _git_selection(installed.home / "selection.json")
+    _check_selection_reader(selected, installed.release.version)
     _current(checkout, _installation_scope(installed.home))
     if checkout.configured:
         raise Refusal("Check the effective hook slots with their owner.")
+    if not selected.needs_profile:
+        if read(checkout.profile) is not None:
+            raise Refusal("The material selection has an unexpected profile. Review its owner.")
+        return
     profile = parse_json(_bytes(checkout.profile).decode())
+    if (profile.get("root") != str(checkout.root)
+            or not isinstance(profile.get("handlers"), dict)
+            or profile["handlers"].keys() != selected.handlers.keys()
+            or type(profile.get("version")) is not int or profile["version"] not in (1, 2)):
+        raise Refusal("The active profile differs from the selected events. Preserve the original.")
+    if profile["version"] == 1:
+        if (set(selected.handlers) != set(EVENTS) or "selected_events" in profile
+                or "project_templates" in profile):
+            raise Refusal("An earlier profile must keep its complete Git pair.")
+    elif (profile.get("selected_events") != sorted(selected.handlers)
+          or profile.get("project_templates") != selected.project_templates):
+        raise Refusal("The recorded event or template selection changed.")
     if shared := profile.get("shared_executor"):
+        if selected.handlers != dict.fromkeys(EVENTS):
+            raise Refusal("A common executor requires its original supplied pair.")
         pair = SharedPair(checkout.common)
         pair.check_current()
         pair.check_slots()
@@ -1094,42 +1358,51 @@ def _pair(checkout: Checkout, installed: Installation, bundle: Bundle) -> None:
                     or profile["handlers"][event] != {"path": str(slot), "sha256": digest(file.data)}):
                 raise Refusal("Shared handler differs from the selected profile.")
         return
-    for event, slot in checkout.slots.items():
-        expected = _git_hook(event, bundle.source("integrations/git/" + event), str(installed.python))
-        if slot != checkout.common / "hooks" / event or read(slot) != expected:
-            raise Refusal("Unexpected handler or interpreter. Check the effective Git pair.")
+    if "shared_git" in profile or "shared_executor" in profile or (checkout.shared and selected.handlers):
+        raise Refusal("Reconcile the active common executor before changing Git consumers.")
+    for event, spec in selected.handlers.items():
+        slot = checkout.slots[event]
+        actual = _required_file(slot)
+        if (slot != checkout.git_dir / "hooks" / event or not os.access(slot, os.X_OK)
+                or profile["handlers"][event] != {"path": str(slot), "sha256": digest(actual.data)}):
+            raise Refusal("Unconfirmed selected handler. Preserve the effective Git slot.")
+        if spec is not None:
+            if digest(actual.data) != spec["sha256"]:
+                raise Refusal("The project handler differs from its reviewed selection.")
+        elif actual != _git_hook(event, bundle.source("integrations/git/" + event), str(installed.python)):
+            raise Refusal("Unexpected handler or interpreter. Check the selected Git event.")
 
 
 def _adoption_binding(checkout: Checkout, bundle: Bundle, choice: Selection,
-                      client: Bundle | None = None) -> str:
+                      client: Bundle | None = None, *, codex_settings: Path | None = None,
+                      python: Path | None = None, notice_exclusion: str | None = None) -> str:
     """Check the recorded effects without loading the selected environment or running Git events."""
     journal = Journal(checkout.root, checkout.git_dir)
-    targets = {
-        "license": NOTICE, "method": choice.method,
-        **{"template:" + key: path for key, path in choice.templates.items()},
-        **{"skill:" + key: path for key, path in choice.skills.items()},
-        "profile": str(checkout.profile.relative_to(checkout.git_dir)),
-        **{event: "hooks/" + event for event in EVENTS},
-    }
-    if choice.codex:
-        targets["codex"] = CODEX
     profile_entry = journal.entries.get("profile")
-    if profile_entry and "shared_git" in profile_entry.dependencies:
-        for event in EVENTS:
-            targets.pop(event)
+    common = profile_entry is not None and "shared_git" in profile_entry.dependencies
+    targets = _targets(choice, common=common, without_notice=notice_exclusion is not None)
+    if not journal.legacy and profile_entry:
+        journal.check_profile()
+    if common and not SharedPair(checkout.common).selected(journal):
+        raise Refusal("Restore the common Git membership before changing this selection.")
+    if notice_exclusion is not None and not is_digest(notice_exclusion):
+        raise Refusal("Unconfirmed exclusion of the project notice. Retain the original selection.")
+    if ("license" in targets) != ("license" in journal.entries):
+        raise Refusal("Incomplete notice record. Restore the required notice or verify its recorded exclusion.")
     if journal.entries.keys() != targets.keys():
         raise Refusal("Incomplete adoption. Inspect the journal and selection with the recorded release.")
-    profile = parse_json(_bytes(checkout.profile).decode())
+    profile = parse_json(_bytes(checkout.profile).decode()) if choice.needs_profile else None
     selected = {name: getattr(choice, name) for name in
                 ("method", "templates", "skills", "documents", "message", "sources")}
     selected.update(root=str(checkout.root),
                     method_sha256=journal.entries["method"].installed["sha256"])
-    if (any(profile.get(name) != value for name, value in selected.items())
+    if choice.needs_profile and (not isinstance(profile, dict)
+            or any(profile.get(name) != value for name, value in selected.items())
             or profile.get("pre_action") != choice.pre_action
             or profile.get("project_templates", {}) != choice.project_templates):
         raise Refusal("Changed project selection. Restore the bound inputs or have their owner "
                       "reconcile the original adoption before preparing an installation.")
-    stamps = {}
+    stamps = {} if notice_exclusion is None else {"unselected_notice": notice_exclusion}
     for key, target in targets.items():
         entry = journal.entries[key]
         if key in choice.project_roles and (entry.owner != "project" or entry.source != target
@@ -1137,8 +1410,35 @@ def _adoption_binding(checkout: Checkout, bundle: Bundle, choice: Selection,
             raise Refusal("Changed project role. Restore the reviewed material and selection before retrying.")
         supplier = client if key == "codex" and client is not None else bundle
         path = checkout.destination(key, target)
+        if key in EVENTS:
+            spec = choice.handlers[key]
+            expected_owner = "project" if spec is not None else "graphvon"
+            if entry.owner != expected_owner or (spec is not None and (
+                    entry.installed["sha256"] != spec["sha256"]
+                    or entry.dependencies.get("profile") != content_digest(
+                        [profile_entry.choice, profile_entry.installed]))):
+                raise Refusal("Recorded Git ownership differs from the selected role.")
+        if key == "codex" and entry.owner == "project":
+            # A reviewed equivalent can live in a separate settings scope.
+            # Never substitute a similarly named project file for that source.
+            from graphvon.adopt import _select_client
+            if codex_settings is None or python is None:
+                raise Refusal("Keep the client registration. Verify its selected source and interpreter.")
+            registration, path, proposed = _select_client(
+                codex_settings, checkout.root, read(checkout.root / CODEX),
+                _required_file(checkout.profile), _required_file(checkout.root / choice.method),
+                supplier.source("integrations/codex/hooks.json"), str(python))
+            if registration["action"] != "reuse" or not same_file(proposed, read(path)):
+                raise Refusal("The selected client alternative changed. Keep the original registration.")
+            stamps["client_source"] = content_digest([str(path), registration])
         inspect_destination(path, journal.location(path))
         local = read(path)
+        if key == "license" and not journal.legacy:
+            from graphvon.adopt import _static_copy
+            supplied = supplier.check_notices()
+            if (entry.source != "LICENSE" or entry.supplied != identity(supplied) or local is None
+                    or not _static_copy(local, supplied) or entry.outcome(local) != "installed"):
+                raise Refusal("The recorded notice is missing or changed. Restore its original binding with its owner.")
         # Version 1 journals can confirm content for comparison only. They lack publication stamps.
         if (entry.phase != "installed" or entry.target != target
                 or (entry.version, entry.revision, entry.release)
@@ -1157,7 +1457,7 @@ def _adoption_binding(checkout: Checkout, bundle: Bundle, choice: Selection,
         file = _required_file(checkout.root / path)
         records[role] = {"path": path, **file.identity()}
         stamps[role] = file.stamp
-    if profile.get("records", {}) != records:
+    if choice.needs_profile and profile.get("records", {}) != records:
         raise Refusal("Changed method record. Review the retained selection with the method owner.")
     method = journal.entries["method"]
     if method.choice != content_digest([
@@ -1205,10 +1505,13 @@ def _comparison_basis(args, checkout: Checkout, home: Path, fd: int) -> tuple[Re
     if _selected(args) and _bytes(selection) != _requested_selection(args):
         raise Refusal("Different project selection. Check the original profile or omit it to use the retained one.")
     if Journal(checkout.root, checkout.git_dir).legacy:
-        _pair(checkout, installed, bundle)
-        binding = _adoption_binding(checkout, bundle, choice)
+        if choice.handlers != dict.fromkeys(EVENTS):
+            raise Refusal("The historical journal supports comparison of the supplied Git pair only.")
+        _pair(checkout, installed, bundle, choice)
+        binding = _adoption_binding(checkout, bundle, choice,
+                                    codex_settings=getattr(args, "codex_settings", None), python=installed.python)
     else:
-        binding = _settled(checkout, installed)
+        binding = _settled(checkout, installed, codex_settings=getattr(args, "codex_settings", None))
     return installed.release, content_digest([pin.stamp, installed.seal, stamp(profile), binding])
 
 
@@ -1501,32 +1804,42 @@ def _providers(installed: Installation, selection: bytes) -> None:
     package, = (installed.python.parent.parent / "lib").glob("python*/site-packages/graphvon")
     runtime = Runtime(installed.release.version, package, str(installed.python))
     bundle = Bundle(installed.bundle)
-    if (installed.release.version in {"0.5.0", "0.5.1", "0.5.2"}
-            and (not installed.release.preview
-                 or (bundle.sha, installed.release.archive_sha256) != _DIRECT[installed.release.version])):
+    if ((installed.release.version in {"0.5.0", "0.5.1", "0.5.2"}
+         or any(bundle.sha == kit.manifest for kit in _DIRECT.values()))
+            and not _published_supply(installed.release, bundle)):
         raise Refusal("Restore the published " + installed.release.version + " release and its verified pin.")
     _reader_access(package, installed.release.version)
     providers = bundle.providers(runtime)
     required = GIT_MODULES | (set() if bundle.sha == _MATERIAL_MANIFEST else {"transition.py"})
+    if parse_json(selection.decode()).get("codex", True) and bundle.sha != _MATERIAL_MANIFEST:
+        from graphvon.adopt import _required
+        required = required | _required("codex", bundle.source("integrations/codex/hooks.json"))
     if not required <= providers.keys():
         raise Refusal("Require verified Git providers and a compatible transition client. Keep the original checks.")
 
 
-def _settled(checkout: Checkout, installed: Installation, profile: Path | None = None) -> str:
+def _settled(checkout: Checkout, installed: Installation, profile: Path | None = None, *,
+             codex_settings: Path | None = None, requirements: Path | None = None) -> str:
+    selection = profile or installed.home / "selection.json"
+    selected = _git_selection(selection)
     journal = Journal(checkout.root, checkout.git_dir)
-    if read(journal.path) is None or read(checkout.profile) is None:
-        raise Refusal("Incomplete adoption. Restore the original journal and profile before retrying. "
+    if read(journal.path) is None or (read(checkout.profile) is not None) != selected.needs_profile:
+        raise Refusal("Incomplete adoption. Restore the original journal and selected profile before retrying. "
                       "Only after confirmed full manual withdrawal review --rebind with --record.")
     journal.check_current()
     profile_entry = journal.entries.get("profile")
-    keys = ("profile",) if profile_entry and "shared_git" in profile_entry.dependencies else (*EVENTS, "profile")
-    if journal.legacy or any(key not in journal.entries or journal.entries[key].owner != "graphvon"
-                             for key in keys):
-        raise Refusal("Require a settled version 2 adoption with Graphvon's recorded Git pair.")
+    if journal.legacy or (selected.needs_profile and (
+            profile_entry is None or profile_entry.owner != "graphvon")):
+        raise Refusal("Require a settled version 2 adoption with the selected controls.")
+    exclusion = _local_notice(checkout, selected, journal, requirements)
     bundle = Bundle(installed.bundle)
-    _pair(checkout, installed, bundle)
-    selection = profile or installed.home / "selection.json"
-    selected = _git_selection(selection)
+    _pair(checkout, installed, bundle, selected)
+    if exclusion is not None:
+        bundle.check_notices()
+        if _method_only(selected):
+            _method_controls(checkout, codex_settings)
+        _notice_plan(checkout, installed, selection, selected, journal, codex_settings)
+    client_python = installed.python
     client = None
     if selected.codex and (entry := journal.entries.get("codex")) and entry.release != bundle.sha:
         if bundle.sha != _MATERIAL_MANIFEST:
@@ -1541,12 +1854,16 @@ def _settled(checkout: Checkout, installed: Installation, profile: Path | None =
                 candidate.check()
                 _providers(candidate, _bytes(selection))
                 client = offered
+                client_python = candidate.python
                 break
         if client is None:
             raise Refusal("Keep the newer pinned client required by the returned selection.")
         choice.check()
-    binding = _adoption_binding(checkout, bundle, selected, client)
+    binding = _adoption_binding(checkout, bundle, selected, client,
+                                codex_settings=codex_settings, python=client_python, notice_exclusion=exclusion)
     journal.check_current()
+    if exclusion is not None and exclusion != _local_notice(checkout, selected, journal, requirements):
+        raise Refusal("Project inputs changed during notice verification. Repeat the review before any change.")
     return binding
 
 
@@ -1630,23 +1947,187 @@ def _transition_report(command: list, descriptors: tuple[int, int], phase: str, 
     return report
 
 
+@dataclass(frozen=True)
+class _MaterialSwitch:
+    """The live obtain operation, never a CLI option or a portable permission."""
+
+    checkout: Checkout
+    anchor: int
+    active: str
+    key: str
+    source: Installation
+    target: Installation
+    requirements: Path
+    settings: Path | None
+    exclusion: str
+    check_supplies: Callable[[], None]
+
+    def check(self, checkout: Checkout, source: TransitionInstallation, target: TransitionInstallation,
+              profile: Path, *, writing: bool = False) -> str:
+        # This also runs from journal.save's final guard. A second Journal
+        # would mistake the current writer's own staged file for a conflict.
+        # Transition owns that check. Obtain owns the exact supply locks,
+        # preparation, pins, user inputs and the unclaimed notice location.
+        self.check_supplies()
+        initial = Path.home() / ".local/share/graphvon/releases" / _scope(checkout)
+        choice = _Choice.load(initial)
+        if (checkout != self.checkout or checkout.configured or checkout.shared
+                or choice.retiring or choice.active != self.active or self.active == self.key
+                or self.source.home != choice.home(self.active) or self.target.home != choice.home(self.key)
+                or profile != self.source.home / "selection.json"
+                or self.source.direct() != source or self.target.direct() != target
+                or not os.path.samestat(initial.lstat(), os.fstat(self.anchor))):
+            raise Refusal("Restore the exact checkout, original pin and both open material supplies.")
+
+        supplied = []
+        for name, installed in ((self.active, self.source), (self.key, self.target)):
+            home = installed.home
+            _private(home)
+            if (not os.path.samestat(home.lstat(), os.fstat(installed.descriptor))
+                    or (name == "initial" and installed.descriptor != self.anchor)
+                    or (name != "initial" and name != installed.release.version)
+                    or not is_digest(installed.seal)):
+                raise Refusal("Material supply replaced. Keep the original directories and both installations.")
+            selected_file = _required_file(home / "selection.json")
+            if selected_file.data != _bytes(profile):
+                raise Refusal("The two installations no longer carry the same project method selection.")
+            supplied.append([name, str(home), _directory(home), asdict(installed.release),
+                             installed.seal, stamp(selected_file)])
+        selected = _git_selection(profile)
+        if (not _method_only(selected) or _notice_inputs(checkout, selected, self.requirements) != self.exclusion
+                or os.path.samestat(os.fstat(self.source.descriptor), os.fstat(self.target.descriptor))):
+            raise Refusal("Reconcile the project method, requirements and unclaimed notice before continuing.")
+
+        choice.check_pin("initial")
+        choice.check_pin(self.active)
+        origin = _pin_identity(self.source.home)
+        if choice.saved and choice.pins.get(self.active) != origin:
+            raise Refusal("Reconcile the active material pin with the saved checkout choice.")
+        target_pin = read(self.target.home / "pin.json")
+        # Under -m the outer entry's dataclasses belong to __main__.
+        # Compare actual fields across that boundary, including both paths,
+        # release records, descriptors and independently owned references.
+        if (asdict(_pinned(self.source.home, self.source.descriptor)) != asdict(self.source)
+                or target_pin and asdict(_pinned(self.target.home, self.target.descriptor)) != asdict(self.target)):
+            raise Refusal("Restore the two original material supply identities before continuing.")
+        staged = choice.staging
+        if choice.pending is not None:
+            if (choice.pending != self.key or staged or choice.preparing or not target_pin
+                    or not choice.saved or not choice.receipt or self.key not in choice.pins
+                    or self.active not in choice.pins):
+                raise Refusal("Finish the same pending method transfer with its two pinned releases.")
+            choice.check_pin(self.key)
+            if writing:
+                receipt = _record(initial.parent, choice.receipt_path.name)
+                if (receipt["choice"] != digest(choice.saved.data) or receipt["target"] is not None
+                        or PREPARATION in os.listxattr(self.anchor)):
+                    raise Refusal("Complete the approved switch receipt before writing the method journal.")
+        elif writing:
+            raise Refusal("The approved pending source and target pins are required before a journal change.")
+        elif staged:
+            if (choice.preparing or self.key == "initial" or self.key in choice.pins or target_pin
+                    or "discard" in staged or staged["source"] != origin
+                    or staged["release"] != asdict(self.target.release) or staged["seal"] != self.target.seal
+                    or staged["directory"] != list(_directory(self.target.home))
+                    or not _selection_proof(staged.get("selection"))
+                    or not _confirmed(staged["selection"], _required_file(self.target.home / "selection.json"))):
+                raise Refusal("The private preparation does not match the reviewed method transfer.")
+        elif choice.preparing:
+            if (choice.preparing != self.key or self.key in choice.pins or self.key == "initial"
+                    or choice.supply != content_digest([origin, asdict(self.target.release), self.target.seal])):
+                raise Refusal("Restore the matching preparation and the two reviewed material releases.")
+            if target_pin:
+                _pin_identity(self.target.home)
+        else:
+            if not target_pin or self.key not in choice.pins:
+                raise Refusal("Verify the retained target pin before previewing the method transfer.")
+            choice.check_pin(self.key)
+
+        names = (choice.pins.keys() | {self.key}) - {"initial"}
+        if choice.saved:
+            names.add("choice.json")
+        if {path.name for path in choice.folder.iterdir()} != names:
+            raise Refusal("Unconfirmed material supply directory. Preserve it and review the original inventory.")
+        # The destination pin and switch receipt are published between
+        # approval and application. Prove the phase above, keeping only
+        # invariant inputs in the plan and in the existing recovery basis.
+        # Transition checks the monitor, Git slots and material consumers
+        # on every observation. Bind any separately declared client sources.
+        controls = _method_settings(checkout, self.settings)
+        local = _required_file(checkout.root / selected.method)
+        others = {k: v for k, v in choice.pins.items() if k not in (self.active, self.key, "initial")}
+        choice.check()
+        return content_digest([str(initial), _directory(initial), _directory(choice.folder),
+                               _pin_identity(initial), origin, others, supplied, self.exclusion,
+                               controls, selected.method, identity(local), stamp(local)])
+
+
 def _transition(source: Installation, target: Installation, plan: dict | None = None, *,
                 codex_settings: Path | None = None, shared_python: Path | None = None,
-                shared_bundle: Path | None = None, phase: str | None = None) -> dict:
+                shared_bundle: Path | None = None, phase: str | None = None,
+                requirements: Path | None = None, material_switch: _MaterialSwitch | None = None) -> dict:
     operation = plan["operation"] if plan else "preview"
 
+    selection = _git_selection(source.home / "selection.json")
+    path = _migration_path(source.release.version, target.release.version)
+    _check_selection_reader(selection, source.release.version)
+    _check_selection_reader(selection, target.release.version)
+    exclusion = None
+    if material_switch is not None:
+        if (not requirements or not _method_only(selection) or not path or shared_python or shared_bundle
+                or _MATERIAL_MANIFEST in (Bundle(source.bundle).sha, Bundle(target.bundle).sha)):
+            raise Refusal("Require the reviewed method and the verified ordered migration client.")
+        root = Checkout.discover(Path.cwd())
+        prior = Journal(root.root, root.git_dir, recover_release=True)
+        exclusion = _local_notice(root, selection, prior, requirements)
+        if exclusion is None or exclusion != material_switch.exclusion:
+            raise Refusal("Keep the recorded notice and review the exact project selection.")
+        Bundle(source.bundle).check_notices()
+        Bundle(target.bundle).check_notices()
+    elif any(selection.handlers.values()):
+        if not requirements or not path or shared_python or shared_bundle:
+            raise Refusal("Keep the local selection and use a compatible full upgrade with its requirements.")
+        root = Checkout.discover(Path.cwd())
+        prior = Journal(root.root, root.git_dir, recover_release=True)
+        exclusion = _local_notice(root, selection, prior, requirements)
+        _verify_project_handlers(root, selection, requirements, target)
+        Bundle(source.bundle).check_notices()
+        Bundle(target.bundle).check_notices()
+        if plan and any(item["item"] == "license" for item in plan["effects"]) != (exclusion is None):
+            raise Refusal("Notice scope changed. Keep both supplies and review the original plan.")
+    elif requirements:
+        raise Refusal("Transfer requirements apply only to confirmed local alternatives.")
+    common = False
+    if shared_python:
+        root = Checkout.discover(Path.cwd())
+        previous_selection = Journal(root.root, root.git_dir, recover_release=True)
+        common = not bool(previous_selection.entries.keys() & set(EVENTS))
+        if selection.handlers != dict.fromkeys(EVENTS):
+            raise Refusal("Keep the recorded common Git pair and review its consumers.")
     original, destination = Bundle(source.bundle).sha, Bundle(target.bundle).sha
     reverse = _reverse_transition(original, destination)
     previous, client = (target, source) if reverse else (source, target)
     prior = destination if reverse else original
-    if prior in _PREVIEWS_FOR_060 and client.release.version != "0.6.0":
+    if path:
+        if (reverse != (path[0].previous == path[1].version) or client.release.preview
+                or not _published_supply(previous.release, Bundle(previous.bundle))
+                or (client.release.version in _DIRECT
+                    and not _published_supply(client.release, Bundle(client.bundle)))):
+            raise Refusal("Use the verified original release and the selected stable migration client.")
+    elif prior in _PREVIEWS_FOR_060 and client.release.version != "0.6.0":
         raise Refusal(f"Use the verified 0.6.0 client for the published {_PREVIEWS_FOR_060[prior]} installation.")
-    if {original, destination} == {DIRECT_050, DIRECT_051}:
+    if material_switch is not None:
+        change = Transition(Path.cwd(), source.direct(), target.direct(), source.home / "selection.json",
+                            material_switch=material_switch)
+        if plan and change.preview() != plan:
+            raise Refusal("The project method or either supply changed after approval. Repeat the preview.")
+        report = change.change(operation, plan["plan_id"], coordinated=True) if plan else change.preview()
+    elif {original, destination} == {DIRECT_050, DIRECT_051}:
         # The original 0.5.1 client requires identical modes across kits.
         # Run this verified entry's transition with the two original
         # installations. Each still executes its own provider checks.
-        if _entry_identity()["version"] not in {None, "0.6.0"}:
-            raise Refusal("Use the verified 0.6.0 graphvon-obtain for this release pair.")
+        if _entry_identity()["version"] not in {None, "0.6.0", *_ordered_clients()}:
+            raise Refusal("Use the verified 0.6.0 entry or a compatible ordered launcher for this release pair.")
         change = Transition(Path.cwd(), source.direct(), target.direct(), source.home / "selection.json",
                             entry=Path(__file__), codex_settings=codex_settings,
                             shared_python=shared_python, shared_bundle=shared_bundle)
@@ -1663,10 +2144,14 @@ def _transition(source: Installation, target: Installation, plan: dict | None = 
             command.extend(["--shared-python", shared_python])
         if shared_bundle is not None:
             command.extend(["--shared-bundle", shared_bundle])
+        if requirements is not None:
+            command.extend(["--requirements", requirements])
         if plan:
             command.extend(["--plan", plan["plan_id"], "--coordinated"])
         report = _transition_report(command, (source.descriptor, target.descriptor),
                                     phase or operation, target.release.version)
+    if path and report.get("migration_path") != [contract.version for contract in path]:
+        raise Refusal("The transition client did not confirm the complete installation migration.")
     if shared_bundle is not None and report.get("shared_pair", {}).get("manifest") != Bundle(shared_bundle).sha:
         raise Refusal("Shared executor release changed. Preserve its original kit and preview again.")
     for role, installation in (("from", source), ("to", target)):
@@ -1676,18 +2161,46 @@ def _transition(source: Installation, target: Installation, plan: dict | None = 
         if ((side["version"], side["revision"], side["manifest"], side["wheel"])
                 != (release.version, release.revision, bundle.sha, release.wheel_sha256)):
             raise Refusal("Transition release identity differs from the verified installation.")
-    selection = Selection.load(source.home / "selection.json", None)
-    selected = {"license", "method", "profile", *EVENTS,
-                *("template:" + key for key in selection.templates),
-                *("skill:" + key for key in selection.skills)}
-    if selection.codex:
-        selected.add("codex")
+    shared = report.get("shared_pair")
+    if ((shared_python is None and shared is not None)
+            or (shared_python is not None and (
+                not isinstance(shared, dict) or shared.get("selected_here") is not True
+                or shared.get("handoff") != ("retain" if common else "inherit")))):
+        raise Refusal("The reported shared handoff does not match the selected Git group.")
+    if requirements:
+        current = Journal(root.root, root.git_dir, recover_release=plan is None)
+        if _local_notice(root, selection, current, requirements) != exclusion:
+            raise Refusal("The local notice claim changed. Preserve all files and review this exact transition.")
+    targets = _targets(selection, common=common, without_notice=exclusion is not None)
+    effects = report.get("effects")
+    paired = set(selection.handlers) == set(EVENTS)
     if (not is_digest(report["plan_id"]) or report["operation"] not in {"apply", "resume"}
-            or report["git_pair"] is not True
-            or any(effect["item"] not in selected for effect in report["effects"])
+            or report.get("git_pair") is not paired or not isinstance(effects, list)
+            or any(not isinstance(effect, dict) for effect in effects)
+            or len(effects) != len(targets) or {e.get("item") for e in effects} != set(targets)
             or (plan and (report["plan_id"] != plan["plan_id"] or report["status"] != "done"
-                          or report["operation"] != operation))):
+                          or report["operation"] != operation or effects != plan["effects"]))):
         raise Refusal("Unexpected switch effects or result. Preserve the project and review both releases.")
+    for effect in effects:
+        key = effect["item"]
+        if effect.get("target") != targets[key]:
+            raise Refusal("A transition effect changed a selected destination.")
+        if exclusion is not None:
+            expected = "graphvon" if key == "profile" else "project"
+            if ("license" in effect["requires"] or effect["owner"] != expected or effect["next_owner"] != expected
+                    or expected == "project" and (effect["action"] != "retain project"
+                                                  or effect["proposed"] != effect["local"])):
+                raise Refusal("The local notice exclusion requires the original owners and project files.")
+        if key in selection.handlers:
+            spec = selection.handlers[key]
+            if spec is not None:
+                local = effect.get("local")
+                if (effect.get("action") != "retain project" or effect.get("owner") != "project"
+                        or effect.get("next_owner") != "project" or not isinstance(local, dict)
+                        or local.get("sha256") != spec["sha256"] or effect.get("proposed") != local):
+                    raise Refusal("The handoff must preserve the reviewed project handler in place.")
+            elif effect.get("owner") != "graphvon" or effect.get("next_owner") != "graphvon":
+                raise Refusal("Review the owner of the supplied Git handler before switching.")
     return report
 
 
@@ -1709,10 +2222,19 @@ def _returned_consumers(checkout: Checkout, bundle: Bundle) -> bool:
 
 
 def _verify_switch(checkout: Checkout, target: Installation, *, codex_settings: Path | None = None,
-                   shared_python: Path | None = None, transition: dict | None = None) -> None:
-    before = _settled(checkout, target)
+                   shared_python: Path | None = None, transition: dict | None = None,
+                   requirements: Path | None = None) -> None:
+    local = Journal(checkout.root, checkout.git_dir) if requirements else None
+    before = _settled(checkout, target, codex_settings=codex_settings, requirements=requirements)
     if transition is not None and transition.get("status") != "unchanged":
         raise Refusal("Verify this selection with a fresh unchanged transition preview.")
+    if local is not None and "license" not in local.entries:
+        # _settled required this exact journal and checked the destination's
+        # own Plan.verify(), including all selected instances, before returning.
+        local.check_current()
+        if shared_python or _returned_consumers(checkout, Bundle(target.bundle)):
+            raise Refusal("Reconcile the retained provider before confirming a local notice exclusion.")
+        return
     earlier = transition is not None and any(
         transition.get(side, {}).get("manifest") == _MATERIAL_MANIFEST for side in ("from", "to"))
     retained = earlier and any(
@@ -1724,7 +2246,7 @@ def _verify_switch(checkout: Checkout, target: Installation, *, codex_settings: 
         if transition is None or transition["status"] != "unchanged":
             raise Refusal("Verify this selection with the newer transition client.")
         _pair(checkout, target, Bundle(target.bundle))
-        if _settled(checkout, target) != before:
+        if _settled(checkout, target, codex_settings=codex_settings, requirements=requirements) != before:
             raise Refusal("Destination changed during transition verification. Review the same switch again.")
         return
     with ExitStack() as execution:
@@ -1734,7 +2256,8 @@ def _verify_switch(checkout: Checkout, target: Installation, *, codex_settings: 
             or report.get("matching_installation") is not True or report["unmapped"]
             or report["version"] != target.release.version or report["revision"] != target.release.revision
             or report["release_sha256"] != Bundle(target.bundle).sha
-            or report["installed_version"] != target.release.version or _settled(checkout, target) != before):
+            or report["installed_version"] != target.release.version
+            or _settled(checkout, target, codex_settings=codex_settings, requirements=requirements) != before):
         raise Refusal("Unconfirmed destination. Keep both installations and verify the recorded Git pair.")
 
 
@@ -1786,24 +2309,31 @@ from pathlib import Path
 from graphvon.adopt import _git_provider
 
 provider = _git_provider()
-root, message = Path.cwd(), Path(sys.argv[1])
+root = Path.cwd()
+message = Path(sys.argv[1]) if sys.argv[1] else None
+requested = json.loads(sys.argv[2])
 if provider.check_setup(root, staged=True):
     raise ValueError("Incomplete Git setup")
 profile = provider.read_profile(root)
+if (not requested or sorted(requested) != sorted(profile["handlers"])
+        or set(requested) - set(provider.EVENTS)):
+    raise ValueError("Git event selection changed")
 index = provider._index(root, profile)
 # The original reader reports read failures as ordinary rule diagnostics.
 # Qualify every selected input before accepting any blocked or warning result.
-for rule in profile["documents"]:
-    provider.scan_markdown(provider._project_file(root, rule["path"], index).decode("utf-8"))
-data = provider._ordinary(message)
-data.decode("utf-8")
-if provider._SCISSORS in data:
-    marker = provider._git(root, "stripspace", "--comment-lines", data=provider._SCISSORS)
-    data = b"" if data.startswith(marker) else data.partition(b"\\n" + marker)[0]
-provider._git(root, "stripspace", "--strip-comments", data=data).decode("utf-8")
+if "pre-commit" in requested:
+    for rule in profile["documents"]:
+        provider.scan_markdown(provider._project_file(root, rule["path"], index).decode("utf-8"))
+if "commit-msg" in requested:
+    data = provider._ordinary(message)
+    data.decode("utf-8")
+    if provider._SCISSORS in data:
+        marker = provider._git(root, "stripspace", "--comment-lines", data=provider._SCISSORS)
+        data = b"" if data.startswith(marker) else data.partition(b"\\n" + marker)[0]
+    provider._git(root, "stripspace", "--strip-comments", data=data).decode("utf-8")
 
 events = {}
-for event in provider.EVENTS:
+for event in requested:
     warnings, problems = [], []
     rules = profile["documents"] if event == "pre-commit" else [profile["message"]]
     for rule in rules:
@@ -1824,7 +2354,7 @@ print(json.dumps(events))
 
 
 def _check_git(args, checkout: Checkout, choice: _Choice, installed: Installation) -> int:
-    """Observe exactly the supplied pair on the approved index and message, without changing either."""
+    """Observe only the selected supplied handlers and their actual decisions."""
     home = installed.home
     selection = _bytes(home / "selection.json")
     if (_selected(args) and _requested_selection(args) != selection
@@ -1835,10 +2365,19 @@ def _check_git(args, checkout: Checkout, choice: _Choice, installed: Installatio
         raise Refusal("Event check differs from the active release or selection. Inspect the project pin.")
     _check_monitor(checkout.root)
     _providers(installed, selection)
-    message = _required_file(args.message)
+    selected = _git_selection(home / "selection.json")
+    events = [name for name in EVENTS if name in selected.handlers]
+    if not events or any(selected.handlers.values()):
+        raise Refusal("No supplied-only Git selection. Observe each selected role with its owner.")
+    if any(getattr(args, "expect_" + e.replace("-", "_"), None) for e in EVENTS if e not in events):
+        raise Refusal("An expected decision refers to an unselected Git event.")
+    if ("commit-msg" in events) != bool(args.message):
+        raise Refusal("Supply --message exactly when commit-msg is selected.")
+    message = _required_file(args.message) if args.message else None
     trusted = _required_file(args.record) if args.record else None
     profile = _required_file(args.profile) if args.profile else None
-    binding = _settled(checkout, installed)
+    settings = getattr(args, "codex_settings", None)
+    binding = _settled(checkout, installed, codex_settings=settings)
     effective = parse_json(_bytes(checkout.profile).decode()).get("shared_executor")
     git_python = Path(effective["python"]) if effective else installed.python
     index = _git(checkout.root, "ls-files", "--stage", "-z")
@@ -1847,26 +2386,29 @@ def _check_git(args, checkout: Checkout, choice: _Choice, installed: Installatio
         choice.check()
         choice.check_pin(choice.active)
         installed.check()
-        if (_settled(checkout, installed) != binding
+        if (_settled(checkout, installed, codex_settings=settings) != binding
                 or _git(checkout.root, "ls-files", "--stage", "-z") != index
-                or not same_file(message, read(args.message))
+                or (message is not None and not same_file(message, read(args.message)))
                 or (trusted and not same_file(trusted, read(args.record)))
                 or (profile and not same_file(profile, read(args.profile)))):
             raise Refusal("Event inputs changed. Review the index, message and active selection before repeating both checks.")
         # Use this release's readers, including the original wheel's API.
         # Setup and unreadable inputs cannot qualify as project-rule outcomes.
         result = subprocess.run(
-            [git_python, "-I", "-B", "-c", _GIT_DECISIONS, str(args.message)],
+            [git_python, "-I", "-B", "-c", _GIT_DECISIONS, str(args.message or ""), canonical_json(events)],
             stdin=subprocess.DEVNULL, capture_output=True, timeout=60, pass_fds=(installed.descriptor,),
         )
         if result.returncode or result.stderr:
             raise Refusal("Git setup or selected inputs could not be read. Check the method, templates, "
                           "staged documents and UTF-8 message before checking decisions.")
-        return parse_json(result.stdout.decode())
+        expected = parse_json(result.stdout.decode())
+        if not isinstance(expected, dict) or expected.keys() != set(events):
+            raise Refusal("The selected provider did not report exactly the expected Git events.")
+        return expected
 
     observations = {}
     outcomes = check()
-    for event in EVENTS:
+    for event in events:
         command = ["git", "--no-optional-locks", "hook", "run", event]
         if event == "commit-msg":
             command.extend(["--", str(args.message)])
@@ -1881,7 +2423,7 @@ def _check_git(args, checkout: Checkout, choice: _Choice, installed: Installatio
                 or result.stderr != outcome["diagnostic"].encode("utf-8")):
             raise Refusal(f"No confirmed {event} decision. Inspect the handler and repeat both event checks.")
         decision = outcome["decision"]
-        expected = getattr(args, "expect_" + event.replace("-", "_"))
+        expected = getattr(args, "expect_" + event.replace("-", "_"), None) or "passed"
         observations[event] = {"decision": decision, "expected": expected,
                                "matches": decision == expected, "exit": result.returncode}
     matches = all(row["matches"] for row in observations.values())
@@ -1890,13 +2432,541 @@ def _check_git(args, checkout: Checkout, choice: _Choice, installed: Installatio
                           "release": asdict(installed.release), "python": str(installed.python),
                           "git_python": str(git_python),
                           "events": observations, "binding": binding,
-                          "index": digest(index), "message": message.identity(),
+                          "index": digest(index), "message": identity(message),
                           "limits": "Fresh execution on these inputs only; no change to the release choice."}))
     return 0 if matches else 1
 
 
+class _FullUpgrade:
+    """Extend a normal switch with independently owned providers and a bound readback."""
+
+    def __init__(self, args, checkout: Checkout, choice: _Choice, target: Installation, *,
+                 local_plan: dict | None = None):
+        from graphvon.inspection import upgrade_requirements
+
+        self.args, self.checkout, self.target = args, checkout, target
+        self.path = choice.initial.with_suffix(".upgrade")
+        inspect_destination(self.path, "Project upgrade receipt")
+        self.saved = read(self.path)
+        self.requirements = upgrade_requirements(args.requirements)
+        self.trees = {str(root): Checkout.discover(root, registrations=checkout.roots)
+                      for root in checkout.roots}
+        if (str(checkout.root) not in self.trees or len(self.trees) != len(checkout.roots)
+                or any(tree.common != checkout.common or tree.configured or
+                       _git(tree.root, "config", "--get-regexp", r"^hook\.", optional=True)
+                       for tree in self.trees.values())):
+            raise Refusal("Reconcile the effective Git slots and worktree registrations before upgrading.")
+        self.direct = {}
+        for path in args.direct_participant:
+            data = parse_json(_bytes(path).decode())
+            fields = {"root", "python", "bundle", "profile", "record"}
+            if (not isinstance(data, dict) or set(data) != {"version", *fields}
+                    or type(data["version"]) is not int or data["version"] != 1
+                    or any(not isinstance(data[key], str) or not Path(data[key]).is_absolute()
+                           or ".." in Path(data[key]).parts for key in fields)
+                    or data["root"] not in self.trees or data["root"] == str(checkout.root)
+                    or data["root"] in self.direct):
+                raise Refusal("Identify each direct participant once with its registered root and absolute inputs.")
+            self.direct[data["root"]] = data
+        self.selection = _git_selection(target.home / "selection.json")
+        self.exclusion = None
+        self.pending_notice = False
+        if (any(self.selection.handlers.values())
+                or _method_only(self.selection) and "license" not in Journal(
+                    checkout.root, checkout.git_dir, recover_release=True).entries):
+            resume = bool(local_plan and local_plan["operation"] == "resume")
+            local = Journal(checkout.root, checkout.git_dir, recover_release=resume)
+            self.exclusion = _local_notice(checkout, self.selection, local, args.requirements)
+            if self.exclusion and self.requirements != upgrade_requirements(args.requirements):
+                raise Refusal("The upgrade requirements changed. Review a fresh projection.")
+            self.pending_notice = bool(self.exclusion and resume and local.release_change)
+        if self.exclusion and self.saved and local_plan is None:
+            # Reconcile the actual retained Plan before any independent transfer.
+            _settled(checkout, target, codex_settings=args.codex_settings, requirements=args.requirements)
+        self.inputs = self._inputs()
+        self.scope = {"version": 1, "root": _scope(checkout), "release": asdict(target.release),
+                      "supply": target.seal, "python": str(target.python),
+                      "worktrees": {name: _scope(tree) for name, tree in self.trees.items()},
+                      "requirements": content_digest(self.requirements), "direct": content_digest(self.direct)}
+        self.holds = {}
+        # Only _switch supplies its actual, checked Transition.preview(). A
+        # pending pin or a group receipt alone is never a local recovery plan.
+        self.local_resume = ((choice, local_plan) if local_plan and local_plan["operation"] == "resume"
+                             and local_plan.get("shared_pair", {}).get("handoff") == "retain" else None)
+        if self.saved:
+            if self.saved.mode != 0o600 or self.path.lstat().st_uid != os.geteuid():
+                raise Refusal("Unconfirmed project upgrade receipt. Check its owner and permissions.")
+            self.plan = _record(self.path.parent, self.path.name)
+            if (set(self.plan) != {"scope", "push", "shared"} or self.plan["scope"] != self.scope
+                    or self.plan["push"] and not args.push_owner and args.coordinated
+                    or self.plan["shared"] and (str(args.target_shared_python) != self.plan["shared"]["target"]
+                                                or args.coordinated and not args.shared_owner)):
+                raise Refusal("Repeat the original full upgrade with the recorded target, roles and owners.")
+        else:
+            self.plan = {"scope": self.scope, "shared": self._shared(), "push": self._push()}
+        self.before = self._inspect(pending_notice=True) if self.pending_notice else self._inspect()
+        if self.exclusion and local_plan is None and self.before["notice"].get("target_checked") is not True:
+            raise Refusal("Reconcile the retained target notice projection before changing any provider.")
+        # Only a retained group receipt on the already active local target
+        # may describe an intermediate withdrawal. It still needs the full
+        # participant checks in transfer_shared_profiles before any write.
+        self.resuming_group = bool(self.saved and self.plan["shared"] and choice.pending is None
+                                   and choice.home(choice.active) == target.home)
+        self._group_holds(self.before, resuming=self.resuming_group, starting=True)
+        print(canonical_json({"action": "resume project upgrade" if self.saved else "project upgrade",
+                              "target": asdict(target.release), "plan": self.plan, "held": self.holds,
+                              "uv_tool": "review through uv" if args.tool_owner else "inspect only",
+                              "before": self.before}), flush=True)
+        if args.coordinated:
+            self.require_group()
+        if args.tool_owner and not args.coordinated:
+            _global_tool(args, selected=target.release, recheck=self.check)
+
+    def _group_holds(self, report: dict, *, resuming: bool = False, transferred: bool = False,
+                     starting: bool = False) -> None:
+        """Separate a known blocked Git group from post-activation event evidence."""
+        scope = report.get("git_scope")
+        if not isinstance(scope, dict) or "conflicts" not in scope:
+            self.holds["shared"] = "Require a current Git scope and the selected release's inspection reader."
+            return
+        if not isinstance(scope["conflicts"], dict) or scope["conflicts"]:
+            self.holds["git_slots"] = "Reconcile active conflicting Git commands before the project changes."
+        if starting and self.local_resume:
+            self._retained_group(report)
+            return
+        if resuming:
+            # Only the recorded group writer distinguishes its in-flight
+            # membership from a different selection. Do not start other changes first.
+            return
+        if ("worktrees" in report["pending"] or scope.get("shared_complete") is not True
+                or scope.get("shared_state") not in ("absent", "present")):
+            self.holds.setdefault("shared", "Restore the complete shared worktree inventory and repeat the preview.")
+        elif scope["shared_state"] == "present":
+            if scope.get("shared_member") is None or scope.get("shared_phase") != "installed":
+                self.holds.setdefault("shared", "Reconcile the registered common Git consumers before switching.")
+            elif scope["shared_member"] and (transferred or not self.plan["shared"]):
+                if any(report["roles"].get(event, {}).get("matches_target") is not True for event in EVENTS):
+                    self.holds.setdefault("shared", "Supply the target executor and review every selected Git consumer.")
+        elif transferred:
+            self.holds["shared"] = "The approved common pair is missing after transfer. Preserve the receipt."
+        elif self.direct or self.args.target_shared_python:
+            self.holds["shared"] = "Reconcile the requested common transfer with the missing shared selection."
+        if transferred and scope.get("shared_member") is not True:
+            self.holds.setdefault("shared", "Reconcile the active checkout with the approved Git group.")
+
+    def _retained_group(self, report: dict) -> None:
+        """Bind only a verified local resume to an installed, unchanged common executor."""
+        from graphvon.adoption_state import checkout_identity
+        from graphvon.transition import _shared_target
+
+        choice, preview = self.local_resume
+        tree, target = self.checkout, self.target
+        common = preview["shared_pair"]
+        scope = report["git_scope"]
+        if (not choice.saved or not choice.receipt or choice.pending not in choice.pins
+                or choice.active not in choice.pins
+                or choice.pending == choice.active or choice.home(choice.pending) != target.home
+                or choice.preparing or choice.staging or choice.retiring
+                or scope.get("selected") != sorted(EVENTS) or scope.get("shared_state") != "present"
+                or scope.get("shared_phase") != "installed" or scope.get("shared_member", False) is not None
+                or scope.get("shared_complete") is not False or "worktrees" not in report["pending"]):
+            raise Refusal("Reconcile the pending local pins, both selected events and the installed Git pair.")
+        choice.check()
+        choice.check_pin(choice.active)
+        choice.check_pin(choice.pending)
+        local = Journal(tree.root, tree.git_dir, recover_release=True)
+        if (not tree.shared and not tree.configured
+                and all(tree.slots[event] == tree.git_dir / "hooks" / event for event in EVENTS)):
+            local.observe_private_hooks()
+        pair = SharedPair(tree.common)
+        pair.check_slots()
+        entry = local.entries.get("profile")
+        pending = local.release_change
+        if (not pending or not entry or entry.owner != "graphvon" or entry.phase != "installed"
+                or local.binding != preview["recovery"] or pending["plan"] != preview["previous_plan"]
+                or not is_digest(pending["plan"]) or preview["status"] != "ready"
+                or common["selected_here"] is not True or preview["git_pair"] is not True
+                or common["worktrees"] != len(self.trees) or pair.phase != "installed"
+                or any(preview.get(key) != value for key, value in pending["basis"].items())
+                or not is_digest(common["worktrees_sha256"]) or not is_digest(preview["plan_id"])
+                or content_digest(["release change", {k: v for k, v in preview.items()
+                                                       if k not in {"status", "plan_id"}}]) != preview["plan_id"]
+                or common["worktrees_sha256"] != pending["basis"]["material_consumers"]):
+            raise Refusal("Restore the original local transition, its selected profile and all shared readers.")
+
+        # The journal still holds the source profile, even if the new file
+        # is already published. Reconstruct only its original two keys.
+        # Transition._guard validates the live keys against those or the
+        # attributable destination before returning this preview and on write.
+        keys = pair.keys_for(local)
+        previous = dict.fromkeys(keys, content_digest([checkout_identity(tree.root, tree.git_dir), asdict(entry)]))
+        original = common["executor_sha256"]
+        profile = parse_json(_bytes(tree.profile).decode())
+        provider = profile.get("shared_executor", {}).get("python")
+        if (not provider or profile.get("shared_git") != original
+                or any(report["roles"].get(event, {}).get("provider") != provider
+                       or report["roles"][event]["owner"] != "graphvon" for event in EVENTS)
+                or pending["shared"] != {"members": previous, "inherited": False}
+                or not keys <= pair.members.keys() or len({pair.members[k] for k in keys}) != 1
+                or entry.dependencies.get("shared_git") != original
+                or any(row.choice != original or row.release != common["manifest"] for row in pair.entries.values())):
+            raise Refusal("Restore the original common reservation and both executable slots.")
+
+        # Recovering a local writer never starts a new common transfer.
+        # A different executor needs the existing owner-reviewed group plan.
+        approved = self.plan["shared"]
+        executor = self.args.target_shared_python
+        if executor and self.args.coordinated and not self.args.shared_owner:
+            raise Refusal("Confirm the recorded common executor with its worktree owners.")
+        requested = _shared_target(tree, target.direct(), executor).git_identity() if executor else None
+        if approved is not None:
+            if (not self.saved or requested != approved["executor"] or approved["previous"] != original
+                    or approved["original"] != provider
+                    or self.direct.keys() - approved["members"].keys()):
+                raise Refusal("Restore the reviewed transfer and its original and target shared executors.")
+        elif common["manifest"] != preview["to"]["manifest"] or executor and requested != original:
+            raise Refusal("The retained executor must match the target or have its original shared transfer receipt.")
+
+        covered, selected = set(keys), {str(tree.root)}
+        for name, neighbor in self.trees.items():
+            if neighbor != tree:
+                other = Journal(neighbor.root, neighbor.git_dir)
+                if not pair.selected(other):
+                    if read(neighbor.profile) or "profile" in other.entries:
+                        raise Refusal("Reconcile the unconfirmed neighboring profile before local recovery.")
+                    continue
+                if covered & pair.keys_for(other):
+                    raise Refusal("Duplicate shared Git participant. Reconcile the worktree inventory.")
+                covered.update(pair.keys_for(other))
+                selected.add(name)
+                other.check_current()
+            if approved is not None:
+                installed, path = self._participant(neighbor)
+                selection = Selection.load(path, None)
+                if (selection.handlers != dict.fromkeys(EVENTS)
+                        or approved["members"].get(name) != {
+                            "seal": installed.seal, "selection": stamp(read(path)), "codex": selection.codex,
+                            "pre_action": content_digest(selection.pre_action),
+                            "profile": stamp(read(neighbor.profile)) if neighbor != tree else None}):
+                    raise Refusal("The reviewed participant or its installation changed. Keep both local pins.")
+        if (covered != pair.members.keys() or len(selected) != common["selections"]
+                or approved is not None and selected != approved["members"].keys()
+                or Checkout.registrations(tree.root) != tree.roots):
+            raise Refusal("Restore the exact shared membership before resuming the local transfer.")
+        local.check_current()
+        pair.check_current()
+        choice.check()
+
+    def confirm_local(self, result: dict) -> None:
+        """Require the ordinary linked reader again before activating the recovered pin."""
+        if self.exclusion:
+            self.check()
+            confirmed = self._inspect()
+            self._group_holds(confirmed)
+            self.require_group()
+            if confirmed["notice"].get("target_checked") is not True:
+                raise Refusal("Verify the target selection and its notice scope before activating either pin.")
+        if not self.local_resume:
+            return
+        _, preview = self.local_resume
+        if result.get("shared_pair") != preview["shared_pair"]:
+            raise Refusal("Shared consumers changed during recovery. Preserve the pending choice.")
+        self.check()
+        report = self._inspect()
+        self._group_holds(report)
+        self.require_group()
+        if report["git_scope"].get("shared_member") is not True:
+            raise Refusal("Confirm the recovered checkout selection before activating the target release.")
+
+    def require_group(self) -> None:
+        for key in ("shared", "git_slots"):
+            if key in self.holds:
+                raise Refusal(self.holds[key])
+
+    def _inputs(self):
+        return {str(path): stamp(_required_file(path)) for path in (
+            *self.args.direct_participant,
+            *(Path(data[key]) for data in self.direct.values() for key in ("record", "profile")),
+            self.args.requirements, self.args.observations, self.args.codex_settings,
+            self.args.record, self.args.profile, self.args.tool_wheel, self.target.home / "selection.json") if path}
+
+    def _inspect(self, *, pending_notice: bool = False):
+        from graphvon.inspection import upgrade_report
+
+        report = upgrade_report(self.checkout.root, self.target.direct().runtime, self.target.bundle,
+                                self.target.home / "selection.json", self.args.codex_settings,
+                                self.requirements, self.args.observations, _entry_identity())
+        if report["binding"] is None:
+            raise Refusal("Project inputs changed during inspection. Repeat with settled inputs.")
+        if self.exclusion:
+            state = report.get("notice", {}).get("state")
+            if not (pending_notice and state == "unknown"):
+                if (state != "not selected" or "license" in report["roles"] or "license" in report["pending"]):
+                    raise Refusal("The notice evidence disagrees with the selected Plan. Review the original inventory.")
+        return report
+
+    def _push(self):
+        from graphvon.push_installation import plan_transfer
+
+        owners = [tree for tree in self.trees.values() if read(tree.git_dir / "graphvon/push-binding.json")]
+        if not owners and not read(self.checkout.common / "hooks/pre-push"):
+            return None
+        if len(owners) != 1:
+            self.holds["pre-push"] = "Have the hook owner resolve the common launcher and its single policy binding."
+            return None
+        owner, = owners
+        try:
+            plan = plan_transfer(owner.root, owner.git_dir, owner.common, self.target.python)
+        except Refusal:
+            self.holds["pre-push"] = "Restore the active owned pre-push launcher, binding and reviewed policy."
+            return None
+        if plan["python"] == plan["target"]:
+            return None
+        if not self.args.push_owner:
+            self.holds["pre-push"] = "Coordinate every worktree and repeat with --push-owner and --coordinated."
+            return None
+        required = {"push_check.py", "push_installation.py"} | GIT_MODULES
+        if not required <= Bundle(self.target.bundle).providers(self.target.direct().runtime).keys():
+            self.holds["pre-push"] = "Select a verified release supplying the pre-push provider."
+            return None
+        return plan
+
+    def _shared(self):
+        from graphvon.transition import shared_upgrade_plan
+
+        if self.local_resume:
+            # _retained_group requires the verified executor already at
+            # the target when no earlier transfer receipt exists.
+            return None
+        pair = SharedPair(self.checkout.common)
+        if not pair.entries:
+            return None
+        python = self.args.target_shared_python
+        if not python:
+            return None
+        if self.args.coordinated and not self.args.shared_owner:
+            self.holds["shared"] = "Confirm all selected worktrees with --shared-owner and --coordinated."
+            return None
+        try:
+            plan = shared_upgrade_plan(self.checkout, self.trees, self.target.direct(), python,
+                                       self._participant, self.args.codex_settings)
+            if plan and self.direct.keys() - plan["members"].keys():
+                raise Refusal("The supplied direct participant is outside the confirmed shared membership.")
+            return plan
+        except Refusal as error:
+            self.holds["shared"] = str(error)
+            return None
+
+    def _participant(self, tree: Checkout) -> tuple[Installation, Path]:
+        if tree == self.checkout:
+            return self.target, self.target.home / "selection.json"
+        initial = self.path.parent / _scope(tree)
+        choice = _Choice.load(initial)
+        if choice.pending or choice.preparing or choice.staging or choice.retiring or read(initial.with_suffix(".upgrade")):
+            raise Refusal("Resolve the selected neighbor's pending installation before changing common hooks.")
+        home = choice.home(choice.active)
+        if data := self.direct.get(str(tree.root)):
+            if choice.saved or read(home / "pin.json"):
+                raise Refusal("A direct participant has a checkout pin. Review its recorded selection instead.")
+            record = _required_file(Path(data["record"]))
+            publication = parse_json(record.data.decode())
+            release = Release.select(publication, *_identity(publication))
+            selection = Path(data["profile"])
+            installed = Installation(initial, release, "", -1, {"bundle": data["bundle"], "python": data["python"]})
+            observed = installed.observation(selection)
+            if not self.saved:
+                _adoption_binding(tree, Bundle(installed.bundle), _git_selection(selection),
+                                  codex_settings=self.args.codex_settings, python=installed.python)
+            choice.check()
+            return replace(installed, seal=content_digest([observed, stamp(record)])), selection
+        if not read(home / "pin.json"):
+            raise Refusal("Recover the neighbor's pin or supply --direct-participant with its original verified inputs.")
+        choice.check_pin(choice.active)
+        installed = _pinned(home, -1)
+        installed.check()
+        _providers(installed, _bytes(home / "selection.json"))
+        choice.check()
+        return installed, home / "selection.json"
+
+    def check(self):
+        _current(self.checkout, self.scope["root"])
+        if (self.inputs != self._inputs() or not same_file(self.saved, read(self.path))
+                or any(_scope(tree) != self.scope["worktrees"][name] for name, tree in self.trees.items())):
+            raise Refusal("Project upgrade inputs changed. Keep all providers and review a fresh plan.")
+        if self.exclusion:
+            local = Journal(self.checkout.root, self.checkout.git_dir, recover_release=self.pending_notice)
+            if _local_notice(self.checkout, self.selection, local, self.args.requirements) != self.exclusion:
+                raise Refusal("The project notice slot or requirements changed. Keep both supplies.")
+        if self.exclusion and _method_only(self.selection):
+            _method_controls(self.checkout, self.args.codex_settings)
+        self.target.check()
+
+    def recheck(self):
+        self.check()
+        report = self._inspect(pending_notice=True) if self.pending_notice else self._inspect()
+        if (report != self.before or (not self.saved and (
+                self.plan["push"] != self._push() or self.plan["shared"] != self._shared()))):
+            raise Refusal("Project roles, providers or participants changed. Review a fresh upgrade plan.")
+        # _shared() can return None both when no transfer is needed and when
+        # verification just failed. Equality of the plans cannot distinguish this.
+        self._group_holds(report, resuming=self.resuming_group, starting=True)
+        self.require_group()
+
+    def reserve(self):
+        self.check()
+        self.require_group()
+        if not self.saved and (self.plan["push"] or self.plan["shared"]):
+            data = {**self.plan, "sha256": content_digest(self.plan)}
+            self.saved = _change(self.path, None, File(canonical_json(data).encode(), 0o600),
+                                 location="Project upgrade receipt", recheck=self.check)
+
+    def reconcile(self, choice: _Choice) -> int:
+        if self.saved or self.plan["push"] or self.plan["shared"]:
+            if not _confirm(self.args, "upgrade"):
+                return int(self.args.coordinated)
+            with writer(self.checkout.git_dir):
+                choice.check()
+                self.recheck()
+                self.reserve()
+        return self.finish(choice)
+
+    def finish(self, choice: _Choice) -> int:
+        from graphvon.push_installation import transfer
+        from graphvon.transition import transfer_shared_profiles
+
+        def current():
+            self.check()
+            choice.check()
+            choice.check_pin(choice.active)
+            if choice.pending or choice.home(choice.active) != self.target.home:
+                raise Refusal("Reconcile the pending local release before changing independent providers.")
+
+        current()
+        if self.args.coordinated:
+            self.require_group()
+        if self.plan["shared"]:
+            transfer_shared_profiles(self.checkout, self.trees, self.target.direct(), self.plan["shared"],
+                                     self._participant, self.args.codex_settings, current)
+            current()
+            self._group_holds(self._inspect(), transferred=True)
+            self.require_group()
+        if self.plan["push"]:
+            with writer(self.checkout.common):
+                transfer(self.checkout.common, self.plan["push"], recheck=current)
+        if self.args.tool_owner and self.args.coordinated:
+            current()
+            if _global_tool(self.args, selected=self.target.release, recheck=current):
+                self.holds["uv_tool"] = "Review the unchanged global command with its owner."
+        with writer(self.checkout.git_dir):
+            current()
+            _settled(self.checkout, self.target, codex_settings=self.args.codex_settings,
+                     requirements=self.args.requirements if self.exclusion or any(self.selection.handlers.values())
+                     else None)
+            result = self._inspect()
+            if self.exclusion and result["notice"].get("target_checked") is not True:
+                raise Refusal("Verify the completed local notice projection before releasing the upgrade receipt.")
+            if self.args.coordinated:
+                self._group_holds(result, transferred=bool(self.plan["shared"]))
+                self.require_group()
+            current()
+            if self.saved:
+                self.saved = _change(self.path, self.saved, None, location="Project upgrade receipt", recheck=current)
+        if self.holds:
+            result.update(complete=False, status="upgrade pending")
+        print(canonical_json({**result, "release": asdict(self.target.release), "python": str(self.target.python),
+                              "held": self.holds, "entry": _entry_identity()}))
+        return 0 if result["complete"] else 1
+
+
+def _switch_target(args, choice: _Choice, active: Release) -> tuple[Release, dict | None, File | None]:
+    """Resolve one offer, including before an unpinned installation has a reference."""
+    cached = None
+    if args.version:
+        for name in {"initial", *choice.pins}:
+            previous = active if name == choice.active else _pinned(choice.home(name), -1).release
+            if previous.version == args.version and previous.preview == args.preview:
+                cached = previous
+    if args.record:
+        trusted = _required_file(args.record)
+        record = parse_json(trusted.data.decode())
+        return Release.select(record, args.version, args.preview), record, trusted
+    if cached:
+        return cached, None, None
+    record, row = _lookup(args, active.version)
+    if row is not None and Release.select(row, active.version, row["prerelease"]) != active:
+        raise Refusal("The published identity of the active release changed. Reconcile it before switching.")
+    return Release.select(record, args.version, args.preview), record, None
+
+
+def _check_migration(checkout: Checkout, source: Installation, target: Release, selection: Selection,
+                     *, pending: bool = False) -> None:
+    """Check the entire path before preparing a manual reference or target."""
+    path = _migration_path(source.release.version, target.version)
+    if not path:
+        return
+    reverse = path[0].previous == path[1].version
+    prior, client = (target, source.release) if reverse else (source.release, target)
+    if (client.preview or prior.preview is not _DIRECT[prior.version].preview
+            or (source.release.version in _DIRECT and not _published_supply(source.release, Bundle(source.bundle)))):
+        raise Refusal("Restore the published original kit and select the stable migration client.")
+    journal = Journal(checkout.root, checkout.git_dir, recover_release=True)
+    if journal.legacy:
+        raise Refusal("Recover the original version 2 installation before migration.")
+    method = journal.entries.get("method")
+    if (pending and journal.release_change is None and method
+            and (method.version, method.revision) == (target.version, target.revision)):
+        # The journal can settle before the choice does. Never transform
+        # a published destination twice. The client verifies the real files.
+        path[-1].validate(journal.entries, selection)
+    else:
+        _migrate(path, journal.entries, selection)
+    journal.check_current()
+
+
+def _handler_requirements(args, checkout: Checkout, selected: Selection) -> Path | None:
+    """A narrow switch cannot promote a local handler to a verified project alternative."""
+    if _method_only(selected):
+        local = Journal(checkout.root, checkout.git_dir, recover_release=True)
+        if "method" not in local.entries:
+            raise Refusal("Missing original method in the adoption journal. Preserve all files and "
+                          "restore this checkout's accepted installation record before switching.")
+        local.check_current()
+        if "license" not in local.entries:
+            if (not getattr(args, "full_upgrade", False) or not args.requirements
+                    or getattr(args, "shared_python", None) or getattr(args, "target_shared_python", None)):
+                raise Refusal("Keep the project method. Verify the original installation and its notice "
+                              "with --full-upgrade --requirements before any pinned transfer.")
+            # _switch binds the notice and inventory on the current journal
+            # even during recovery. _takeover does so in _settled on the
+            # original installation before creating any directory.
+            return args.requirements
+    if not any(selected.handlers.values()):
+        return None
+    if (not getattr(args, "full_upgrade", False) or not args.requirements
+            or checkout.configured or checkout.shared or getattr(args, "shared_python", None)):
+        raise Refusal("Retain project handlers. Use a reviewed local --full-upgrade with --requirements.")
+    return args.requirements
+
+
+def _verify_project_handlers(checkout: Checkout, selected: Selection, requirements: Path,
+                             target: Installation) -> None:
+    from graphvon.inspection import project_hook_binding, upgrade_requirements
+
+    required = upgrade_requirements(requirements)
+    manifest = Bundle(target.bundle).sha
+    for event, spec in selected.handlers.items():
+        if spec is None:
+            continue
+        expected = project_hook_binding(checkout, selected, event, manifest)
+        accepted = required["alternatives"].get(event)
+        if event not in required["roles"] or not accepted or accepted["binding"] != expected:
+            raise Refusal(f"Keep the project {event} unchanged. Review its target binding {expected} "
+                          "and supply the current decision with --requirements.")
+
+
 def _switch(args, checkout: Checkout, choice: _Choice, initial_fd: int, *,
-            reference: bytes | None = None) -> int:
+            reference: bytes | None = None,
+            offer: tuple[Release, dict | None, File | None] | None = None) -> int:
     """Lock the original directory first in either direction, then additional supplies by version."""
     active = choice.active
     original = choice.initial
@@ -1909,18 +2979,25 @@ def _switch(args, checkout: Checkout, choice: _Choice, initial_fd: int, *,
         shared = parse_json(profile_data.data.decode()).get("shared_executor")
         if shared:
             shared_python = Path(shared["python"])
-    handoff = bool(settings_path or shared_python or checkout.shared)
+    full = getattr(args, "full_upgrade", False)
+    handoff = bool(settings_path or shared_python or checkout.shared or full)
 
     def controls():
         _switch_controls(checkout, original, initial_fd, handoff=handoff)
         if reference is not None and os.getxattr(initial_fd, PREPARATION) != reference:
             raise Refusal("Original manual preparation changed. Preserve both supplies and review the reference.")
 
+    material_switch = None
+
     def transition(source, target, plan=None, *, phase=None):
+        if requirements and not same_file(requirement_file, read(requirements)):
+            raise Refusal("Project handler requirements changed. Reconcile the approved selection.")
         if settings is not None and not same_file(settings, read(settings_path)):
             raise Refusal("Reviewed client inventory changed. Preview the handoff again.")
         return _transition(source, target, plan, codex_settings=settings_path,
-                           shared_python=shared_python, shared_bundle=shared_bundle, phase=phase)
+                           shared_python=shared_python, shared_bundle=shared_bundle, phase=phase,
+                           requirements=requirements,
+                           **({"material_switch": material_switch} if material_switch else {}))
 
     controls()
     choice.check_pin("initial")
@@ -1935,34 +3012,42 @@ def _switch(args, checkout: Checkout, choice: _Choice, initial_fd: int, *,
         selection = _bytes(current / "selection.json")
         if _selected(args) and selection != _requested_selection(args):
             raise Refusal("Different project selection. Omit --git and --profile to keep the recorded choice.")
-        _git_selection(current / "selection.json")
+        selected = _git_selection(current / "selection.json")
+        requirements = _handler_requirements(args, checkout, selected)
+        requirement_file = _required_file(requirements) if requirements else None
+        expected_notice = (_local_notice(checkout, selected, Journal(checkout.root, checkout.git_dir,
+                                                                    recover_release=True), requirements)
+                           if requirements else None)
+        if ((shared_python or getattr(args, "target_shared_python", None))
+                and selected.handlers != dict.fromkeys(EVENTS)):
+            raise Refusal("A shared handoff must retain exactly the supplied common pair.")
+        kept = _preserved_slots(checkout, selected)
         _providers(retained, selection)
-        if choice.pending is None or choice.preparing:
-            _settled(checkout, retained)
-        trusted = _required_file(args.record) if args.record else None
-        cached = None
-        if args.version:
-            for name in {"initial", *choice.pins}:
-                previous = _pinned(choice.home(name), -1).release
-                if previous.version == args.version and previous.preview == args.preview:
-                    cached = previous
-        if trusted:
-            record, row = parse_json(trusted.data.decode()), None
-            release = Release.select(record, args.version, args.preview)
-        elif cached:
-            record, row, release = None, None, cached
-        else:
-            record, row = _lookup(args, retained.release.version)
-            release = Release.select(record, args.version, args.preview)
-        if row is not None and Release.select(row, retained.release.version, row["prerelease"]) != retained.release:
-            raise Refusal("The published identity of the active release changed. Reconcile it before switching.")
+        recovering = full and read(original.with_suffix(".upgrade")) is not None
+        if (choice.pending is None or choice.preparing) and not recovering:
+            _settled(checkout, retained, codex_settings=settings_path, requirements=requirements)
+        release, record, trusted = offer or _switch_target(args, choice, retained.release)
+        _check_selection_reader(selected, retained.release.version)
+        _check_selection_reader(selected, release.version)
+        if trusted and not same_file(trusted, read(args.record)):
+            raise Refusal("Release record changed. Check the verified target and repeat the preview.")
         key = "initial" if release.version == first.release.version else release.version
         requested = choice.pending or choice.preparing or (choice.staging and choice.staging["release"]["version"])
         if requested and key != requested:
             raise Refusal("Finish the pending --switch with its original target and record before returning.")
+        if recovering and not choice.pending and key != active:
+            raise Refusal("Finish the recorded project upgrade with the same target before switching again.")
+        _check_migration(checkout, retained, release, selected, pending=choice.pending is not None)
         if key == active:
+            if requirements and selected.handlers and release == retained.release:
+                _verify_project_handlers(checkout, selected, requirements, retained)
             if release != retained.release:
                 raise Refusal("Conflicting identity for the current release. Keep the verified pin.")
+            if recovering:
+                # A group transfer may temporarily have no local profile.
+                # Reconcile the recorded participants before ordinary verification.
+                upgrade = _FullUpgrade(args, checkout, choice, retained)
+                return upgrade.reconcile(choice)
             with writer(checkout.git_dir):
                 controls()
                 choice.check()
@@ -1970,6 +3055,19 @@ def _switch(args, checkout: Checkout, choice: _Choice, initial_fd: int, *,
                         or (trusted and not same_file(trusted, read(args.record)))
                         or (profile and not same_file(profile, read(args.profile)))):
                     raise Refusal("Inputs changed. Check the retained selection again.")
+                if full and args.target_shared_python:
+                    # A successful transfer may have removed its receipt before
+                    # the caller received the reply. Only the exact target can
+                    # supersede the original executor arguments on a retry.
+                    active_profile = parse_json(_bytes(checkout.profile).decode())
+                    shared = active_profile.get("shared_executor")
+                    if shared and shared.get("python") == str(args.target_shared_python):
+                        from graphvon.transition import _shared_target
+
+                        executor = _shared_target(checkout, retained.direct(), args.target_shared_python)
+                        if shared != executor.locations() or active_profile.get("shared_git") != executor.git_identity():
+                            raise Refusal("Reconcile the active shared provider with the reviewed target.")
+                        shared_python, shared_bundle = args.target_shared_python, retained.bundle
                 if _returned_consumers(checkout, Bundle(retained.bundle)):
                     _verify_return(checkout, choice, retained, initial_fd, codex_settings=settings_path,
                                    shared_python=shared_python, shared_bundle=shared_bundle)
@@ -1992,13 +3090,17 @@ def _switch(args, checkout: Checkout, choice: _Choice, initial_fd: int, *,
                                 installations += (peer.direct(),)
                         current_pair = _SharedTransfer(checkout, Journal(checkout.root, checkout.git_dir),
                                                        installations, shared_python, shared_bundle)
-                    _verify_switch(checkout, retained, codex_settings=settings_path, shared_python=shared_python)
+                    _verify_switch(checkout, retained, codex_settings=settings_path, shared_python=shared_python,
+                                   requirements=requirements)
                     if shared_python:
                         current_pair.check()
                         if peer:
                             choice.check_pin(owner)
                             peer.check()
                         choice.check()
+            if full:
+                upgrade = _FullUpgrade(args, checkout, choice, retained)
+                return upgrade.reconcile(choice)
             print(canonical_json({"status": "current", "entry": _entry_identity(),
                                   "project": str(checkout.root), "release": asdict(release),
                                   "python": str(retained.python), "events": "not observed"}))
@@ -2137,7 +3239,13 @@ def _switch(args, checkout: Checkout, choice: _Choice, initial_fd: int, *,
                 raise Refusal("Approved preparation differs from its creation record. Preserve both records.")
             choice = choice.stage(None)
 
-        def check() -> None:
+        def check_supplies() -> None:
+            if _preserved_slots(checkout, selected) != kept:
+                raise Refusal("Independent Git slots changed. Review this exact switch again.")
+            if requirements and not same_file(requirement_file, read(requirements)):
+                raise Refusal("The independent requirements changed. Reconcile the original inventory.")
+            if settings is not None and not same_file(settings, read(settings_path)):
+                raise Refusal("The reviewed client inventory changed. Repeat the handoff preview.")
             choice.check()
             controls()
             choice.check_pin("initial")
@@ -2157,14 +3265,30 @@ def _switch(args, checkout: Checkout, choice: _Choice, initial_fd: int, *,
                         raise Refusal("Installation changed. Restore the approved release and review again.")
                 _providers(installation, selection)
 
+        def check() -> None:
+            check_supplies()
+            if requirements:
+                local = Journal(checkout.root, checkout.git_dir, recover_release=True)
+                if _local_notice(checkout, selected, local, requirements) != expected_notice:
+                    raise Refusal("The approved notice or local decisions changed during the handoff.")
+
         check()
+        if expected_notice and _method_only(selected):
+            # The installed console can re-enter as __main__. Use exactly
+            # the same canonical class that the in-process reader imports.
+            from graphvon.obtain import _MaterialSwitch as MaterialSwitch
+
+            if Path(sys.modules[MaterialSwitch.__module__].__file__).resolve() != Path(__file__).resolve():
+                raise Refusal("Use the same verified Graphvon installation for the entry and its material reader.")
+            material_switch = MaterialSwitch(checkout, initial_fd, active, key, source, target, requirements,
+                                             settings_path, expected_notice, check_supplies)
         plan = transition(source, target)
         if plan["status"] == "unchanged" and choice.pending == key:
-            _settled(checkout, target)
+            _settled(checkout, target, codex_settings=settings_path, requirements=requirements)
             action = "confirm the already published release"
         elif plan["status"] == "ready" and (plan["operation"] == "apply" or choice.pending == key):
             if plan["operation"] == "apply":
-                _settled(checkout, source)
+                _settled(checkout, source, codex_settings=settings_path, requirements=requirements)
             action = plan["operation"]
         else:
             raise Refusal("The release journal differs from the pins. Restore the original switch inputs.")
@@ -2174,14 +3298,17 @@ def _switch(args, checkout: Checkout, choice: _Choice, initial_fd: int, *,
         client = source if _reverse_transition(original_kit, destination_kit) else target
         entry_client = {original_kit, destination_kit} == {DIRECT_050, DIRECT_051}
         executors = {"source": str(source.python), "target": str(target.python),
-                     "transition": sys.executable if entry_client else str(client.python),
+                     "transition": sys.executable if entry_client or material_switch else str(client.python),
                      "shared": str(shared_python) if shared_python else None}
+        upgrade = _FullUpgrade(args, checkout, choice, target, local_plan=plan) if full else None
         print(canonical_json({"action": action, "source": asdict(source.release), "target": asdict(release),
                               "entry": _entry_identity(), "executors": executors,
                               "keep": [str(current), str(destination)], "plan": plan}), flush=True)
-        if not _confirm(args, "switch"):
+        if not _confirm(args, "upgrade" if full else "switch"):
             return int(args.coordinated)
 
+        if upgrade:
+            upgrade.require_group()
         # No Git lock is held while the transition writer acquires its own.
         # Keep both supply locks throughout, including in the writer process.
         with writer(checkout.git_dir):
@@ -2189,6 +3316,8 @@ def _switch(args, checkout: Checkout, choice: _Choice, initial_fd: int, *,
             if transition(source, target, phase="approved plan check") != plan:
                 raise Refusal("Switch plan changed. Review a fresh --switch preview.")
             check()
+            if upgrade:
+                upgrade.recheck()
             if choice.pending is None:
                 if fresh:
                     # Record the exact approval before creating a second pin.
@@ -2215,6 +3344,8 @@ def _switch(args, checkout: Checkout, choice: _Choice, initial_fd: int, *,
                 os.removexattr(initial_fd, PREPARATION)
                 os.fsync(initial_fd)
                 reference = None
+            if upgrade:
+                upgrade.reserve()
         if plan["status"] == "ready":
             transition(source, target, plan)
         with writer(checkout.git_dir):
@@ -2223,22 +3354,33 @@ def _switch(args, checkout: Checkout, choice: _Choice, initial_fd: int, *,
             if verified_transition["status"] != "unchanged":
                 raise Refusal("Switch incomplete. Preview the same target again before resuming Git events.")
             _verify_switch(checkout, target, codex_settings=settings_path, shared_python=shared_python,
-                           transition=verified_transition)
+                           transition=verified_transition, requirements=requirements)
+            if upgrade:
+                upgrade.confirm_local(verified_transition)
             check()
             choice = choice.save(key, None, choice.pins)
             check()
-            _settled(checkout, target)
+            if material_switch and (choice.active != key or choice.pending or choice.preparing
+                                    or choice.staging or choice.retiring):
+                raise Refusal("Keep the pins and reconcile the published project method selection.")
+            _settled(checkout, target, codex_settings=settings_path, requirements=requirements)
+            if _preserved_slots(checkout, selected) != kept:
+                raise Refusal("The upgrade changed an independent Git slot. Reconcile the result.")
+        if upgrade:
+            return upgrade.finish(choice)
         print(canonical_json({"status": "switched", "entry": _entry_identity(),
                               "project": str(checkout.root), "release": asdict(release),
                               "python": str(target.python), "events": "not observed",
                               "retained": str(source.home), "reason": "return and other consumers",
-                              "next": "Verify both Git events before resuming work."}))
+                              "next": "Verify selected Git and client roles before resuming work."}))
         return 0
 
 
-def _unchanged(args, checkout, installed, pin, selection, record, entries, *, detached: bool) -> None:
+def _unchanged(args, checkout, installed, pin, selection, record, entries, *, detached: bool,
+               kept: dict[str, str] | None = None) -> None:
     home = installed.home
-    _controls(checkout, home, detached=detached)
+    _controls(checkout, home, detached=detached, kept=kept,
+              codex_settings=getattr(args, "codex_settings", None))
     _private(home)
     if (not os.path.samestat(home.lstat(), os.fstat(installed.descriptor))
             or not same_file(pin, read(home / "pin.json"))
@@ -2250,6 +3392,83 @@ def _unchanged(args, checkout, installed, pin, selection, record, entries, *, de
     installed.check()
 
 
+def _client_retirement(checkout: Checkout, choice: _Choice, settings: Path | None,
+                       plan: dict | None = None) -> str | None:
+    """Check the surviving registrations against every pin, before removing even the first one."""
+    homes = {choice.home(choice.active), *(choice.home(key) for key in choice.pins)}
+    inventory = _required_file(settings) if settings is not None else None
+    if inventory is None:
+        paths = {"user": Path(os.environ.get("CODEX_HOME", Path.home() / ".codex")) / "hooks.json"}
+    else:
+        _, paths = _settings_paths(inventory, checkout.root)
+    # An external inventory must itself outlive the installations it describes.
+    if settings is not None and any(settings.resolve(strict=True).is_relative_to(home) for home in homes):
+        raise Refusal("Keep the reviewed Codex inventory outside every installation being retired.")
+    roots = tuple(dict.fromkeys((*checkout.roots, *Checkout.registrations(checkout.root))))
+    local = checkout.root / CODEX
+    consumers = {path for path in paths.values()} | {root / CODEX for root in roots}
+    required = {path for scope, path in paths.items() if scope not in {"user", "project"}}
+    registration = plan["items"].get("codex") if plan is not None else None
+    states = []
+    for path in sorted(consumers):
+        if any(path.resolve().is_relative_to(home) for home in homes):
+            raise Refusal("Keep client settings outside the supplies being retired.")
+        file = read(path)
+        if file is None and path in required:
+            raise Refusal("A reviewed external client source is unavailable. Keep all installations.")
+        if path == local and registration and registration["removal"] in {"delete", "restore"}:
+            # Only our own bound registration is going away. Inspect its exact
+            # predecessor too. Reuse of a user or independent source is never removal.
+            journal = Journal(checkout.root, checkout.git_dir)
+            entry = journal.entries.get("codex")
+            if (not entry or entry.owner != "graphvon" or entry.target != CODEX
+                    or entry.outcome(file) != "installed" or registration["local"] != identity(file)
+                    or registration["instance_sha256"] != stamp(file)):
+                raise Refusal("Confirm the managed Codex registration before retirement.")
+            file = entry.previous()
+            if (identity(file) != registration["prior"]
+                    or (file is None) != (registration["removal"] == "delete")):
+                raise Refusal("Cannot establish which project registration will survive withdrawal.")
+            journal.check_current()
+        if file is not None:
+            # Account for JSON-escaped command paths as well as literal references.
+            document = parse_json(file.data.decode())
+            if not isinstance(document, dict):
+                raise Refusal("Review the surviving Codex sources before retiring any release.")
+            strings = []
+            stack = [document]
+            while stack:
+                value = stack.pop()
+                if isinstance(value, dict):
+                    stack.extend(value.values())
+                elif isinstance(value, list):
+                    stack.extend(value)
+                elif isinstance(value, str):
+                    strings.append(value)
+            if any(os.fsencode(home) in file.data or any(str(home) in text for text in strings)
+                   for home in homes):
+                raise Refusal(f"A surviving client registration at {path} uses a retained installation. "
+                              "Transfer that consumer first and review the original selection.")
+        # A restored local definition has a new instance. Require its exact
+        # original content and mode. Unmodified external sources also keep their stamps.
+        states.append([str(path), identity(file), None if path == local else stamp(file)])
+    if settings is None:
+        return None
+    if not same_file(inventory, read(settings)):
+        raise Refusal("Client inventory changed while inspecting the retained supplies.")
+    return content_digest([str(settings), identity(inventory), stamp(inventory), states])
+
+
+def _check_retirement_clients(checkout: Checkout, choice: _Choice, settings: Path | None,
+                              receipt: dict) -> None:
+    recorded = receipt.get("client_inventory")
+    if "client_inventory" in receipt and (not is_digest(recorded) or settings is None):
+        raise Refusal("Restore the same reviewed --codex-settings before continuing withdrawal.")
+    observed = _client_retirement(checkout, choice, settings)
+    if recorded is not None and observed != recorded:
+        raise Refusal("The surviving client inventory changed. Preserve all remaining installations.")
+
+
 def _final_marker(home: Path, receipt: dict) -> bytes:
     # Only the empty directory can remain at this point. Bind the small
     # remainder of the receipt to this checkout, owner and directory instance.
@@ -2259,11 +3478,15 @@ def _final_marker(home: Path, receipt: dict) -> bytes:
     return canonical_json({**fields, "directory": binding}).encode()
 
 
-def _retire_choice(checkout: Checkout, choice: _Choice, anchor: int | None = None) -> int:
+def _retire_choice(checkout: Checkout, choice: _Choice, anchor: int | None = None,
+                   *, codex_settings: Path | None = None) -> int:
     """Finish only the recorded last step, under the checkout writer lock."""
     home = choice.home(choice.active)
     choice.check()
-    _controls(checkout, home, detached=True)
+    kept = (choice.retiring or {}).get("kept_slots", {})
+    _check_retirement_clients(checkout, choice, codex_settings, choice.retiring or {})
+    client_inventory = (choice.retiring or {}).get("client_inventory")
+    _controls(checkout, home, detached=True, kept=kept, codex_settings=codex_settings)
     if (choice.retiring is None or choice.active not in choice.pins
             or choice.retiring["pin"] != choice.pins[choice.active]
             or stamp(read(checkout.root / NOTICE)) != choice.retiring["notice"]
@@ -2282,14 +3505,20 @@ def _retire_choice(checkout: Checkout, choice: _Choice, anchor: int | None = Non
             descriptor = anchor if key == "initial" and anchor is not None else _hold(
                 remaining, handles, exclusive=True)
             choice.check_pin(key)
-            _controls(checkout, remaining, detached=True)
+            _controls(checkout, remaining, detached=True, kept=kept, codex_settings=codex_settings)
             installed = _pinned(remaining, descriptor)
             path = remaining / "retirement.json"
             if read(path):
                 receipt = _record(remaining, path.name)
                 reviewed = _inventory(descriptor, receipt=receipt)
                 installed.check()
-                if (set(receipt) != {"instance", "release", "selection", "notice", "removal_id", "entries"}
+                fields = {"instance", "release", "selection", "notice", "removal_id", "entries"}
+                if kept:
+                    fields.add("kept_slots")
+                if client_inventory:
+                    fields.add("client_inventory")
+                if (receipt.get("client_inventory") != client_inventory
+                        or set(receipt) != fields or receipt.get("kept_slots", {}) != kept
                         or receipt.get("release") != asdict(installed.release)
                         or receipt.get("selection") != digest(_bytes(remaining / "selection.json"))
                         or receipt.get("notice") != choice.retiring["notice"]
@@ -2303,25 +3532,29 @@ def _retire_choice(checkout: Checkout, choice: _Choice, anchor: int | None = Non
                     "release": asdict(installed.release),
                     "selection": digest(_bytes(remaining / "selection.json")),
                     "notice": choice.retiring["notice"], "removal_id": choice.retiring["removal_id"],
+                    **({"kept_slots": kept} if kept else {}),
+                    **({"client_inventory": client_inventory} if client_inventory else {}),
                     "entries": reviewed,
                 })
+            _check_retirement_clients(checkout, choice, codex_settings, receipt)
             following = choice.save(key, None, pins)
             return _finish(checkout, remaining, descriptor, receipt, reviewed, following, anchor,
-                           locked=True)
+                           locked=True, codex_settings=codex_settings)
     choice.save("initial", None, {})
     print(canonical_json({"status": "retired", "directory": str(home)}))
     return 0
 
 
 def _finish(checkout: Checkout, home: Path, fd: int, receipt: dict, reviewed: dict, choice: _Choice,
-            anchor: int | None = None, *, locked: bool = False) -> int:
+            anchor: int | None = None, *, locked: bool = False, codex_settings: Path | None = None) -> int:
     # The installed process has exited. Hold the native adoption writer lock
     # through the last inspection and release, including an interrupted retry.
     with ExitStack() as lock:
         if not locked:
             lock.enter_context(writer(checkout.git_dir))
         choice.check()
-        _controls(checkout, home, detached=True)
+        _check_retirement_clients(checkout, choice, codex_settings, receipt)
+        _controls(checkout, home, detached=True, kept=receipt.get("kept_slots"), codex_settings=codex_settings)
         _private(home)
         notice = read(checkout.root / NOTICE)
         if (not os.path.samestat(home.lstat(), os.fstat(fd)) or not notice
@@ -2338,6 +3571,7 @@ def _finish(checkout: Checkout, home: Path, fd: int, receipt: dict, reviewed: di
                 choice.check_pin(choice.active)
                 if _marker(fd) is None:
                     _mark(fd, final)
+                _check_retirement_clients(checkout, choice, codex_settings, receipt)
                 _inventory(fd, receipt=receipt, release=reviewed)
             if (os.listdir(fd) != ["retirement.json"] or receipt != _record(home, "retirement.json")
                     or not os.path.samestat(home.lstat(), os.fstat(fd))):
@@ -2358,7 +3592,7 @@ def _finish(checkout: Checkout, home: Path, fd: int, receipt: dict, reviewed: di
                 raise Refusal("Changed final retirement evidence. Keep the remaining directory.")
         home.rmdir()
         if choice.retiring is not None:
-            return _retire_choice(checkout, choice, anchor)
+            return _retire_choice(checkout, choice, anchor, codex_settings=codex_settings)
     print(canonical_json({"status": "retired", "directory": str(home)}))
     return 0
 
@@ -2377,15 +3611,23 @@ def _confirm(args, decision: str) -> bool:
 
 def _resume(args, checkout, home, fd, record, selection, choice) -> int:
     """Only an attributed receipt from a completed withdrawal permits a partial inventory."""
-    _controls(checkout, home, detached=True)
+    if fd is not None and _WITHDRAWAL in os.listdir(fd):
+        if choice.retiring is not None:
+            raise Refusal("Conflicting local and switched retirement evidence. Keep both records.")
+        return _complete_local_withdrawal(args, checkout, _pinned(home, fd), selection, record, choice)
+    # Old withdrawals have no such field and still require all local slots free.
     fields = {"instance", "release", "selection", "notice", "removal_id"}
+
+    def retirement_fields(data: dict) -> set[str]:
+        return fields | ({"kept_slots", "client_inventory"} & data.keys())
+
     if choice.retiring is not None:
         proof = choice.retiring
-        if (set(proof) != fields | {"directory", "pin"} or not is_digest(proof["directory"])
+        if (set(proof) != retirement_fields(proof) | {"directory", "pin"} or not is_digest(proof["directory"])
                 or choice.active not in choice.pins or proof["pin"] != choice.pins[choice.active]
                 or (choice.active != "initial" and choice.active != proof["release"]["version"])):
             raise Refusal("Unconfirmed final retirement record. Preserve the original choice and receipt.")
-        receipt = {key: proof[key] for key in fields}
+        receipt = {key: proof[key] for key in retirement_fields(proof)}
         if fd is None:
             if missing_parents(home / "pin.json") != [home]:
                 raise Refusal("Retired directory changed. Preserve all names and inspect the original location.")
@@ -2399,7 +3641,7 @@ def _resume(args, checkout, home, fd, record, selection, choice) -> int:
         if marker is None:
             raise Refusal("Empty directory without retirement evidence. Preserve it for the owner.")
         receipt = parse_json(marker.decode())
-        if not isinstance(receipt, dict) or set(receipt) != fields | {"directory"}:
+        if not isinstance(receipt, dict) or set(receipt) != retirement_fields(receipt) | {"directory"}:
             raise Refusal("Unknown directory attribute. Preserve it for the owner.")
         del receipt["directory"]
         if marker != _final_marker(home, receipt):
@@ -2407,13 +3649,24 @@ def _resume(args, checkout, home, fd, record, selection, choice) -> int:
         size = len(marker)
     else:
         receipt = _record(home, "retirement.json")
-        if (set(receipt) != fields | {"entries"}
+        if (set(receipt) != retirement_fields(receipt) | {"entries"}
                 or not {"selection.json", "pin.json"} <= receipt["entries"].keys()):
             raise Refusal("Unrecognized retirement inventory. Preserve the remaining objects.")
         size = (home / "retirement.json").stat().st_size
     if (not all(is_digest(receipt[k]) for k in ("instance", "removal_id", "notice"))
             or receipt["selection"] != digest(selection)):
         raise Refusal("Unrecognized retirement evidence. Retain it and check the original selection.")
+    kept = receipt.get("kept_slots", {})
+    if kept:
+        # Require the exact original selection even if its private copy is gone.
+        path = args.profile if args.profile else home / "selection.json"
+        if _bytes(path) != selection or _preserved_slots(checkout, _git_selection(path)) != kept:
+            raise Refusal("Restore the original --profile and independently retained Git slots.")
+    settings = getattr(args, "codex_settings", None)
+    if settings is None and parse_json(selection.decode()).get("codex", True):
+        raise Refusal("Repeat withdrawal with the reviewed client inventory for this selection.")
+    _check_retirement_clients(checkout, choice, settings, receipt)
+    _controls(checkout, home, detached=True, kept=kept, codex_settings=settings)
     release = Release(**receipt["release"])
     if (release.preview is not args.preview or (args.version and release.version != args.version)
             or (record is not None and Release.select(record, args.version, args.preview) != release)):
@@ -2441,19 +3694,39 @@ def _resume(args, checkout, home, fd, record, selection, choice) -> int:
             or (fd is not None and _inventory(fd, receipt=receipt) != entries)
             or (args.record and parse_json(_bytes(args.record).decode()) != record)):
         raise Refusal("Inputs changed. Preserve the remaining files and inspect them again.")
+    _check_retirement_clients(checkout, choice, settings, receipt)
     if fd is None:
         with writer(checkout.git_dir):
-            return _retire_choice(checkout, choice, getattr(args, "_anchor", None))
-    return _finish(checkout, home, fd, receipt, entries, choice, getattr(args, "_anchor", None))
+            return _retire_choice(checkout, choice, getattr(args, "_anchor", None), codex_settings=settings)
+    return _finish(checkout, home, fd, receipt, entries, choice, getattr(args, "_anchor", None),
+                   codex_settings=settings)
 
 
-def _require_removal_report(checkout: Checkout, home: Path, plan: dict) -> None:
+def _removal_location(checkout: Checkout, plan: dict, key: str, settings: Path | None) -> Path:
+    item = plan["items"][key]
+    if key == "codex" and item.get("owner") == "project":
+        # The recovery record names a role. Resolve the exact reviewed client source.
+        client = plan.get("client")
+        if not settings or not client or client["action"] != "reuse":
+            raise Refusal("Reconcile the selected client and its original inventory before withdrawal.")
+        _, paths = _settings_paths(_required_file(settings), checkout.root)
+        return paths[client["source"]]
+    return checkout.destination(key, relative(item["target"]))
+
+
+def _require_removal_report(checkout: Checkout, home: Path, plan: dict,
+                            settings: Path | None = None) -> None:
     """Check removal evidence against the selected destinations before offering approval."""
     order = plan.get("removal_order")
     items = plan.get("items")
     recovery = ("Keep the pin and private installation. "
                 "Review graphvon.adopt plan with its venv/bin/python, bundle and selection.json.")
-    if (not isinstance(items, dict) or not {"license", "profile", *EVENTS} <= items.keys()
+    selected = _git_selection(home / "selection.json")
+    if isinstance(items, dict) and "license" not in items:
+        raise Refusal("The current retirement record cannot attest a notice exclusion. "
+                      "Preserve the installation and original files. Reconcile removal with the checkout owner.")
+    targets = _targets(selected)
+    if (not isinstance(items, dict) or targets.keys() != items.keys()
             or not is_digest(plan.get("removal_id"))
             or not isinstance(order, list) or not all(isinstance(key, str) and key in items for key in order)
             or len(order) != len(set(order))
@@ -2464,22 +3737,15 @@ def _require_removal_report(checkout: Checkout, home: Path, plan: dict) -> None:
         raise Refusal("The recorded client lacks a complete removal report for --withdraw or --rebind. "
                       f"Check removal_order and file identities. {recovery}")
     # After manual removal, two different absent paths have the same null identity.
-    selected = Selection.load(home / "selection.json", None)
-    targets = {
-        "license": NOTICE, "method": selected.method,
-        **{f"template:{name}": path for name, path in selected.templates.items()},
-        **{f"skill:{name}": path for name, path in selected.skills.items()},
-    }
-    if selected.codex:
-        targets["codex"] = CODEX
-    if items.keys() - {*EVENTS, "profile"} != targets.keys():
-        raise Refusal(f"The removal report differs from the selected materials. {recovery}")
+    # The report includes effective shared slots even though the local journal
+    # does not. Only the adoption owner can remove a supplied slot.
     for key, target in targets.items():
         item = items[key]
         try:
             if relative(item.get("target")) != target:
                 raise Refusal("The target differs from the recorded selection.")
-            current = read(checkout.root / target)
+            path = _removal_location(checkout, plan, key, settings)
+            current = read(path)
         except Refusal as error:
             raise Refusal(f"Invalid target for {key} in the removal report. {error} {recovery}") from error
         if ((current is None and (key == "license" or item["removal"] != "unmanaged"))
@@ -2487,17 +3753,234 @@ def _require_removal_report(checkout: Checkout, home: Path, plan: dict) -> None:
             raise Refusal(f"Unconfirmed file identity for {key} in the removal report. {recovery}")
 
 
+_WITHDRAWAL = "withdrawal.json"
+
+
+def _first_local(checkout, installed, choice, selection):
+    """The first entry-owned stable Git-only installation, with no other pins."""
+    return (installed.release.version == "0.6.1" and installed.release.preview is False
+            and installed.manual is None and choice == _Choice(installed.home, "initial", None, {}, None)
+            and installed.home.name == _scope(checkout) and not checkout.configured
+            and not checkout.shared and checkout.git_dir == checkout.common
+            and checkout.roots == (checkout.root,) and selection == canonical_json(GIT_ONLY).encode())
+
+
+def _local_removal_basis(checkout, installed, results, removal_id, entries, *, before=None):
+    """Compare expected and actual effects on the same five independently resolved paths."""
+    home = installed.home
+    selection = _bytes(home / "selection.json")
+    choice = _Choice.load(home)
+    if (not _first_local(checkout, installed, choice, selection) or not is_digest(removal_id)
+            or not isinstance(results, dict) or set(results) != {"license", "method", "profile", *EVENTS}
+            or any(results[k] != "delete" for k in ("profile", *EVENTS))
+            or results["license"] != "retain Graphvon notice"
+            or results["method"] not in ("delete", "retain project content", "hand off to project")):
+        raise Refusal("Unrecognized local withdrawal. Keep the installation and inspect the original plan.")
+    targets = _targets(_git_selection(home / "selection.json"))
+    if targets.keys() != results.keys():
+        raise Refusal("Local withdrawal selection changed. Keep the original inputs.")
+    observed = {}
+    for key, target in targets.items():
+        path = checkout.destination(key, relative(target))
+        file = read(path)
+        if before is not None:
+            item = before[key]
+            if (not file or item["target"] != target or item["local"] != identity(file)
+                    or item["instance_sha256"] != stamp(file) or results[key] != item["removal"]):
+                raise Refusal("The reviewed project input changed before withdrawal.")
+            if results[key] == "delete":
+                file = None
+        if (results[key] == "delete") != (file is None):
+            raise Refusal("Unexpected local removal effect. Preserve project files and both records.")
+        observed[key] = [str(path), identity(file), stamp(file)]
+    return {"scope": _scope(checkout), "pin": _pin_identity(home), "results": results,
+            "readback": content_digest(observed), "notice": observed["license"][2],
+            "selection": digest(selection), "release": asdict(installed.release),
+            "removal_id": removal_id, "entries": entries}
+
+
+def _read_local_result(home, name):
+    path = home / name
+    inspect_destination(path, "Local withdrawal evidence")
+    current = _required_file(path)
+    value = _record(home, name)
+    if (current.mode != 0o600 or not is_digest(value.get("instance"))
+            or not same_file(current, read(path))):
+        raise Refusal("Unconfirmed withdrawal evidence. Keep the private supply for its owner.")
+    return current, value
+
+
+def _check_local_result(checkout, installed, basis, *, answer=None, terminal=None):
+    """Check the full supply and retained project effects before releasing any name."""
+    home, fd = installed.home, installed.descriptor
+    _private(home)
+    expected = installed.names
+    for name, material in ((_WITHDRAWAL, answer), ("retirement.json", terminal)):
+        if material is not None:
+            expected.add(name)
+            if not same_file(material, read(home / name)):
+                raise Refusal("Withdrawal evidence changed during verification. Preserve both records.")
+    if (not os.path.samestat(os.fstat(fd), home.lstat()) or set(os.listdir(fd)) != expected
+            or _pinned(home, fd) != installed or PREPARATION in os.listxattr(fd)):
+        raise Refusal("Reconcile the original installation, its pin and withdrawal evidence.")
+    _controls(checkout, home, detached=True)
+    _client_retirement(checkout, _Choice.load(home), None)
+    installed.check()
+    entries = _inventory(fd, withdrawing=True, withdrawal=(home, answer) if answer is not None else None)
+    observed = _local_removal_basis(checkout, installed, basis["results"], basis["removal_id"], entries)
+    if observed != basis or set(os.listdir(fd)) != expected:
+        raise Refusal("Withdrawal effects differ from the confirmed selection. Preserve the supply.")
+
+
+def _remove_local_and_record(plan, home, fd, approved):
+    """Selected interpreter only. Do not publish intent or treat pipe output as a receipt."""
+    checkout = Checkout.discover(Path.cwd())
+    installed = _pinned(home, fd)
+    if (not os.path.samestat(home.lstat(), os.fstat(fd)) or installed.python != Path(sys.executable)
+            or installed.bundle != plan.bundle.folder or plan.profile != home / "selection.json"
+            or plan.checkout != checkout or not is_digest(approved)):
+        raise Refusal("The local withdrawal executor or its installation changed.")
+    _private(home)
+    installed.check()
+    preview = plan.verify()
+    if (preview["status"] != "prepared" or preview["unmapped"]
+            or set(preview["removal_order"]) != preview["items"].keys()):
+        raise Refusal("Require the original complete withdrawal plan.")
+    _require_removal_report(checkout, home, preview)
+    expected = {k: item["removal"] for k, item in preview["items"].items()}
+    basis = _local_removal_basis(checkout, installed, expected, preview["removal_id"],
+                                 _inventory(fd, withdrawing=True), before=preview["items"])
+    if content_digest(basis) != approved or set(os.listdir(fd)) != installed.names:
+        raise Refusal("The approved withdrawal no longer matches the selected installation.")
+    _controls(checkout, home, detached=False)
+    _client_retirement(checkout, _Choice.load(home), None, preview)
+    result = plan.change("remove", basis["removal_id"], coordinated=True)
+    if (result.get("status") != "done" or result["blocked"] or result["unmapped"]
+            or result["results"] != expected):
+        raise Refusal("Withdrawal incomplete. Preserve the original supply and reconcile the journal.")
+    with writer(checkout.git_dir):
+        _check_local_result(checkout, installed, basis)
+        proof = _save_record(home, fd, _WITHDRAWAL, {**basis, "status": "done"})
+        answer, observed = _read_local_result(home, _WITHDRAWAL)
+        if observed != proof:
+            raise Refusal("Unconfirmed local withdrawal record. Preserve all remaining files.")
+        _check_local_result(checkout, installed, basis, answer=answer)
+    return {"result": result, "proof": content_digest(proof)}
+
+
+def _complete_local_withdrawal(args, checkout, installed, selection, record, choice, *, live=None):
+    """Consume only the selected writer's positive result, then enter ordinary retirement."""
+    home, fd = installed.home, installed.descriptor
+    if (not _first_local(checkout, installed, choice, selection)
+            or getattr(args, "codex_settings", None) or getattr(args, "shared_python", None)
+            or installed.release.preview is not args.preview
+            or (args.version and args.version != installed.release.version)
+            or (record is not None and Release.select(record, args.version, args.preview) != installed.release)):
+        raise Refusal("Repeat the original local withdrawal with its exact release and selection.")
+    answer, proof = _read_local_result(home, _WITHDRAWAL)
+    if proof.get("status") != "done" or (live is not None and content_digest(proof) != live):
+        raise Refusal("No confirmed local result. Preserve the installation for its owner.")
+    basis = {k: v for k, v in proof.items() if k not in ("instance", "status")}
+    data = {k: basis[k] for k in ("release", "selection", "notice", "removal_id", "entries")}
+    path = home / "retirement.json"
+    terminal = read(path)
+    if live is not None and terminal is not None:
+        raise Refusal("An unexpected final receipt already exists. Preserve both records.")
+
+    def check():
+        choice.check()
+        if ((_selected(args) and _requested_selection(args) != selection)
+                or (args.record and parse_json(_bytes(args.record).decode()) != record)
+                or not same_file(answer, read(home / _WITHDRAWAL))
+                or not same_file(terminal, read(path))):
+            raise Refusal("Withdrawal inputs changed. Preserve the original selection and records.")
+        _check_local_result(checkout, installed, basis, answer=answer, terminal=terminal)
+        if terminal is not None:
+            file, receipt = _read_local_result(home, path.name)
+            if not same_file(file, terminal) or receipt != {**data, "instance": receipt["instance"]}:
+                raise Refusal("Conflicting retirement evidence. Keep both records for reconciliation.")
+        if not same_file(answer, read(home / _WITHDRAWAL)) or not same_file(terminal, read(path)):
+            raise Refusal("Withdrawal evidence changed during readback.")
+
+    if live is None:
+        with writer(checkout.git_dir):
+            check()
+        print(canonical_json({**_resources(home, data["entries"]), "status": "confirmed local withdrawal",
+                              "release": data["release"], "removal_id": data["removal_id"],
+                              "action": "finish only the verified private retirement"}), flush=True)
+        if not _confirm(args, "finish"):
+            return int(args.coordinated)
+    with writer(checkout.git_dir):
+        check()
+        if terminal is None:
+            _save_record(home, fd, path.name, data)
+            terminal = _required_file(path)
+            check()
+        receipt = _record(home, path.name)
+        _change(home / _WITHDRAWAL, answer, None, location="Confirmed local withdrawal", recheck=check)
+        return _finish(checkout, home, fd, receipt, data["entries"], choice,
+                       getattr(args, "_anchor", None), locked=True)
+
+
+def _run_local_removal(args, checkout, installed, plan, pin, selection, record, entries, choice):
+    home = installed.home
+    package = installed.direct().runtime.package
+    module = package / "obtain.py"
+    if ("obtain.py" not in Bundle(installed.bundle).providers(installed.direct().runtime)
+            or _bytes(module) != Path(__file__).read_bytes()):
+        raise Refusal("Use the matching verified 0.6.1 entry for this local withdrawal.")
+    expected = {key: item["removal"] for key, item in plan["items"].items()}
+    basis = _local_removal_basis(checkout, installed, expected, plan["removal_id"], entries,
+                                 before=plan["items"])
+    with ExitStack() as children:
+        process, fresh = installed.inspect(children, "remove", checkout=checkout, coordinated=True)
+        if fresh["status"] != "prepared" or fresh["removal_id"] != plan["removal_id"]:
+            raise Refusal("Review the changed withdrawal plan with its owner.")
+        choice.check()
+        _unchanged(args, checkout, installed, pin, selection, record, entries, detached=False)
+        answer, _ = process.communicate((content_digest(basis) + "\n").encode(), timeout=240)
+        if process.returncode:
+            raise Refusal("Withdrawal outcome unknown. Preserve the supply and review --withdraw before retrying.")
+        response = parse_json(answer.decode())
+    result = response["result"]
+    if (result.get("status") != "done" or result["blocked"] or result["unmapped"]
+            or result["results"] != expected or not is_digest(response.get("proof"))):
+        raise Refusal("Unconfirmed withdrawal result. Preserve the supply and reconcile all effects.")
+    print(canonical_json(result), flush=True)
+    return _complete_local_withdrawal(args, checkout, installed, selection, record, choice,
+                                      live=response["proof"])
+
+
 def _withdraw(args, checkout, installed, bundle, plan, pin, selection, record, entries, choice) -> int:
     home = installed.home
-    _pair(checkout, installed, bundle)
+    selected = _git_selection(home / "selection.json")
+    if "license" not in plan["items"] or "license" not in Journal(checkout.root, checkout.git_dir).entries:
+        raise Refusal("Withdrawal cannot retain an unproved notice. Preserve the pin and review the original record.")
+    _pair(checkout, installed, bundle, selected)
+    kept = _preserved_slots(checkout, selected)
+    settings = getattr(args, "codex_settings", None)
+    locations = {k: _removal_location(checkout, plan, k, settings) for k in plan["items"]}
+    settings_file = _required_file(settings) if settings else None
+    client_inventory = _client_retirement(checkout, choice, settings, plan)
+    if kept:
+        # A retained event is never invoked or removed by the entry. Protect
+        # every supply it might still refer to before detaching anything.
+        supplies = {home, *(choice.home(key) for key in choice.pins)}
+        for name in kept:
+            data = _required_file(checkout.slots[name]).data
+            if any(os.fsencode(path) in data for path in supplies):
+                raise Refusal("An independent handler still uses a retained installation. Keep both.")
     items = plan["items"]
     notice = read(checkout.root / NOTICE)
     if ("instance" not in _record(home, "pin.json") or not notice
             or plan.get("status") != "prepared" or not is_digest(plan.get("removal_id"))
             or set(plan["removal_order"]) != items.keys()
-            or items["profile"]["removal"] != "delete"
-            or any(items[k]["removal"] not in {"delete", "withdraw selection and retain shared pair"}
-                   for k in EVENTS)
+            or (selected.needs_profile and items["profile"]["removal"] != "delete")
+            or any((items[k]["removal"] != "retain project content"
+                    or items[k]["owner"] != "project" or k not in kept)
+                   if spec is not None else
+                   items[k]["removal"] not in {"delete", "withdraw selection and retain shared pair"}
+                   for k, spec in selected.handlers.items())
             or items["license"]["removal"] != "retain Graphvon notice"
             or any(item["removal"] not in {"delete", "restore", "retain project content", "hand off to project",
                                            "retain Graphvon notice", "withdraw selection and retain shared pair"}
@@ -2512,7 +3995,14 @@ def _withdraw(args, checkout, installed, bundle, plan, pin, selection, record, e
         return int(args.coordinated)
     choice.check()
     _unchanged(args, checkout, installed, pin, selection, record, entries, detached=False)
-    _pair(checkout, installed, bundle)
+    _pair(checkout, installed, bundle, selected)
+    if (kept != _preserved_slots(checkout, selected)
+            or settings and not same_file(settings_file, read(settings))
+            or _client_retirement(checkout, choice, settings, plan) != client_inventory):
+        raise Refusal("The selected settings or independent slots changed before removal.")
+    if (_first_local(checkout, installed, choice, selection) and not settings
+            and not getattr(args, "shared_python", None) and not getattr(args, "shared_owner", False)):
+        return _run_local_removal(args, checkout, installed, plan, pin, selection, record, entries, choice)
     command = [installed.python, "-I", "-B", "-m", "graphvon.adopt", "remove",
                "--bundle", installed.bundle, "--profile", home / "selection.json",
                "--plan", plan["removal_id"], "--coordinated"]
@@ -2536,18 +4026,23 @@ def _withdraw(args, checkout, installed, bundle, plan, pin, selection, record, e
     for key, item in items.items():
         if key not in (*EVENTS, "profile"):
             if item["removal"] == "restore":
-                if identity(read(checkout.root / relative(item["target"]))) != item["prior"]:
+                if identity(read(locations[key])) != item["prior"]:
                     raise Refusal("Project restoration differs from the original contents. Preserve the supply.")
                 continue
             expected = None if item["removal"] == "delete" else item["instance_sha256"]
-            if stamp(read(checkout.root / relative(item["target"]))) != expected:
+            if stamp(read(locations[key])) != expected:
                 raise Refusal("Project handoff changed. Preserve the private supply and review the files.")
-    _unchanged(args, checkout, installed, pin, selection, record, entries, detached=True)
+    _unchanged(args, checkout, installed, pin, selection, record, entries, detached=True, kept=kept)
+    if _client_retirement(checkout, choice, settings) != client_inventory:
+        raise Refusal("Surviving Codex settings changed after removal. Keep all release supplies.")
     receipt = _save_record(home, installed.descriptor, "retirement.json", {
         "release": asdict(installed.release), "selection": digest(selection), "notice": notice.stamp,
+        **({"kept_slots": kept} if kept else {}),
+        **({"client_inventory": client_inventory} if client_inventory else {}),
         "removal_id": plan["removal_id"], "entries": entries,
     })
-    return _finish(checkout, home, installed.descriptor, receipt, entries, choice, getattr(args, "_anchor", None))
+    return _finish(checkout, home, installed.descriptor, receipt, entries, choice, getattr(args, "_anchor", None),
+                   codex_settings=settings)
 
 
 def _run(args) -> int:
@@ -2567,6 +4062,9 @@ def _run(args) -> int:
         fd = None if initial in missing else _hold(initial, handles, exclusive=exclusive)
         args._anchor = fd
         choice = _Choice.load(initial)
+        if (not getattr(args, "full_upgrade", False) and (switch or exclusive or getattr(args, "apply", False))
+                and read(initial.with_suffix(".upgrade")) is not None):
+            raise Refusal("A project upgrade is pending. Reconcile --full-upgrade with its original inputs first.")
         finalizing = choice.retiring is not None
         if finalizing and not getattr(args, "withdraw", False):
             raise Refusal("Retirement interrupted. Use --withdraw with the original release and selection.")
@@ -2785,11 +4283,13 @@ def _tool_wheel(path: Path, release: Release, tools: Path, cache: Path) -> File:
     return wheel
 
 
-def _global_tool(args) -> int:
+def _global_tool(args, *, selected: Release | None = None, recheck=None) -> int:
     """Let uv own the global command; project supplies remain separately selected."""
     trusted = _required_file(args.record) if args.record else None
     record = parse_json(trusted.data.decode()) if trusted else _lookup(args)[0]
     release = Release.select(record, args.version, args.preview)
+    if selected is not None and release != selected:
+        raise Refusal("Global tool inputs differ from the one selected project release.")
     entry = _entry_identity()
     cache = Path(os.environ.get("UV_CACHE_DIR") or
                  Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "uv")
@@ -2816,6 +4316,8 @@ def _global_tool(args) -> int:
         print(canonical_json({"status": "global tool current", "entry": entry, "release": asdict(release),
                               "python": str(environment / "bin/python"), "action": "unchanged"}))
         return 0
+    if selected and (Path(sys.prefix).is_relative_to(environment) or Path(__file__).resolve().is_relative_to(environment)):
+        raise Refusal("Use an independent verified entry before replacing this running global tool.")
     _unused(None, environment)
     archive = release.obtain(record.get("assets", []), args.offline)
     with tempfile.TemporaryDirectory(prefix="graphvon-tool-") as directory:
@@ -2844,6 +4346,8 @@ def _global_tool(args) -> int:
         release.unpack(archive, bundle.folder, True)
         _unused(None, environment)
         check_source()
+        if recheck:
+            recheck()
         try:
             subprocess.run(command, cwd=scratch, env=env, check=True, timeout=240)
         except (OSError, subprocess.SubprocessError, KeyboardInterrupt) as error:
@@ -2937,12 +4441,22 @@ def _takeover(args, checkout: Checkout, choice: _Choice, missing: list[Path], *,
             raise Refusal("Unsettled obtain records. Restore the original selection before takeover.")
     record = _required_file(args.from_record)
     data = parse_json(record.data.decode())
-    release = Release.select(data, "", True)
-    if release.version not in _DIRECT:
+    version, _ = _identity(data)
+    if version not in _DIRECT:
         raise Refusal("Select the exact published direct installation for " + ", ".join(_DIRECT) + ".")
+    release = Release.select(data, version, _DIRECT[version].preview)
     profile = _required_file(args.profile)
+    selected = _git_selection(args.profile)
+    _check_selection_reader(selected, release.version)
+    requirements = _handler_requirements(args, checkout, selected)
+    if ((getattr(args, "shared_python", None) or getattr(args, "target_shared_python", None))
+            and selected.handlers != dict.fromkeys(EVENTS)):
+        raise Refusal("Keep the selected local controls. A common handoff requires the supplied pair.")
     python = args.from_python
     if python is None:
+        if ("pre-commit" not in selected.handlers or selected.handlers["pre-commit"] is not None
+                or checkout.configured or checkout.shared):
+            raise Refusal("Supply the original --from-python. Do not infer it from an independent hook.")
         # Discover only the exact supplied private launcher grammar. Shared
         # executors do not establish the manual project's local interpreter.
         lines = _bytes(checkout.slots["pre-commit"]).decode().splitlines()
@@ -2956,7 +4470,10 @@ def _takeover(args, checkout: Checkout, choice: _Choice, missing: list[Path], *,
     # Verify original providers and the actual v2 journal before creating any
     # directory or starting an installer. An empty adoption is never a source.
     observed = source.observation(args.profile)
-    binding = _settled(checkout, source, args.profile)
+    binding = _settled(checkout, source, args.profile, codex_settings=args.codex_settings, requirements=requirements)
+    offer = _switch_target(args, choice, release)
+    _check_selection_reader(selected, offer[0].version)
+    _check_migration(checkout, source, offer[0], selected)
     print(canonical_json({"preparation": {
         "owner_uid": os.geteuid(), "directory": str(choice.initial),
         "lifetime": "Temporary reference until approval, retained for return after switching. "
@@ -2993,7 +4510,8 @@ def _takeover(args, checkout: Checkout, choice: _Choice, missing: list[Path], *,
             _change(choice.initial / "selection.json", saved, None, location="Manual selection")
 
         if (source.observation(args.profile) != observed
-                or _settled(checkout, source, args.profile) != binding
+                or _settled(checkout, source, args.profile, codex_settings=args.codex_settings,
+                            requirements=requirements) != binding
                 or not same_file(record, read(args.from_record))
                 or not same_file(profile, read(args.profile))
                 or not same_file(saved, read(choice.initial / "selection.json"))
@@ -3012,7 +4530,7 @@ def _takeover(args, checkout: Checkout, choice: _Choice, missing: list[Path], *,
         print(canonical_json({"action": "take over the confirmed manual selection",
                               "python": str(source.python), "bundle": str(source.bundle),
                               "ownership": "Original supplies remain independently owned."}), flush=True)
-        return _switch(args, checkout, choice, fd, reference=marker)
+        return _switch(args, checkout, choice, fd, reference=marker, offer=offer)
 
 
 def _entry(args, checkout, home, descriptor, missing, choice) -> int:
@@ -3042,7 +4560,9 @@ def _entry(args, checkout, home, descriptor, missing, choice) -> int:
     if lifecycle:
         if fresh and choice.retiring is None:
             if withdraw and not (read(journal) or read(checkout.profile)):
-                _controls(checkout, home, detached=True)
+                kept = _preserved_slots(checkout, _git_selection(args.profile)) if args.profile else {}
+                _controls(checkout, home, detached=True, kept=kept,
+                          codex_settings=getattr(args, "codex_settings", None))
                 print(canonical_json({"status": "no checkout pin", "action": "nothing removed"}))
                 return 0
             raise Refusal("No matching private installation. Check the original checkout and Git directory.")
@@ -3072,7 +4592,7 @@ def _entry(args, checkout, home, descriptor, missing, choice) -> int:
             installed = _prepare(args, pending, record, selection, cache)
         else:
             names = set(os.listdir(descriptor))
-            if "retirement.json" in names or (withdraw and not names):
+            if _WITHDRAWAL in names or "retirement.json" in names or (withdraw and not names):
                 if not withdraw:
                     raise Refusal("Retirement interrupted. Inspect the remaining supply with --withdraw.")
                 return _resume(args, checkout, home, descriptor, record, selection, choice)
@@ -3080,8 +4600,10 @@ def _entry(args, checkout, home, descriptor, missing, choice) -> int:
                 raise Refusal("Retirement interrupted. Preserve the installation and review --withdraw.")
             if names != _pinned(home, descriptor).names:
                 raise Refusal("Unexpected private inventory. Preserve all names and reconcile their owners.")
-            if not rebind and (not read(journal) or not read(checkout.profile)):
-                raise Refusal("Incomplete adoption. Inspect the retained installation and journal. "
+            retained_selection = _git_selection(home / "selection.json")
+            if not rebind and (not read(journal) or (read(checkout.profile) is not None) != retained_selection.needs_profile):
+                raise Refusal("Incomplete adoption. Preserve the pin and check the surviving files with the "
+                              "owner. Missing bindings alone cannot establish removal or authorize cleanup. "
                               "Only after confirmed full manual withdrawal review --rebind with --record.")
             installed = _retained(args, home, record, selection, descriptor)
             installed.check()
@@ -3101,10 +4623,14 @@ def _entry(args, checkout, home, descriptor, missing, choice) -> int:
                                       "entry": _entry_identity(), "project": str(checkout.root),
                                       "python": str(installed.python),
                                       "verification": "retained newer transition client"}), flush=True)
-                return _pre_commit(descriptor) if args.apply else 0
+                return (_pre_commit(descriptor) if args.apply and
+                        retained_selection.handlers.get("pre-commit", False) is None else 0)
+            if withdraw and "license" not in Journal(checkout.root, checkout.git_dir).entries:
+                raise Refusal("No established notice binding for retirement. Keep the installation until "
+                              "the checkout owner can verify the original notice and removal evidence.")
             if not rebind:
                 if choice.active in choice.pins:
-                    _settled(checkout, installed)
+                    _settled(checkout, installed, codex_settings=getattr(args, "codex_settings", None))
                 else:
                     journal_state = Journal(checkout.root, checkout.git_dir)
                     if not journal_state.legacy and (not journal_state.entries or any(
@@ -3113,15 +4639,25 @@ def _entry(args, checkout, home, descriptor, missing, choice) -> int:
                         raise Refusal("Incomplete adoption or missing release choice. Restore the original records.")
             choice.check()
             if lifecycle:
-                _controls(checkout, home, detached=rebind)
+                retained_slots = _preserved_slots(checkout, retained_selection)
+                _controls(checkout, home, detached=rebind, kept=retained_slots,
+                          codex_settings=getattr(args, "codex_settings", None))
                 pin = read(home / "pin.json")
                 entries = _inventory(descriptor, withdrawing=withdraw)
                 print(canonical_json({**_resources(home, entries),
                       "action": ("reuse the verified private installation after confirmed manual removal"
                                  if rebind else "withdraw the full selection and retire these private files"),
-                      "selected_hooks": list(EVENTS),
+                      "selected_hooks": sorted(retained_selection.handlers),
                       "review": "Check other consumers and stop all other users through completion. "
                                 "Keep required checks in force and retain the project notice."}), flush=True)
+        selected = _git_selection(home / "selection.json")
+        if _bytes(home / "selection.json") != selection:
+            raise Refusal("Selection changed before inspection. Preserve the installation.")
+        _check_selection_reader(selected, installed.release.version)
+        if (getattr(args, "shared_python", None) and selected.handlers != dict.fromkeys(EVENTS)):
+            raise Refusal("Shared Git requires a supplied pair. Keep the selected local profile.")
+        kept = _preserved_slots(checkout, selected)
+        before_commit = selected.handlers.get("pre-commit", False) is None
         # An unchanged verify already includes the entire preview and the setup checks.
         if fresh and args.apply:
             operation = "apply"
@@ -3140,14 +4676,25 @@ def _entry(args, checkout, home, descriptor, missing, choice) -> int:
                 or plan.get("release_sha256") != bundle.sha):
             raise Refusal("The adoption preview does not match the selected release.")
         if lifecycle:
-            _require_removal_report(checkout, home, plan)
+            _require_removal_report(checkout, home, plan, getattr(args, "codex_settings", None))
         items = plan["items"]
         changes = any(item["action"] != "unchanged" for item in items.values())
         if fresh or changes or not args.apply or plan["unmapped"]:
             print(json.dumps(plan, indent=2), flush=True)
-        if (plan.get("same_release") is not True or plan["unmapped"]
-                or not set(EVENTS) <= items.keys() or any(item["reason"] for item in items.values())):
-            raise Refusal("Comparison only. Resolve the reported conflicts with the project owners.")
+        if "license" not in items:
+            raise Refusal("No local notice record in this plan. Keep project files untouched and review the "
+                          "original adoption with its owner. A retained project profile needs --full-upgrade "
+                          "and the independent --requirements to verify an exclusion.")
+        targets = _targets(selected)
+        if (plan.get("same_release") is not True or plan["unmapped"] or items.keys() != targets.keys()
+                or any(item["reason"] or item.get("target") != targets[key]
+                       for key, item in items.items())):
+            raise Refusal("Comparison only. Reconcile every selected role and notice with its owner.")
+        for event, spec in selected.handlers.items():
+            if spec is not None and (items[event]["owner"] != "project" or event not in kept
+                                     or (items[event].get("local") or {}).get("sha256") != spec["sha256"]):
+                raise Refusal("The reviewed project hook is not present at its selected slot.")
+        _check_preserved(checkout, kept)
         if withdraw:
             return _withdraw(args, checkout, installed, bundle, plan, pin, selection, record, entries, choice)
         if rebind:
@@ -3158,7 +4705,7 @@ def _entry(args, checkout, home, descriptor, missing, choice) -> int:
             if not _confirm(args, "rebind"):
                 return int(args.coordinated)
             choice.check()
-            _unchanged(args, checkout, installed, pin, selection, record, entries, detached=True)
+            _unchanged(args, checkout, installed, pin, selection, record, entries, detached=True, kept=kept)
             # The completed preview must not count as a live consumer of its
             # own rebind. Start the apply child only after consumer checks and
             # require its fresh plan to match the operator's approval.
@@ -3173,19 +4720,27 @@ def _entry(args, checkout, home, descriptor, missing, choice) -> int:
         elif changes and not fresh:
             raise Refusal("The existing adoption needs recovery. Inspect its plan before another change.")
         if fresh:
-            print("Approval keeps the installation and runs pre-commit on the actual index.", flush=True)
+            if before_commit:
+                print("Approval keeps the installation and runs pre-commit on the actual index.", flush=True)
+            else:
+                print("Approval keeps the installation without invoking any unselected or project handler.",
+                      flush=True)
             if input("Type apply to approve the full plan, or press Enter to stop: ") != "apply":
                 print("Stopped before applying the plan.")
                 return 1
             _current(checkout, home.name)
             if (read(journal) or read(checkout.profile) or checkout.configured
                     or (not getattr(args, "shared_python", None)
-                        and (checkout.shared or any(read(slot) for slot in checkout.slots.values())))
+                        and ((checkout.shared and selected.handlers)
+                             or any(read(checkout.slots[name]) for name, spec in selected.handlers.items()
+                                    if spec is None)))
                     or _requested_selection(args) != selection
                     or (args.record and parse_json(_bytes(args.record).decode()) != record)):
                 raise Refusal("Inputs changed. Review a fresh preview.")
             pending.check()
         if fresh or rebind:
+            if _preserved_slots(checkout, selected) != kept:
+                raise Refusal("Independent Git slots changed after preview. Confirm the selection again.")
             result, verification = installed.adopt(process, plan["plan_id"], cleanup if fresh else None)
             print(canonical_json(result), flush=True)
             if result.get("status") != "done":
@@ -3196,20 +4751,32 @@ def _entry(args, checkout, home, descriptor, missing, choice) -> int:
         if verification.get("status") != "prepared":
             print(canonical_json(verification))
             return 1
-        _pair(checkout, installed, bundle)
+        _pair(checkout, installed, bundle, selected)
+        if _preserved_slots(checkout, selected) != kept:
+            raise Refusal("An independent slot changed during adoption. Check the retained installation.")
         choice.check()
-        print(canonical_json({"status": "prepared", "binding": verification["binding"]}), flush=True)
-        return _pre_commit(descriptor)
+        outcome = {"status": "prepared", "binding": verification["binding"]}
+        if selected.handlers != dict.fromkeys(EVENTS):
+            outcome.update(selected_hooks=sorted(selected.handlers),
+                           next="Observe each selected role. Preparation alone does not verify execution.")
+        print(canonical_json(outcome), flush=True)
+        return _pre_commit(descriptor) if before_commit else 0
 
 
 def _recover(argv: list[str]) -> int:
-    from graphvon.recovery import recover
+    from graphvon.recovery import recover, recover_shared
 
     parser = argparse.ArgumentParser(prog="graphvon-obtain --recover", allow_abbrev=False,
                                      description="Review the original direct 0.4.0 or 0.4.1 installation in place.")
     parser.add_argument("--from-bundle", type=Path, required=True)
     parser.add_argument("--from-python", type=Path, required=True)
-    parser.add_argument("--profile", type=Path, required=True)
+    selection = parser.add_mutually_exclusive_group(required=True)
+    selection.add_argument("--profile", type=Path)
+    selection.add_argument("--shared-profile", nargs=2, type=Path, action="append",
+                           metavar=("ROOT", "SELECTION"),
+                           help="repeat for every selected worktree, using --from-python for the shared executor")
+    parser.add_argument("--old-device", type=int, help="previous decimal device number of the common Git volume")
+    parser.add_argument("--shared-owner", action="store_true", help="confirm the common Git owner's approval")
     parser.add_argument("--codex-settings", type=Path)
     parser.add_argument("--accept-current", metavar="PLAN", help="accept the reviewed current instances as NEW")
     parser.add_argument("--coordinated", action="store_true")
@@ -3218,10 +4785,22 @@ def _recover(argv: list[str]) -> int:
         parser.error("Use an isolated, bytecode-free release entry.")
     if args.coordinated != (args.accept_current is not None):
         parser.error("Use --coordinated together with --accept-current PLAN.")
+    if args.shared_profile:
+        if args.old_device is None or args.codex_settings or args.shared_owner != args.coordinated:
+            parser.error("Shared Git recovery needs --old-device, no client settings and "
+                         "--shared-owner on acceptance only.")
+    elif args.old_device is not None or args.shared_owner:
+        parser.error("Use --old-device and --shared-owner only with --shared-profile.")
     try:
-        result = recover(Path.cwd(), args.from_bundle.absolute(), args.from_python.absolute(),
-                         args.profile.absolute(), args.codex_settings.absolute() if args.codex_settings else None,
-                         args.accept_current, args.coordinated)
+        inputs = (Path.cwd(), args.from_bundle.absolute(), args.from_python.absolute())
+        if args.shared_profile:
+            profiles = [(root.absolute(), profile.absolute()) for root, profile in args.shared_profile]
+            result = recover_shared(*inputs, profiles, args.old_device, decision=args.accept_current,
+                                    coordinated=args.coordinated, shared_owner=args.shared_owner)
+        else:
+            result = recover(*inputs, args.profile.absolute(),
+                             args.codex_settings.absolute() if args.codex_settings else None,
+                             args.accept_current, args.coordinated)
     except Refusal as error:
         reason = str(error)
     except (KeyboardInterrupt, EOFError):
@@ -3252,7 +4831,7 @@ def main(argv: list[str] | None = None) -> int:
     selection.add_argument("--starter", action="store_true",
                            help="full default method, templates, skills and supplied Git pair; Codex stays disabled")
     selection.add_argument("--git", action="store_true", help="starter method and supplied Git pair")
-    selection.add_argument("--profile", type=Path, help="project selection with the supplied Git pair")
+    selection.add_argument("--profile", type=Path, help="reviewed project selection and its exact Git and client roles")
     parser.add_argument("--record", type=Path, help="independently trusted GitHub release JSON")
     parser.add_argument("--offline", type=Path, metavar="DIR",
                         help="local supply, only --record is read for --check-update")
@@ -3264,15 +4843,28 @@ def main(argv: list[str] | None = None) -> int:
     action.add_argument("--global-tool", action="store_true",
                         help="preview a verified global uv tool install; --coordinated offers confirmation")
     action.add_argument("--check-git", action="store_true",
-                        help="run only the supplied Git pair on the approved index and message; never stage or commit")
-    parser.add_argument("--message", type=Path, help="approved message file for --check-git")
+                        help="run just the selected supplied Git events. Never stage or commit")
+    parser.add_argument("--message", type=Path, help="approved message file when checking commit-msg")
     for event in EVENTS:
         parser.add_argument("--expect-" + event, choices=("passed", "warning", "blocked"),
                             help="expected fresh decision for --check-git (default: passed)")
     action.add_argument("--switch", action="store_true",
-                        help="preview a compatible v2 Git switch using the recorded selection. "
+                        help="preview a compatible v2 switch using the recorded selection. "
                              "Add --coordinated for approval. Retry the same target after interruption. "
                              "Keep both installations and select the earlier release to return")
+    action.add_argument("--full-upgrade", action="store_true",
+                        help="upgrade the recorded project to one release and verify every required provider. "
+                             "Preview first, then use --coordinated to approve the displayed changes")
+    parser.add_argument("--requirements", type=Path, help="project roles, behavior cases and scoped decisions")
+    parser.add_argument("--observations", type=Path, help="automatic observations for this full upgrade binding")
+    parser.add_argument("--target-shared-python", type=Path,
+                        help="independent verified target executor for all selected common Git profiles")
+    parser.add_argument("--direct-participant", action="append", type=Path, default=[],
+                        help="reviewed JSON for one unpinned shared worktree, repeat for additional participants")
+    parser.add_argument("--push-owner", action="store_true",
+                        help="confirm authority to transfer the existing owned pre-push launcher")
+    parser.add_argument("--tool-owner", action="store_true",
+                        help="include uv's exported commands in this upgrade using the same trusted --record")
     parser.add_argument("--from-bundle", type=Path, help="verified original bundle for takeover")
     parser.add_argument("--from-python", type=Path, help="original manual environment's absolute bin/python")
     parser.add_argument("--from-record", type=Path,
@@ -3281,33 +4873,46 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--shared-python", type=Path, help="verified common Git executor; retained on a group switch")
     parser.add_argument("--shared-bundle", type=Path, help="verified release of a retained common Git executor")
     parser.add_argument("--shared-owner", action="store_true", help="confirm ownership for initial shared pair setup")
-    action.add_argument("--apply", action="store_true", help="confirm changes interactively and run pre-commit")
+    action.add_argument("--apply", action="store_true", help="confirm changes and run pre-commit only if supplied and selected")
     action.add_argument("--withdraw", action="store_true", help="preview full withdrawal and private retirement")
     action.add_argument("--rebind", action="store_true", help="review reuse after confirmed full manual removal")
     parser.add_argument("--coordinated", action="store_true",
                         help="offer confirmation after pausing all other consumers and writers")
     args = parser.parse_args(argv)
+    if not args.full_upgrade and (args.requirements or args.observations or args.target_shared_python
+                                  or args.direct_participant
+                                  or args.push_owner or args.tool_owner):
+        parser.error("project requirements, observations and provider transfers require --full-upgrade")
+    if args.full_upgrade:
+        # Keep the normal installation, migration, pin and recovery boundary.
+        args.switch = True
+        if args.tool_owner and not args.record:
+            parser.error("--tool-owner requires the same trusted --record as the project")
+        if args.direct_participant and not args.target_shared_python:
+            parser.error("--direct-participant requires --target-shared-python")
+        args.direct_participant = [path.absolute() for path in args.direct_participant]
+        if args.shared_owner and not args.target_shared_python:
+            parser.error("--full-upgrade --shared-owner requires --target-shared-python")
+        if (args.shared_owner or args.push_owner) and not args.coordinated:
+            parser.error("provider changes require --coordinated")
     manual = (args.from_bundle, args.from_python, args.from_record)
     if any(manual) and (not args.from_bundle or not args.from_record or not args.switch or not args.profile):
         parser.error("manual takeover requires --switch, --from-bundle, --from-record and --profile")
     if args.shared_bundle and not (args.switch and args.shared_python):
         parser.error("--shared-bundle requires --switch and --shared-python")
-    if args.shared_owner and (not args.shared_python or not (args.apply or args.withdraw) or not args.coordinated):
+    if args.shared_owner and not args.full_upgrade and (
+            not args.shared_python or not (args.apply or args.withdraw) or not args.coordinated):
         parser.error("--shared-owner requires --shared-python, --apply or --withdraw, and --coordinated")
     if args.starter and args.codex_settings:
         parser.error("--starter disables Codex; opt in with a reviewed --profile and --codex-settings")
-    if args.tool_wheel and not (args.global_tool and args.offline and args.tool_wheel.is_absolute()):
-        parser.error("--tool-wheel requires --global-tool, --offline and an absolute wheel path")
+    if args.tool_wheel and not ((args.global_tool or args.tool_owner) and args.offline and args.tool_wheel.is_absolute()):
+        parser.error("--tool-wheel requires --global-tool or --tool-owner, --offline and an absolute wheel path")
     if args.global_tool and (_selected(args) or args.shared_python or args.codex_settings):
         parser.error("global tool selection takes no project selection or consumer inputs")
     if not (args.global_tool or args.check_update or args.check_git or args.switch or args.apply or _selected(args)):
         parser.error("one of the arguments --starter --git --profile is required")
-    if args.check_git and not args.message:
-        parser.error("--check-git requires an approved --message file")
     if not args.check_git and (args.message or args.expect_pre_commit or args.expect_commit_msg):
         parser.error("--message and expected decisions require --check-git")
-    args.expect_pre_commit = args.expect_pre_commit or "passed"
-    args.expect_commit_msg = args.expect_commit_msg or "passed"
     if args.coordinated and not (args.withdraw or args.rebind or args.switch or args.apply or args.global_tool):
         parser.error("--coordinated requires --withdraw, --rebind, --switch or --apply")
     if args.rebind and not args.record:
@@ -3320,7 +4925,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.version or args.preview:
             _version("v" + args.version, args.preview)
         for key in ("record", "offline", "profile", "message", "from_bundle", "from_python", "from_record",
-                    "codex_settings", "shared_python", "shared_bundle"):
+                    "codex_settings", "shared_python", "shared_bundle", "target_shared_python",
+                    "requirements", "observations"):
             if path := getattr(args, key):
                 setattr(args, key, path.absolute())
         return _run(args)
@@ -3338,7 +4944,12 @@ def main(argv: list[str] | None = None) -> int:
     except (ValueError, TypeError, KeyError, AttributeError, RuntimeError, BadZipFile,
             tarfile.TarError, subprocess.SubprocessError):
         reason = "Unavailable. Check release inputs, private storage, uv dependencies and adoption state."
-    if args.switch:
+    if args.full_upgrade:
+        print(canonical_json({"status": "full upgrade unconfirmed", "reason": reason,
+                              "next": "Keep supplies, policies and journals. Confirm the previous writer stopped, "
+                                      "then repeat --full-upgrade with the same release and participant inputs."}),
+              file=sys.stderr)
+    elif args.switch:
         print(canonical_json({"status": "switch unconfirmed", "reason": reason,
                               "next": "Keep both installations and the journal. Resolve conflicting inputs "
                                       "and preview --switch again with the same release record."}), file=sys.stderr)
