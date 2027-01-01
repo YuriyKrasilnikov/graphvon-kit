@@ -1,0 +1,426 @@
+"""Offline inspection and isolated consent for explicitly registered projects."""
+
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import redirect_stdout
+import io
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+SOURCE = Path(__file__).resolve().parents[1] / "src"
+sys.path.insert(0, str(SOURCE))
+try:
+    from graphvon import feedback_store as feedback, manage, manage_status as status
+    from graphvon.contracts import Refusal
+    from graphvon.manage_store import Store
+finally:
+    del sys.path[0]
+
+
+class ManageStatusTests(unittest.TestCase):
+    def setUp(self):
+        self.base = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.home = self.base / "user"
+        self.home.mkdir(mode=0o700)
+        self.env = {
+            "HOME": str(self.home), "CODEX_HOME": str(self.home / ".codex"), "PATH": os.environ["PATH"],
+            "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_OPTIONAL_LOCKS": "0",
+            "UV_OFFLINE": "1", "GIT_NO_LAZY_FETCH": "1", "LC_ALL": "C", "PYTHONDONTWRITEBYTECODE": "1",
+            "TMPDIR": str(self.base),
+        }
+        self.wheel = os.environ.get("GRAPHVON_TEST_PYYAML_WHEEL")
+        self.archive = os.environ.get("GRAPHVON_TEST_062A3_ARCHIVE")
+        self.record = os.environ.get("GRAPHVON_TEST_062A3_RECORD")
+        self.enterContext(patch.dict(os.environ, self.env, clear=True))
+        self.root = self.base / "first"
+        self.other = self.base / "second"
+        for root in (self.root, self.other):
+            subprocess.run(["git", "init", "-q", "--template=", root], check=True)
+        self.store = Store()
+
+    def register(self, root, *, grants=("status", "feedback"), **paths):
+        return self.store.register(root, root.name, grants=list(grants), groups=["accounts"],
+                                   settings={k: str(v) for k, v in paths.items()})
+
+    def test_missing_setup_is_visible_without_feedback_or_project_writes(self):
+        row = self.register(self.root, grants=["status"])
+        before = set(self.root.rglob("*"))
+        cwd = Path.cwd()
+        result = status.inspect_project(row)
+        self.assertEqual(result["status"], "missing", result)
+        self.assertIsNone(result["version"])
+        self.assertIn("pre-commit", result["components"])
+        self.assertEqual(set(self.root.rglob("*")), before)
+        self.assertEqual(Path.cwd(), cwd)
+        self.assertFalse(feedback._location().exists())
+        with self.assertRaises(Refusal):
+            status.review_project(row)
+
+    def test_change_of_catalogue_or_local_consent_holds_only_that_summary(self):
+        entries = [self.register(root) for root in (self.root, self.other)]
+        marker = "PRIVATE REVIEW EXAMPLE"
+        for root in (self.root, self.other):
+            feedback.configure(root, "enable")
+            feedback.observe(root, "check_update", "ok", 4)
+            feedback.note(root, "missed", text=marker, id="a" * 32)
+            feedback.configure(root, "grant")
+        first, other = entries
+        with patch.object(status.Checkout, "discover", side_effect=AssertionError("unexpected Git inventory")):
+            original = status.review_project(first)
+        self.assertEqual((original["events"], original["notes"]), (1, 1))
+        self.assertEqual(status.review_project(other), original)
+        for value in (marker, "a" * 32, str(self.base)):
+            self.assertNotIn(value, json.dumps(original))
+        feedback.configure(self.other, "revoke")
+        with self.assertRaises(Refusal):
+            status.review_project(other)
+        self.assertEqual(status.review_project(first), original)
+        self.assertEqual(status.inspect_project(other)["status"], "missing")
+        replacement = self.register(self.root, grants=["status"])
+        for row in (first, replacement, {**replacement, "grants": ["status", "feedback"]}):
+            with self.assertRaises(Refusal):
+                status.review_project(row)
+        with self.assertRaises(Refusal):
+            status.inspect_project(first)
+
+    def exercise_review_lock(self, entry):
+        root = Path(entry["root"])
+        with self.assertRaisesRegex(RuntimeError, "output lost"):
+            with status.review_session(entry) as (summary, recheck):
+                self.assertEqual(summary["notes"], 1)
+                recheck()
+                with self.assertRaises(BlockingIOError):
+                    feedback.configure(root, "revoke")
+                recheck()
+                raise RuntimeError("output lost")
+        with self.assertRaises(Refusal):
+            recheck()
+        # Another project can be served while this reader checks its own
+        # installation again, even after the response has been serialized.
+        with status.review_session(entry) as (summary, recheck):
+            self.assertNotIn("PRIVATE NOTE", json.dumps(summary))
+            profile = root / ".git/graphvon/adoption/profile.json"
+            profile.parent.mkdir(parents=True)
+            profile.write_text("{}")
+            with self.assertRaises(Refusal):
+                recheck()
+        profile.unlink()
+
+    def test_local_consent_is_locked_through_output_and_checked_after_serialization(self):
+        entry = self.register(self.root, grants=["feedback"])
+        feedback.configure(self.root, "enable")
+        feedback.note(self.root, "missed", text="PRIVATE NOTE")
+        feedback.configure(self.root, "grant")
+        self.exercise_review_lock(entry)
+        feedback.configure(self.root, "revoke")
+        with self.assertRaises(Refusal):
+            status.review_project(entry)
+
+    def test_a_changed_grant_cannot_disclose_a_summary(self):
+        row = self.register(self.root)
+        feedback.configure(self.root, "enable")
+        feedback.configure(self.root, "grant")
+        real = status.feedback_report.summary
+
+        def withdraw(state):
+            self.store.detach(self.root)
+            return real(state)
+
+        with patch.object(status.feedback_report, "summary", withdraw), self.assertRaises(Refusal):
+            status.review_project(row)
+
+    def test_unknown_pin_and_private_settings_are_not_reported_as_missing(self):
+        row = self.register(self.root)
+        choice = status.obtain._Choice
+        before = Path.cwd()
+        with patch.object(choice, "load", side_effect=Refusal("PRIVATE SETTINGS")):
+            result = status.inspect_project(row)
+        self.assertEqual(result["status"], "degraded")
+        self.assertIsNone(result["version"])
+        self.assertIn("inspection", result["pending"])
+        self.assertNotIn("PRIVATE SETTINGS", json.dumps(result))
+        self.assertNotIn(str(self.base), json.dumps(result))
+        self.assertEqual(Path.cwd(), before)
+
+    def test_command_inside_project_cannot_run_as_a_feedback_reader(self):
+        python = self.root / "untrusted/bin/python"
+        python.parent.mkdir(parents=True)
+        python.write_text("#!/bin/sh\nexit 1\n")
+        python.chmod(0o700)
+        row = self.register(self.root, feedback_python=python)
+        feedback.configure(self.root, "enable")
+        feedback.configure(self.root, "grant")
+        with patch.object(status, "_runtime", side_effect=AssertionError("untrusted reader reached")):
+            with self.assertRaises(Refusal):
+                status.review_project(row)
+
+    def test_unobserved_and_partial_are_distinct_and_private_keys_are_redacted(self):
+        role = {"state": "target", "matches_target": True, "version": "0.6.2a3",
+                "requires_observation": True, "observed": False}
+        report = {"roles": {"pre-commit": role, "PRIVATE ITEM": {**role, "version": "PRIVATE VERSION"}},
+                  "pending": {}, "git_scope": {"conflicts": {}}, "complete": False,
+                  "coverage_gaps": [{"item": "pre-commit", "process": "fresh", "reason": "PRIVATE GAP"}]}
+        result = dict(components={}, pending={})
+        status._roles(report, result)
+        self.assertEqual(result["status"], "unobserved")
+        self.assertEqual(result["components"]["pre-commit"]["gaps"]["fresh"], 1)
+        report["pending"] = {"PRIVATE ITEM": "PRIVATE MESSAGE"}
+        report["roles"]["PRIVATE ITEM"]["state"] = "missing"
+        status._roles(report, result)
+        self.assertEqual(result["status"], "partial")
+        self.assertNotIn("PRIVATE", json.dumps(result))
+
+    @unittest.skipUnless(os.environ.get("GRAPHVON_TEST_062A3_ARCHIVE"), "Supply the published third Alpha")
+    def test_pin_and_pending_provider_receipt_are_visible_without_feedback(self):
+        import test_obtain as entry
+
+        inputs = {"GRAPHVON_TEST_062A3_ARCHIVE": self.archive}
+        if self.record:
+            inputs["GRAPHVON_TEST_062A3_RECORD"] = self.record
+        with patch.dict(os.environ, inputs):
+            self.preview = entry.original_fixture("0.6.2a3")
+            original = entry.original_record("0.6.2a3")
+        self.supply = self.base / "supply"
+        self.supply.mkdir()
+        entry.ObtainTests.supply_release(self, self.preview)
+        if self.wheel:
+            shutil.copyfile(self.wheel, self.supply / Path(self.wheel).name)
+            self.env["UV_CACHE_DIR"] = str(self.base / "cache")
+        _, python = entry.EarlierObtainTests.install_preview(self, self.base / "previous", "0.6.2a3")
+        setup = subprocess.run([python, "-I", "-B", "-m", "graphvon.obtain", "--preview", "0.6.2a3",
+                                "--git", "--record", original, "--offline", self.supply, "--apply"],
+                               cwd=self.root, input="apply\n", env=self.env, capture_output=True, text=True, timeout=180)
+        self.assertEqual(setup.returncode, 1, setup.stderr)
+        self.assertIn("Missing from the staged tree", setup.stderr)
+        registration = self.register(self.root, grants=["status"])
+        storage = self.home / ".local/share/graphvon/releases"
+        initial, = storage.iterdir()
+        self.assertFalse(feedback._location().exists())
+        for interrupted in (False, True):
+            with self.subTest(interrupted=interrupted):
+                if interrupted:
+                    initial.with_suffix(".upgrade").write_text('{"private":"PRIVATE INPUT"}')
+                before = entry.snapshot(storage), entry.snapshot(self.root)
+                result = status.inspect_project(registration)
+                self.assertEqual((result["version"], result["recorded_version"]), ("0.6.2a3", "0.6.2a3"), result)
+                self.assertEqual(result["installation"], "pinned")
+                self.assertEqual(result["status"], "partial")
+                self.assertGreater(result["coverage_gaps"], 0)
+                self.assertEqual("providers" in result["pending"], interrupted)
+                for event in ("pre-commit", "commit-msg"):
+                    component = result["components"][event]
+                    self.assertEqual(component["version"], "0.6.2a3")
+                    self.assertTrue(component["matches_target"])
+                    self.assertFalse(component["observed"])
+                self.assertNotIn(str(self.base), json.dumps(result))
+                self.assertNotIn("PRIVATE INPUT", json.dumps(result))
+                self.assertEqual(before, (entry.snapshot(storage), entry.snapshot(self.root)))
+        self.assertFalse(feedback._location().exists())
+
+    def previous_reader(self):
+        import test_obtain as entry
+
+        with patch.dict(os.environ, {"GRAPHVON_TEST_062A3_ARCHIVE": self.archive}):
+            self.preview = entry.original_fixture("0.6.2a3")
+        self.supply = self.base / "supply"
+        self.supply.mkdir()
+        if self.wheel:
+            shutil.copyfile(self.wheel, self.supply / Path(self.wheel).name)
+            self.env["UV_CACHE_DIR"] = str(self.base / "cache")
+        _, python = entry.EarlierObtainTests.install_preview(self, self.base / "previous", "0.6.2a3")
+        return python
+
+    @unittest.skipUnless(os.environ.get("GRAPHVON_TEST_062A3_ARCHIVE"), "Supply the published third Alpha")
+    def test_previous_verified_reader_needs_live_consent_and_intact_wheel(self):
+        python = self.previous_reader()
+        row = self.register(self.root, feedback_python=python)
+
+        def run(*arguments):
+            return subprocess.run([python, "-I", "-B", "-m", "graphvon.feedback", *arguments], check=True,
+                                  cwd=self.root, env=self.env, capture_output=True, timeout=30)
+
+        run("enable")
+        run("note", "helpful", "--text", "PRIVATE NOTE")
+        with self.assertRaises(Refusal):
+            status.review_project(row)
+        run("grant")
+        reply = status.review_project(row)
+        self.assertEqual(reply["notes"], 1)
+        self.assertNotIn("PRIVATE NOTE", json.dumps(reply))
+        children = []
+        spawn = subprocess.Popen
+
+        def track(*args, **kwargs):
+            child = spawn(*args, **kwargs)
+            children.append(child)
+            return child
+
+        with patch.object(status.subprocess, "Popen", track):
+            self.exercise_review_lock(row)
+        self.assertEqual(len(children), 2)
+        for child in children:
+            self.assertIsNotNone(child.returncode)
+            self.assertTrue(child.stdin.closed and child.stdout.closed)
+        run("revoke")
+        with self.assertRaises(Refusal):
+            status.review_project(row)
+        run("grant")
+        module, = (python.parent.parent / "lib").glob("python*/site-packages/graphvon/feedback.py")
+        module.write_bytes(module.read_bytes() + b"\n")
+        with self.assertRaises(Refusal):
+            status.review_project(row)
+
+    @unittest.skipUnless(os.environ.get("GRAPHVON_TEST_062A3_ARCHIVE"), "Supply the published third Alpha")
+    def test_slow_previous_reader_cannot_hold_independent_consent_or_hide_a_fresh_result(self):
+        python = self.previous_reader()
+        first_old = self.base / "first-legacy"
+        third = self.base / "third"
+        for root in (first_old, third):
+            subprocess.run(["git", "init", "-q", "--template=", root], check=True)
+        for root in (self.root, third):
+            self.register(root, grants=["feedback"])
+            feedback.configure(root, "enable")
+            feedback.configure(root, "grant")
+        feedback.note(self.root, "missed", text="PRIVATE FIRST")
+
+        def previous(root, *argv):
+            reply = subprocess.run([python, "-I", "-B", "-m", "graphvon.feedback", *argv], cwd=root,
+                                   env=self.env, check=True, capture_output=True, timeout=30)
+            return json.loads(reply.stdout)
+
+        for root in (first_old, self.other):
+            self.register(root, grants=["feedback"], feedback_python=python)
+            previous(root, "enable")
+            previous(root, "note", "helpful", "--text", "PRIVATE SECOND")
+            previous(root, "grant")
+
+        registrations = self.store.entries()
+        original = status._REVIEW
+        delayed = f"Path(sys.argv[2]) == Path({str(self.other)!r})"
+        spawn = subprocess.Popen
+        children = []
+
+        def track(*args, **kwargs):
+            child = spawn(*args, **kwargs)
+            if Path(args[0][0]) == python and "-c" in args[0]:
+                children.append(child)
+                self.addCleanup(stop_if_running, child)
+            return child
+
+        def stop_if_running(child):
+            # Only a failing run needs this fallback. Assert cleanup before invoking it.
+            if child.poll() is None:
+                child.kill()
+                child.wait(timeout=5)
+            child.stdin.close()
+            child.stdout.close()
+
+        def closed():
+            self.assertTrue(children)
+            for child in children:
+                self.assertIsNotNone(child.returncode)
+                self.assertTrue(child.stdin.closed and child.stdout.closed)
+
+        def verify(output, expected):
+            closed()
+            line = output.getvalue()
+            self.assertNotIn(str(self.base), line)
+            self.assertNotIn("PRIVATE", line)
+            reply = json.loads(line)
+            self.assertEqual(reply["status"], "complete" if expected == 0 else "partial")
+            rows = reply["projects"]
+            self.assertEqual([row["name"] for row in rows], ["first", "first-legacy", "second", "third"])
+            return rows
+
+        with patch.object(status.subprocess, "Popen", track):
+            # The old reader and its consent must work before injecting a delay.
+            out = io.StringIO()
+            with redirect_stdout(out):
+                self.assertEqual(manage.main(["feedback"]), 0)
+            rows = verify(out, 0)
+            self.assertEqual([row["summary"]["notes"] for row in rows], [1, 1, 1, 0])
+            for n, point in enumerate(("initial", "late"), 1):
+                with self.subTest(point=point):
+                    children.clear()
+                    feedback.configure(self.root, "grant")
+                    previous(first_old, "grant")
+                    waiting = self.base / point
+                    # Let the real reader acquire consent and prepare its
+                    # response. Stall only the selected reply, with a finite
+                    # fallback so even an unbounded reader fails this test.
+                    stall = f"import time; Path({str(waiting)!r}).touch(); time.sleep(45)"
+                    if point == "initial":
+                        marker = "    print(output, flush=True)"
+                        script = original.replace(marker, f"    if {delayed}:\n        {stall}\n{marker}")
+                    else:
+                        marker = '        print("ok", flush=True)'
+                        script = original.replace(marker, '        checks = globals().get("checks", 0) + 1\n'
+                                                  f"        if checks == 2 and {delayed}:\n            {stall}\n{marker}")
+                    self.assertNotEqual(script, original)
+                    out = io.StringIO()
+                    with (patch.object(status, "_REVIEW", script), redirect_stdout(out),
+                          patch.dict(os.environ, GRAPHVON_FEEDBACK_WAIT_SECONDS="12"),
+                          ThreadPoolExecutor(max_workers=1) as pool):
+                        request = pool.submit(manage.main, ["feedback"])
+                        until = time.monotonic() + 90
+                        while not waiting.exists() and not request.done() and time.monotonic() < until:
+                            time.sleep(0.01)
+                        self.assertTrue(waiting.exists(), [child.returncode for child in children])
+                        self.assertFalse(request.done())
+                        self.assertEqual(out.getvalue(), "")
+                        feedback.configure(self.root, "revoke")
+                        previous(first_old, "revoke")
+                        self.assertFalse(feedback.read(self.root, rows=False)["review"])
+                        feedback.observe(third, "check_update", "ok", 7)
+                        self.assertTrue(any(Path(c.args[-1]) == self.other and c.poll() is None for c in children))
+                        self.assertEqual(request.result(timeout=45), 1)
+                    first, legacy, second, last = verify(out, 1)
+                    self.assertEqual(first, {"name": "first", "status": "unavailable"})
+                    self.assertEqual(legacy, {"name": "first-legacy", "status": "unavailable"})
+                    self.assertEqual(second, {"name": "second", "status": "unavailable"})
+                    self.assertEqual((last["status"], last["summary"]["events"]), ("available", n))
+                    self.assertEqual(last["summary"]["notes"], 0)
+                    self.assertFalse(previous(first_old, "status")["review"])
+                    self.assertTrue(previous(self.other, "status")["review"])
+                    self.assertTrue(feedback.read(third, rows=False)["review"])
+                    self.assertEqual(self.store.entries(), registrations)
+
+            # Both premature EOF and a failed exit after two successful
+            # confirmations invalidate just that reader's response.
+            feedback.configure(self.root, "grant")
+            previous(first_old, "grant")
+            marker = "    for query in sys.stdin.buffer:"
+            eof = original.replace(marker, f"    if {delayed}:\n        raise SystemExit(0)\n{marker}")
+            marker = '        print("ok", flush=True)'
+            failed = original.replace(marker, marker + '\n        sent = globals().get("sent", 0) + 1')
+            failed += f"\nif {delayed}:\n    raise SystemExit(17 if sent == 2 else 19)\n"
+            for failure, script in (("eof", eof), ("failed exit", failed)):
+                with self.subTest(failure=failure):
+                    children.clear()
+                    self.assertNotEqual(script, original)
+                    out = io.StringIO()
+                    with patch.object(status, "_REVIEW", script), redirect_stdout(out):
+                        self.assertEqual(manage.main(["feedback"]), 1)
+                    first, legacy, second, last = verify(out, 1)
+                    if failure == "failed exit":
+                        self.assertEqual([c.returncode for c in children if Path(c.args[-1]) == self.other], [17])
+                    self.assertEqual(second, {"name": "second", "status": "unavailable"})
+                    self.assertEqual(first["summary"]["notes"], 1)
+                    self.assertEqual(legacy["summary"]["notes"], 1)
+                    self.assertEqual(last["summary"]["notes"], 0)
+
+            # Cancellation during receive and before output must close the real readers.
+            for owner, method in ((status, "_receive"), (manage, "_encode")):
+                children.clear()
+                with (self.subTest(method=method), patch.object(owner, method, side_effect=KeyboardInterrupt),
+                      redirect_stdout(io.StringIO()) as out):
+                    self.assertEqual(manage.main(["feedback"]), 2)
+                    self.assertNotIn("projects", json.loads(out.getvalue()))
+                    closed()

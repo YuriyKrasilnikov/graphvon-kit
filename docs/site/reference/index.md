@@ -19,6 +19,21 @@ Stable 0.6.1, Alpha 0.6.2a2 and Alpha 0.6.2a3 supply these commands. Run the ent
 
 For a pinned checkout, `--check-update` compares releases. If the comparison is unavailable, inspect the pin and journal. `--check-git` exercises a selection with only supplied Git handlers. Observe project handlers with their owner. `--switch` can change the selected release with `--coordinated` and explicit approval. `--full-upgrade` also covers selected providers. `--global-tool` changes user tools separately. `--withdraw` can remove a confirmed installation. Review [ownership](compatibility.md) before `--rebind` after complete manual withdrawal. Reserve `--recover` for the documented direct 0.4.0 and 0.4.1 cases.
 
+## Local management in the Alpha 4 candidate
+
+[Choose the roots and grants](../operate/manage.md) with each project owner. Use `graphvon-obtain manage` or `python -I -B -m graphvon.manage` with a verified Alpha 4 interpreter. Both reach the same subcommands.
+
+| Task | Command and effect |
+| --- | --- |
+| Join or leave | `register` sets local choices and replaces an earlier registration. `detach` leaves the installation in place. |
+| Inspect | `list` shows registered entries. `status` checks selected projects. `feedback` reads permitted summaries separately. |
+| Change | `plan` can prepare inputs. `apply` acts on the reviewed selection with `--coordinated`. |
+| Recover | `show` checks the plan. `pause` requests a stop. `resume` requires coordination and reconciliation of earlier effects. |
+
+Check the JSON results per root. Exit 0 reports a successful request. Exit 1 leaves unresolved results. Exit 2 indicates a refused or invalid request.
+
+A project with a missing installation or pending observations can leave the group at `partial` and exit 1. Read `pending`, `components` and `coverage_gaps` for each inspected checkout. `list` describes registration, while `status` checks the installed state.
+
 ## Modules run through Python
 
 At the Git root, set `python` to the absolute path of the selected environment's `bin/python`. To inspect without firing events, run
@@ -88,6 +103,6 @@ Find a task by the question you need to answer.
 - **Plan and decide.** [Original request](../method/index.md#preserve-intent) · [Project practices](../method/practices.md) · [Handoff](../method/readers.md#handoff) · [Release risk](../method/releases.md)
 - **Run and verify.** [Priorities](../work/index.md#priorities) · [Missing action](../work/index.md#missing-action) · [Lessons and cost](../work/learning.md) · [Project feedback](../work/feedback.md) · [Completion](../work/completion.md) · [Issue and Draft](../work/change-request.md)
 - **Connect.** [Skills and forms](../integrate/index.md#roles) · [Git](../integrate/git.md) · [Codex](../integrate/codex.md) · [Reservations](../integrate/dispatch.md) · [Service review](../integrate/service-review.md)
-- **Maintain.** [Active provider](../guide/maintenance.md#active-provider) · [Missing event](../operate/troubleshoot.md) · [Switch or return](../operate/switch.md) · [Interrupted transfer](../operate/interruption.md) · [Withdrawal](../operate/withdraw.md)
+- **Maintain.** [Local projects](../operate/manage.md) · [Active provider](../guide/maintenance.md#active-provider) · [Missing event](../operate/troubleshoot.md) · [Switch or return](../operate/switch.md) · [Interrupted transfer](../operate/interruption.md) · [Withdrawal](../operate/withdraw.md)
 - **Look up a format.** [Commands](#commands) · [Method](method.md) · [Evidence](evidence.md) · [Client interfaces](clients.md) · [Version compatibility](compatibility.md)
-- **Find a release.** [Stable and archive](../releases/index.md) · [Alpha 3](../releases/alpha-0.6.2a3.md) · [Alpha 2](../releases/alpha-0.6.2a2.md) · [Release notes](../releases/active-projects.md) · [0.3.0](../releases/installation-preview.md) · [0.2.0](../releases/first-release.md)
+- **Find a release.** [Stable and archive](../releases/index.md) · [Alpha 4 candidate](../releases/alpha-0.6.2a4.md) · [Alpha 3](../releases/alpha-0.6.2a3.md) · [Alpha 2](../releases/alpha-0.6.2a2.md) · [Release notes](../releases/active-projects.md) · [0.3.0](../releases/installation-preview.md) · [0.2.0](../releases/first-release.md)

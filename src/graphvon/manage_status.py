@@ -1,0 +1,431 @@
+"""Read a registered project's native installation and separately authorized feedback."""
+
+from __future__ import annotations
+
+from collections import Counter
+from contextlib import ExitStack, contextmanager
+import math
+import os
+from pathlib import Path
+import select
+import subprocess
+import sys
+from time import monotonic
+from zipfile import BadZipFile
+
+from . import feedback_report, feedback_store, inspection, obtain, transition
+from .adopt import Bundle, Checkout, Runtime, SKILLS, TEMPLATES
+from .adoption_state import EVENTS, Journal, checkout_identity, is_digest, same_file, read
+from .contracts import Refusal, content_digest, parse_json
+from .manage_store import Store
+
+
+_UNAVAILABLE = (*inspection._UNAVAILABLE, BadZipFile, EOFError, IndexError, OverflowError)
+_FIXED = {"cli", "method", "license", "profile", *EVENTS, "pre-push", "ai_docs", "preflight",
+          "SessionStart", "Stop", *("template:" + key for key in TEMPLATES),
+          *("skill:" + key for key in SKILLS),
+          *("cli:graphvon-" + name for name in ("obtain", "issue", "draft", "preflight", "push", "evidence"))}
+
+
+def _require(condition):
+    if not condition:
+        raise Refusal("Reconcile the selected checkout, provider and current grant.")
+
+
+def _checkout(entry):
+    checkout = Checkout.discover(Path(entry["root"]))
+    _require(str(checkout.git_dir) == entry["git_dir"] and str(checkout.common) == entry["common"])
+    return checkout, checkout_identity(checkout.root, checkout.git_dir)
+
+
+def _option(entry, name):
+    value = entry["settings"].get(name)
+    if value is None:
+        return None
+    path = Path(value)
+    _require(path.is_absolute() and ".." not in path.parts)
+    return path
+
+
+def _present(path):
+    try:
+        path.lstat()
+        return True
+    except FileNotFoundError:
+        return False
+
+
+def _version(value):
+    if isinstance(value, str) and len(value) <= 48:
+        try:
+            return transition._version("v" + value, True)
+        except Refusal:
+            pass
+    return None
+
+
+def _roles(report, result):
+    """Expose bounded role names and counts, never authority text, keys, paths or example IDs."""
+    components, pending = result["components"], result["pending"]
+    labels = {}
+    gaps = Counter((gap["item"], gap.get("process")) for gap in report["coverage_gaps"])
+    for name, row in report["roles"].items():
+        label = name
+        if name not in _FIXED:
+            suffix = name.rsplit(":", 1)[-1]
+            event = suffix if name.startswith("worktree:") and suffix in (*EVENTS, "pre-push") else "other"
+            label = f"component-{len(labels) + 1}:{event}"
+        labels[name] = label
+        components[label] = {
+            "version": _version(row.get("version")), "state": row["state"],
+            "matches_target": row["matches_target"], "requires_observation": row["requires_observation"],
+            "observed": row["observed"], "client": row.get("client", False),
+            "decision_applies": row.get("decision_applies", False),
+            "gaps": {"existing": gaps[name, "existing"], "fresh": gaps[name, "fresh"],
+                     "unspecified": gaps[name, None]},
+        }
+    for key in report["pending"]:
+        item = labels.get(key, key if key in {"requirements", "observations", "worktrees", "selection",
+                                               "inventory", "license"} else "controls")
+        pending[item] = components.get(item, {}).get("state", "unconfirmed")
+    result["coverage_gaps"] = len(report["coverage_gaps"])
+    if report["git_scope"]["conflicts"]:
+        pending["git_slots"] = "conflict"
+    if pending:
+        result["status"] = "partial"
+    elif report["complete"]:
+        result["status"] = "verified with exceptions" if report["exceptions"] else "verified"
+    else:
+        result["status"] = "unobserved"
+
+
+def _unresolved(root, entry, result):
+    # An unpinned registration can still have live Git or client controls.
+    runtime = Runtime(_version(obtain._entry_identity()["version"]) or "unknown",
+                      Path(__file__).parent, sys.executable)
+    facts = inspection.inspect_checkout(root, runtime, profile=_option(entry, "profile"),
+                                        codex_settings=_option(entry, "codex_settings"))
+    if facts["status"] != "stable":
+        result["status"] = "unsettled"
+        return
+    for key, row in facts["diagnosis"].items():
+        if key in _FIXED or key == "codex":
+            result["components"][key] = {
+                "version": _version(row.get("version")), "observed": None,
+                "state": "present" if row.get("installed") else "missing" if row.get("installed") is False else "unknown",
+            }
+    if (facts["recovery"]["state"] == "absent" and facts["profile"]["selection"] == "none"
+            and not result["pending"]):
+        result["status"] = result["installation"] = "missing"
+    else:
+        result["status"] = "degraded"
+        result["pending"].setdefault("installation", "unconfirmed")
+
+
+def _inspect(entry, checkout, result, stack):
+    root = checkout.root
+    pending = result["pending"]
+    initial = Path.home() / ".local/share/graphvon/releases" / obtain._scope(checkout)
+    _require(all(not initial.is_relative_to(p) and not p.is_relative_to(initial)
+                 for p in (checkout.root, checkout.git_dir, checkout.common)))
+    result["assignment"] = inspection._assignment(root)["state"]
+    journal = Journal(root, checkout.git_dir, recover_release=True)
+    method = journal.entries.get("method")
+    result["recorded_version"] = _version(method.version) if method else None
+    if journal.release_change is not None or any(row.phase != "installed" for row in journal.entries.values()):
+        pending["journal"] = "interrupted"
+    receipt = read(initial.with_suffix(".upgrade"))
+    if receipt is not None:
+        pending["providers"] = "interrupted"
+    choice = obtain._Choice.load(initial)
+    for field in ("pending", "preparing", "staging", "retiring"):
+        value = getattr(choice, field)
+        if value is not None:
+            if field == "staging":
+                value = value["release"]["version"]
+            pending[field] = _version(value) or "unresolved"
+
+    installed = None
+    if _present(initial):
+        fd = obtain._hold(initial, stack, exclusive=False)
+        choice.check_pin("initial")
+        if obtain.PREPARATION in os.listxattr(fd):
+            pending["reference"] = "unconfirmed"
+        home = choice.home(choice.active)
+        if home != initial:
+            fd = obtain._hold(home, stack, exclusive=False)
+        choice.check_pin(choice.active)
+        installed, bundle, pin = obtain._supply(home, fd)
+        profile = home / "selection.json"
+        release = installed.release
+        result.update(installation="pinned", version=release.version, preview=release.preview)
+        runtime = installed.direct().runtime
+        if release.version in transition._DIRECT:
+            _require(obtain._published_supply(release, bundle))
+        if (not method or (method.version, method.revision, method.release)
+                != (release.version, release.revision, bundle.sha)):
+            pending["journal"] = "different"
+    else:
+        _require(choice.active == "initial" and not choice.pins)
+        supplied = _option(entry, "from_bundle")
+        python = _option(entry, "from_python")
+        profile = _option(entry, "profile")
+        if not (supplied and python and profile and method):
+            _unresolved(root, entry, result)
+            journal.check_current()
+            choice.check()
+            return
+        bundle = Bundle(supplied)
+        runtime = _runtime(python, bundle.version)
+        result["installation"] = "direct"
+        if (method.version, method.revision, method.release) != (bundle.version, bundle.revision, bundle.sha):
+            pending["journal"] = "different"
+
+    config = _option(entry, "requirements")
+    expected = inspection.upgrade_requirements(config)
+    report = inspection.upgrade_report(root, runtime, bundle.folder, profile, _option(entry, "codex_settings"),
+                                       expected, _option(entry, "observations"), obtain._entry_identity())
+    if not report["binding"]:
+        result["status"] = "unsettled"
+        pending["inspection"] = "changed"
+        return
+    _roles(report, result)
+    _require(expected == inspection.upgrade_requirements(config))
+    journal.check_current()
+    choice.check()
+    _require(same_file(receipt, read(initial.with_suffix(".upgrade"))))
+    if installed:
+        _require(same_file(pin, read(home / "pin.json")))
+        choice.check_pin(choice.active)
+
+
+def inspect_project(entry: dict) -> dict:
+    """Observe native facts without changing the caller's directory or evaluating hook commands."""
+    Store().verify(entry, "status")
+    result = dict(status="degraded", version=None, preview=None, recorded_version=None, installation="unknown",
+                  assignment="unknown", pending={}, components={}, coverage_gaps=None)
+    try:
+        checkout, identity = _checkout(entry)
+        with ExitStack() as stack:
+            _inspect(entry, checkout, result, stack)
+            _require(_checkout(entry) == (checkout, identity))
+    except _UNAVAILABLE:
+        result.update(status="degraded", installation="unknown", version=None, preview=None, components={},
+                      coverage_gaps=None)
+        result["pending"]["inspection"] = "unavailable"
+    Store().verify(entry, "status")
+    return result
+
+
+def _runtime(python, version):
+    package, = (python.parent.parent / "lib").glob("python*/site-packages/graphvon")
+    return Runtime(version, package, str(python))
+
+
+# The earlier reader alone authorizes this summary. Its private consent
+# stamp never enters the public response, even on a failed handoff.
+_REVIEW = r"""
+import json, sys
+from pathlib import Path
+sys.path.append(sys.argv[1])
+from graphvon import feedback_report, feedback_store
+from graphvon.contracts import content_digest
+
+with feedback_store.locked(Path(sys.argv[2]), shared=True) as state:
+    if not state.revision or feedback_store._version() != "0.6.2a3" or not state["enabled"] or not state["review"]:
+        raise SystemExit(1)
+    output = json.dumps([content_digest(state.revision), feedback_report.summary(state)],
+                        allow_nan=False, separators=(",", ":"))
+    state["events"].clear()
+    state["notes"].clear()
+    state.recheck()
+    print(output, flush=True)
+    for query in sys.stdin.buffer:
+        if query != b"check\n":
+            raise SystemExit(1)
+        state.recheck()
+        print("ok", flush=True)
+"""
+
+
+def _reader(python, root, entry):
+    prefix = python.parent.parent
+    _require(not prefix.is_relative_to(root) and not root.is_relative_to(prefix)
+             and all(feedback_store.outside_git(parent) for parent in (prefix, *prefix.parents)))
+    folder = prefix.parent / "bundle"
+    if not _present(folder):
+        folder = _option(entry, "from_bundle")
+    _require(folder and folder.resolve(strict=True) == folder and not folder.is_relative_to(root))
+    kit = Bundle(folder)
+    verified = transition._DIRECT.get(kit.version)
+    _require(verified and verified.manifest == kit.sha and kit.version == "0.6.2a3")
+    runtime = _runtime(python, kit.version)
+    observed = transition.Installation(folder, runtime).observe(False, materials=True)
+    _require(observed["manifest"] == verified.manifest and "feedback.py" in kit.providers(runtime))
+    return runtime, observed
+
+
+# Match Runtime.probe's local interpreter allowance. Each individual
+# exchange has a deadline, including partial reads of a single frame.
+_PROBE_SECONDS = 15
+
+
+def _wait_for(pipe, event, deadline):
+    poll = select.poll()
+    poll.register(pipe, event)
+    remaining = deadline - monotonic()
+    _require(remaining > 0 and poll.poll(math.ceil(remaining * 1000)) and monotonic() <= deadline)
+
+
+def _receive(reader, deadline, limit):
+    data = bytearray()
+    while len(data) < limit:
+        _wait_for(reader.stdout, select.POLLIN, deadline)
+        block = os.read(reader.stdout.fileno(), min(65536, limit - len(data)))
+        _require(block)
+        data.extend(block)
+        if b"\n" in block:
+            _require(data.count(b"\n") == 1 and data.endswith(b"\n"))
+            return bytes(data)
+    raise Refusal("Earlier reader exceeded the response limit.")
+
+
+def _exchange(reader, seconds, *, check=False):
+    deadline = monotonic() + seconds
+    try:
+        if check:
+            _wait_for(reader.stdin, select.POLLOUT, deadline)
+            _require(os.write(reader.stdin.fileno(), b"check\n") == 6)
+        return _receive(reader, deadline, 3 if check else 4 * 1024 * 1024)
+    except BaseException:
+        # A stalled or interrupted child may still own the project's lock.
+        reader.kill()
+        raise
+
+
+def _finish_reader(reader, seconds):
+    try:
+        with reader.stdin, reader.stdout:
+            pass
+        reader.wait(timeout=seconds)
+    except BaseException:
+        reader.kill()
+        reader.wait(timeout=_PROBE_SECONDS)
+        raise
+
+
+def _earlier_session(stack, entry, root, python):
+    seconds = float(os.environ.get("GRAPHVON_FEEDBACK_WAIT_SECONDS", _PROBE_SECONDS))
+    _require(0.001 <= seconds <= (2**31 - 1) / 1000)
+    runtime, observed = _reader(python, root, entry)
+    # Neither the project nor a site startup file may choose the reader.
+    reader = subprocess.Popen(
+        [python, "-I", "-B", "-S", "-X", "pycache_prefix=/dev/null", "-c", _REVIEW,
+         runtime.package.parent, root],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0,
+        cwd=python.parent.parent, env={"HOME": str(Path.home()), "PATH": os.defpath, "LC_ALL": "C"})
+    stack.callback(_finish_reader, reader, seconds)
+    os.set_blocking(reader.stdin.fileno(), False)
+    os.set_blocking(reader.stdout.fileno(), False)
+    response = parse_json(_exchange(reader, seconds).decode())
+    _require(isinstance(response, list) and len(response) == 2 and is_digest(response[0]))
+    revision, summary = response
+    fields = feedback_report.summary({"events": [], "notes": [], "incomplete": False})
+    _require(isinstance(summary, dict) and summary.keys() == fields.keys())
+
+    def confirm():
+        _require(reader.poll() is None and _reader(python, root, entry) == (runtime, observed))
+        _require(_exchange(reader, seconds, check=True) == b"ok\n" and reader.poll() is None)
+
+    return summary, confirm, revision, (runtime, observed), reader
+
+
+def _source(root):
+    scope, git = feedback_store._checkout(root)
+    folder = feedback_store._location() / scope
+    directory = folder.lstat()
+    db = (folder / "local.db").lstat()
+    return (scope, feedback_store._binding(git, "0.6.2a3"), directory.st_dev, directory.st_ino,
+            db.st_dev, db.st_ino, db.st_size, db.st_ctime_ns, db.st_mtime_ns)
+
+
+def prepare_review(entry: dict):
+    """Finish any earlier interpreter work before taking *any* group output lock."""
+    python = _option(entry, "feedback_python")
+    if python is None:
+        return review_session(entry)
+    root = Path(entry["root"])
+    try:
+        Store().verify(entry, "feedback")
+        with ExitStack() as stack:
+            summary, confirm, revision, provider, reader = _earlier_session(stack, entry, root, python)
+            # Bracket the source identity with the old reader's own live
+            # consent checks, under its uninterrupted native lock.
+            confirm()
+            source = _source(root)
+            confirm()
+        # A failed shutdown invalidates this handoff. Check only on normal
+        # return so cancellation never becomes a per-project refusal.
+        _require(reader.returncode == 0)
+    except _UNAVAILABLE:
+        raise Refusal("No current feedback review is available for this project.") from None
+    return _session(entry, (summary, revision, provider, source))
+
+
+def review_session(entry: dict):
+    """Keep a single reader's native lock throughout its caller's use."""
+    return _session(entry, None)
+
+
+@contextmanager
+def _session(entry, previous):
+    """Hold this reader's live grant through output. Recheck just before disclosure."""
+    unavailable = "No current feedback review is available for this project."
+    locks = ExitStack()
+    try:
+        try:
+            Store().verify(entry, "feedback")
+            # A grant for a summary does not authorize an inventory of neighboring projects.
+            root = Path(entry["root"])
+            python = _option(entry, "feedback_python")
+            if previous is not None:
+                summary, revision, provider, source = previous
+                # Serialize output with consent changes without reading an
+                # earlier installation's observations in this interpreter.
+                # Only the exact grant checked by that reader is applicable.
+                state = locks.enter_context(feedback_store.locked(root, rows=False))
+
+                def confirm():
+                    _require(_reader(python, root, entry) == provider and _source(root) == source
+                             and state.revision and content_digest(state.revision) == revision)
+                    state.recheck()
+            elif python is None:
+                state = locks.enter_context(feedback_store.locked(root, shared=True))
+                summary = feedback_report.summary(state)
+                state["events"].clear()
+                state["notes"].clear()
+                confirm = state.recheck
+            else:
+                summary, confirm, *_ = _earlier_session(locks, entry, root, python)
+        except _UNAVAILABLE:
+            raise Refusal(unavailable) from None
+
+        def recheck():
+            try:
+                Store().verify(entry, "feedback")
+                confirm()
+            except _UNAVAILABLE:
+                raise Refusal(unavailable) from None
+
+        recheck()
+        yield summary, recheck
+    finally:
+        # The storage reader must not reinterpret a caller's refusal as
+        # a failure of its own journal while releasing this read-only lock.
+        locks.close()
+
+
+def review_project(entry: dict) -> dict:
+    """Return one current observation. For a group prepare all readers before taking output locks."""
+    with review_session(entry) as (summary, _):
+        return summary

@@ -15,10 +15,12 @@ import test_obtain as entry
 
 FIRST = "0.6.2a1"
 RECOVERY = "0.6.2a2"
-CANDIDATE = "0.6.2a3"
+PREVIOUS = "0.6.2a3"
+CANDIDATE = "0.6.2a4"
 STABLE_INPUT = os.environ.get("GRAPHVON_TEST_060_ARCHIVE")
 FIRST_INPUT = os.environ.get("GRAPHVON_TEST_062A1_ARCHIVE")
 RECOVERY_INPUT = os.environ.get("GRAPHVON_TEST_062A2_ARCHIVE")
+PREVIOUS_INPUT = os.environ.get("GRAPHVON_TEST_062A3_ARCHIVE")
 
 
 @cache
@@ -26,7 +28,7 @@ def kit(version):
     if version == CANDIDATE:
         return entry.fixture(version, True)
     metadata, files, archive = entry.original_fixture(version)
-    if version in (FIRST, RECOVERY):
+    if version in entry.ALPHA_INPUTS:
         actual = json.loads(entry.original_record(version).read_bytes())
         if entry.obtain.Release.select(actual, version, True) != entry.obtain.Release.select(metadata, version, True):
             raise ValueError("The saved preview record and verified archive disagree.")
@@ -152,7 +154,7 @@ class ClientTransitionTests(unittest.TestCase):
         self.assertIsNone(plan["previous_plan"])
         self.assertEqual(plan["from"]["manifest"], source[0].sha)
         self.assertEqual(plan["to"]["manifest"], target[0].sha)
-        if source[0].version in (FIRST, RECOVERY):
+        if source[0].version in entry.ALPHA_INPUTS:
             self.assertEqual(plan["migration_path"], ["0.6.2"])
         result = self.invoke(target, "transition", "apply", "--plan", plan["plan_id"], "--coordinated",
                              source=source)
@@ -164,16 +166,24 @@ class ClientTransitionTests(unittest.TestCase):
         self.start("0.6.0")
         self.move(self.source, self.install(CANDIDATE))
 
-    @unittest.skipUnless(RECOVERY_INPUT, "Supply the published second Alpha")
+    @unittest.skipUnless(RECOVERY_INPUT and PREVIOUS_INPUT, "Supply the published second and third Alphas")
     def test_published_second_alpha_uses_a_fresh_plan_to_reach_the_third_alpha(self):
         self.start(RECOVERY)
-        candidate = self.install(CANDIDATE)
+        target = self.install(PREVIOUS)
         self.assertEqual(self.source[0].sha, entry.ALPHA2_MANIFEST)
+        self.assertEqual(target[0].sha, entry.ALPHA3_MANIFEST)
+        self.move(self.source, target)
+
+    @unittest.skipUnless(PREVIOUS_INPUT, "Supply the published third Alpha")
+    def test_published_third_alpha_uses_a_fresh_plan_to_reach_the_fourth_alpha(self):
+        self.start(PREVIOUS)
+        candidate = self.install(CANDIDATE)
+        self.assertEqual(self.source[0].sha, entry.ALPHA3_MANIFEST)
         self.assertEqual(candidate[0].version, CANDIDATE)
         self.move(self.source, candidate)
 
     @unittest.skipUnless(STABLE_INPUT and FIRST_INPUT and RECOVERY_INPUT,
-                         "Supply stable 0.6.0 and both published Alphas")
+                         "Supply stable 0.6.0 and the original first and second Alphas")
     def test_confirm_prior_publications_once_then_upgrade_the_client(self):
         self.start("0.6.0")
         self.reader = self.install(RECOVERY)

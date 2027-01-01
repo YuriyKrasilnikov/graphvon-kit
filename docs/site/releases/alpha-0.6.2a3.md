@@ -4,7 +4,7 @@ Use this preview to [compare a successful check with a missed result](../work/fe
 
 ## Verify the exact preview
 
-Wait for the published record for `v0.6.2a3` and all three assets. Follow the [installation guide](../guide/installation.md) to save the full REST response and check the publisher, exact tag, `draft: false` and `prerelease: true`.
+Use the published record for `v0.6.2a3` and all three assets. Follow the [installation guide](../guide/installation.md) to save the full REST response and check the publisher, exact tag, `draft: false` and `prerelease: true`.
 
 - `graphvon-0.6.2a3.tar`
 - `graphvon-0.6.2a3.tar.sha256`

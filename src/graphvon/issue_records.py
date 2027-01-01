@@ -12,8 +12,8 @@ import stat
 import tempfile
 import uuid
 
-from .contracts import Refusal, parse_json, repository_name
-from .issue_contracts import digest, obj, parse_proposal, text
+from .contracts import Refusal, canonical_json, parse_json, repository_name
+from .issue_contracts import digest, form_labels, label_name, obj, parse_proposal, text
 
 
 def load_record(path: Path, revision: str) -> dict:
@@ -50,9 +50,13 @@ def validate_operation(operation: object) -> None:
         text(auth[key])
     if auth["effect"] != "create_issue" or auth["subject_sha256"] != operation["subject_sha256"]:
         raise Refusal("The stored permission does not bind the operation.")
-    payload = obj(operation["payload"], {"title", "body"}, {"parent_issue_id"})
+    payload = obj(operation["payload"], {"title", "body"}, {"parent_issue_id", "labels"})
     text(payload["title"])
     text(payload["body"], empty=True)
+    if "labels" in payload:
+        names = payload["labels"]
+        if not isinstance(names, list) or not names or names != list(form_labels(names)):
+            raise Refusal("Expected the reviewed list of Issue labels.")
     if "parent_issue_id" in payload and (type(payload["parent_issue_id"]) is not int or payload["parent_issue_id"] <= 0):
         raise Refusal("Invalid parent identifier.")
     parent = operation["parent"]
@@ -68,6 +72,7 @@ def validate_operation(operation: object) -> None:
     observations = operation["observations"]
     if not isinstance(observations, list) or not all(isinstance(item, dict) for item in observations):
         raise Refusal("Invalid publication observations.")
+    attributed = None
     for item in observations:
         if set(item) == {"unknown"}:
             text(item["unknown"])
@@ -80,6 +85,9 @@ def validate_operation(operation: object) -> None:
             if any(type(candidate[k]) is not int or candidate[k] <= 0 for k in ("number", "id")):
                 raise Refusal("Invalid observed Issue identity.")
             text(candidate["node_id"])
+            if attributed is not None and candidate != attributed:
+                raise Refusal("Conflicting Issue identities in the same publication operation.")
+            attributed = candidate
             text(item["resolution_evidence"])
             if not isinstance(item["discrepancies"], list) or not all(isinstance(x, str) and x for x in item["discrepancies"]):
                 raise Refusal("Invalid observation discrepancies.")
@@ -89,13 +97,23 @@ def validate_operation(operation: object) -> None:
                 raise Refusal("Invalid object observation.")
             if item["parent"] is not None and not isinstance(item["parent"], dict):
                 raise Refusal("Invalid parent observation.")
+            observed_labels = (item["object"] or {}).get("labels", [])
+            if not isinstance(observed_labels, list):
+                raise Refusal("Invalid observed Issue labels.")
+            names_seen = {label_name(name) for name in observed_labels}
             if item["complete"]:
-                observed_object = obj(item["object"], {"identity", "title", "body"})
-                if (observed_object["identity"] != candidate or observed_object["title"] != payload["title"]
+                expected_fields = {"identity", "title", "body"}
+                if "labels" in payload:
+                    expected_fields.add("labels")
+                    if not set(payload["labels"]) <= names_seen:
+                        raise Refusal("Complete observation is missing requested Issue labels.")
+                observed_object = obj(item["object"], expected_fields)
+                if (canonical_json(observed_object["identity"]) != canonical_json(candidate)
+                        or observed_object["title"] != payload["title"]
                         or observed_object["body"] != payload["body"]):
                     raise Refusal("Complete observation does not match the intended object.")
                 expected_parent = ({"required": False} if parent is None else {"identity": parent})
-                if item["parent"] != expected_parent:
+                if canonical_json(item["parent"]) != canonical_json(expected_parent):
                     raise Refusal("Complete observation does not match the selected parent.")
     if operation["state"] == "prepared" and observations:
         raise Refusal("A prepared operation cannot have transmission observations.")

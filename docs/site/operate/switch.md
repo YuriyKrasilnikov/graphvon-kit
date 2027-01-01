@@ -2,6 +2,8 @@
 
 Choose the release that should run in this checkout. Stable is 0.6.1. For the optional feedback trial choose `--preview 0.6.2a3` explicitly. Keep the original installation available until every consumer has a verified route back.
 
+For several explicit roots, see [the Alpha 4 management candidate](manage.md). Keep the observations for each project separate.
+
 ## Identify the starting point
 
 [Find the active provider](../guide/maintenance.md#active-provider) and compare the project journal with the selected release. A pin records a release managed by `graphvon-obtain`. A direct installation uses its own interpreter, bundle and selection. If a pin conflicts with the journal, [resolve the interruption](interruption.md) first.

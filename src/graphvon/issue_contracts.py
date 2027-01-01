@@ -83,18 +83,47 @@ class Field:
 class Form:
     fields: tuple[Field, ...]
     title: str
+    labels: tuple[str, ...] = ()
+
+
+class FormFinding(Refusal):
+    """A diagnostic code independent of the form's private contents."""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+
+def label_name(value: Any) -> str:
+    """Validate one exact name. Only the form reader trims separators."""
+    if (not isinstance(value, str) or not value.strip() or "\x00" in value
+            or value.splitlines() != [value] or re.search(r"[\ud800-\udfff]", value)):
+        raise FormFinding("invalid_labels", "Issue Form labels require nonempty single-line names.")
+    return value
+
+
+def form_labels(value: Any) -> tuple[str, ...]:
+    if isinstance(value, str):
+        value = value.split(",")
+    if not isinstance(value, list):
+        raise FormFinding("invalid_labels", "Issue Form labels require a list or comma-separated text.")
+    return tuple(dict.fromkeys(label_name(name).strip() for name in value))
 
 
 def load_form(source: str) -> Form:
     try:
-        data = obj(yaml.load(source, Loader=_UniqueSafeLoader), {"name", "description", "body"}, {"title"})
+        data = obj(yaml.load(source, Loader=_UniqueSafeLoader), {"name", "description", "body"}, {"title", "labels"})
         text(data["name"])
         text(data["description"])
+        labels = form_labels(data.get("labels", []))
         if not isinstance(data["body"], list) or not data["body"]:
             raise Refusal("The Issue Form requires supported fields.")
         fields = []
         ids = set()
         for row in data["body"]:
+            if isinstance(row, dict) and row.get("type") in ("input", "dropdown", "checkboxes"):
+                kind = row["type"]
+                raise FormFinding(f"unsupported_field_type:{kind}", f"Unsupported Issue Form field type: {kind}.")
             row = obj(row, {"type", "attributes"}, {"id", "validations"})
             if row["type"] == "markdown":
                 if set(row) != {"type", "attributes"}:
@@ -125,7 +154,7 @@ def load_form(source: str) -> Form:
             fields.append(Field(key, label, required, attrs.get("value", ""), render))
         if not fields:
             raise Refusal("The Issue Form has no supported input fields.")
-        return Form(tuple(fields), text(data.get("title", ""), empty=True))
+        return Form(tuple(fields), text(data.get("title", ""), empty=True), labels)
     except (yaml.YAMLError, RecursionError, TypeError, ValueError):
         raise Refusal("The Issue Form could not be read safely.") from None
 
@@ -150,7 +179,12 @@ def render(form: Form, title: str, values: dict) -> tuple[dict | None, list[str]
             fence = "`" * max(3, 1 + max((len(x) for x in re.findall(r"`+", value)), default=0))
             value = f"{fence}{field.render}\n{value}\n{fence}"
         parts.append(f"### {field.label}\n\n{value}")
-    return (None if findings else {"title": title, "body": "\n\n".join(parts) + "\n"}), findings
+    if findings:
+        return None, findings
+    payload = {"title": title, "body": "\n\n".join(parts) + "\n"}
+    if form.labels:
+        payload["labels"] = list(form.labels)
+    return payload, findings
 
 
 @dataclass(frozen=True)
