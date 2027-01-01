@@ -1,4 +1,6 @@
-# Maintain Graphvon 0.6.2a1
+# Maintain Graphvon 0.6.2a2
+
+<a id="maintain-graphvon-062a1"></a>
 
 <a id="maintain-graphvon-061"></a>
 
@@ -26,7 +28,7 @@ A fresh Alpha installation has no earlier stable pin by default. Keep
 any independent handlers, project materials and recovery records with
 their owners. Do not change a selection to fit this example.
 
-Use the [verified Alpha wheel and record](installation.md#try-graphvon-062a1)
+Use the [verified Alpha wheel and record](installation.md#try-graphvon-062a2)
 after the preview is available. Retain `alpha_wheel`, `alpha_record` and
 `alpha_supply` from that procedure. Use the same Linux base Python as
 the stable installation for `python_executable`. Keep both releases'
@@ -40,13 +42,13 @@ for this example and keep the same shell for the return.
 alpha=(uv tool run --offline --no-config --no-python-downloads
        --python "$python_executable" --from "$alpha_wheel")
 UV_FIND_LINKS="$alpha_supply" UV_NO_INDEX=1 "${alpha[@]}" \
-  graphvon-obtain --switch --preview 0.6.2a1 \
+  graphvon-obtain --switch --preview 0.6.2a2 \
   --record "$alpha_record" --offline "$alpha_supply"
 ```
 
 This previews the change. Compare `source`, `target`, `executors` and
 `plan.effects` with the approved inputs. Expect the target to be the
-exact preview `0.6.2a1`. The `0.6.2` entry in `plan.migration_path`
+exact preview `0.6.2a2`. The `0.6.2` entry in `plan.migration_path`
 identifies an installation state. It does not select a final 0.6.2
 package. Stop on any incompatible input or unexpected change.
 After approval repeat the command with `--coordinated` and type `switch`
@@ -56,7 +58,7 @@ selected interpreter and both decisions.
 
 ```bash
 UV_FIND_LINKS="$alpha_supply" UV_NO_INDEX=1 "${alpha[@]}" \
-  graphvon-obtain --check-git --preview 0.6.2a1 --message "$message"
+  graphvon-obtain --check-git --preview 0.6.2a2 --message "$message"
 ```
 
 To preview a return without a download, retain both installations and
@@ -90,6 +92,26 @@ is pending. Preserve an unconfirmed directory and consult its owner.
 For storage without directory creation time, keep the trusted target
 record available for a forward preparation from the original stable
 installation.
+
+## Recover a direct client switch to 0.6.2a1
+
+Use this procedure only for an interrupted, unpinned switch from 0.6.0
+or 0.6.1 to 0.6.2a1 in the original linked worktrees. It requires the
+original Codex-only selection and no active Git hooks. All target files
+must already be in place with their original publication evidence. Pause
+writers and Git events. Keep both original environments, the profile,
+settings and journal.
+
+Follow **Recover a direct client switch to 0.6.2a1** in the 0.6.2a2
+archive's `release/README.md`. Run `python -I -B -m graphvon.transition preview`
+with a separately installed, verified 0.6.2a2 interpreter and its
+`--recovery-bundle`. Keep `--to-python` and `--bundle` on 0.6.2a1.
+Require a `ready` plan for `resume` with the original `previous_plan`,
+the verified `recovery_client` and only `confirm` or `reuse` actions,
+including `confirm` for Codex. Stop on any discrepancy. After approval,
+use `resume` with the fresh plan ID and `--coordinated`. Do not repeat
+`apply` or change the target. Verify with the original 0.6.2a1
+installation and check the actual client registration.
 
 ## Stable 0.6.1
 

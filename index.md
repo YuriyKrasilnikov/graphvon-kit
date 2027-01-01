@@ -1,10 +1,12 @@
-# Graphvon 0.6.2a1 preview
+# Graphvon 0.6.2a2 preview
+
+<a id="graphvon-062a1-preview"></a>
 
 Graphvon helps a team turn a request into a task, choose project checks and leave a result another contributor can verify.
 
 **Stable installation.** Choose `--stable 0.6.1` to stay on Graphvon 0.6.1. A bare `--stable` can select a later stable release. The seven versions through 0.5.2 remain previews.
 
-**Alpha trial.** Graphvon 0.6.2a1 is a prerelease for projects that opt in. Read the [release notes](releases/active-projects.md) before testing. Check the `v0.6.2a1` record for `draft: false` and `prerelease: true`. Use the verified 0.6.2a1 client to preview `--switch --preview 0.6.2a1` from a settled 0.6.1 pin. Keep both installations and each release's verified files. After the trial, use the same client to preview `--switch --stable 0.6.1`. Review each plan separately and verify the selected checks after each change.
+**Alpha trial.** Graphvon 0.6.2a2 is a prerelease for projects that opt in. Read the [release notes](releases/active-projects.md) before testing. Check the `v0.6.2a2` record for `draft: false` and `prerelease: true`. Use the verified 0.6.2a2 client to preview `--switch --preview 0.6.2a2` from a settled 0.6.1 pin. Keep both installations and each release's verified files. After the trial, use the same client to preview `--switch --stable 0.6.1`. Review each plan separately and verify the selected checks after each change.
 
 <a id="graphvon-061"></a>
 
