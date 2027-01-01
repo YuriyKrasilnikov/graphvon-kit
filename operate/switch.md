@@ -24,6 +24,8 @@ After approval repeat the request with `--coordinated` and confirm `switch`. Aft
 
 A first Alpha installation has no automatic Stable fallback. For an [Alpha 3 trial](../releases/alpha-0.6.2a3.md#return) or the [earlier Alpha 2 trial](../releases/alpha-0.6.2a2.md#return), start with a retained Stable 0.6.1 pin. Use the verified launcher for the chosen preview in both directions. Several different Alpha packages can report installation state `0.6.2`. The [earlier Alpha 1](../releases/active-projects.md#graphvon-062a1-release-notes) has its own wheel and record.
 
+For an [Alpha 6 trial](../releases/alpha-0.6.2a6.md#return), use its verified launcher with `--preview 0.6.2a6`. From Alpha 5, a one-element migration path can accompany a real package change. Keep the earlier pin for a separate return with `--preview 0.6.2a5`. If an Alpha 4 installation fails verification, [review recovery first](interruption.md#recover-pin).
+
 For an [Alpha 5 trial](../releases/alpha-0.6.2a5.md#return), keep a verified original kit, the send policy and access to earlier feedback. Check whether the previous installer recognizes the proposed send hook. A [return with an Alpha 5 sender](../releases/alpha-0.6.2a5.md#return-with-a-separately-installed-send-hook) can leave that role pending. If a provider has to remain on a different release, agree that exception with its owner and verify it separately. Stop before a change that cannot preserve the required controls. Verify the [send hook and installation](../integrate/git.md#send) again after a return.
 
 <a id="full-upgrade"></a>

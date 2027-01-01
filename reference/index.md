@@ -6,18 +6,33 @@ To identify the interpreter a check uses, [inspect its binding](../guide/mainten
 
 ## Six console commands
 
-Stable 0.6.1 and Alpha releases 2 through 5 supply these commands. Run the entry from the verified environment for the selected release. Use absolute paths for private input files. Keep reports containing project details with their authorized readers.
+Stable 0.6.1 and Alpha releases 2 through 6 supply these commands. Run the entry from the verified environment for the selected release. Use absolute paths for private input files. Keep reports containing project details with their authorized readers.
 
 | Command | Inputs and useful output | Possible effects |
 | --- | --- | --- |
-| `graphvon-obtain` | Select `--stable 0.6.1` or `--preview 0.6.2a5`. Supply the trusted release JSON with `--record` and an asset directory with `--offline`. Inspect the release, interpreter and plan. | An [installation preview](../guide/installation.md) can prepare a private environment. `--apply` can install files and register checks. See the other modes below. |
+| `graphvon-obtain` | Select `--stable 0.6.1` or `--preview 0.6.2a6`. Supply the trusted release JSON with `--record` and an asset directory with `--offline`. Inspect the release, interpreter and plan. | An [installation preview](../guide/installation.md) can prepare a private environment. `--apply` can install files and register checks. See the other modes below. |
 | `graphvon-issue` | `check` reads a version 1 JSON request on stdin naming `project_basis`, `proposal` and `mode`. Inspect structure and source coverage even at exit zero. | `check` reads sources. An authorized `create` can record an attempt and publish an Issue. `reconcile` can update that record from a native observation. [Resolve an uncertain result](../work/change-request.md) before another submission. |
 | `graphvon-draft` | `check` reads version 1 JSON on stdin with `project_basis`, `issue_contract`, `draft` and `mode`. Examine `composition` and `next_action`. | Can read remote sources. Leaves the [Draft](../work/change-request.md#draft), assignments and files unchanged. |
 | `graphvon-preflight` | Read a native patch event on stdin. Inspect the JSON decision. `snapshot` reads the basis for `--repository`, `--issue` and `--pull`. `session-start` reads a startup event. | Reads assignments and sources. No subcommand grants edit authority or applies a patch. |
 | `graphvon-push` | `check` reads Git update lines on stdin with `--policy`, `--remote-name` and `--remote-location`. Inspect `checked`, `literal_found` or the reported failure. | Checks declared literals without sending. `install` and `uninstall` take JSON on stdin and can change the [pre-push registration](../integrate/git.md#send). |
-| `graphvon-evidence` | Use `check`, `coordinate`, `completion`, `reconcile` and `require-completion` for [reports and decisions](evidence.md). `stop` reads a client event. | Reports leave delivery to the caller. `reservations` can [change the local store](clients.md) only with matching `--write`. |
+| `graphvon-evidence` | Use `check`, `coordinate`, `completion`, `reconcile` and `require-completion` for [reports and decisions](evidence.md). Alpha 6 adds `practice` for a [local review](#project-practice). `stop` reads a client event. | Reports leave delivery to the caller. `reservations` can [change the local store](clients.md) only with matching `--write`. |
 
 For a pinned checkout, `--check-update` compares releases. If the comparison is unavailable, inspect the pin and journal. `--check-git` exercises a selection with only supplied Git handlers. Observe project handlers with their owner. `--switch` can change the selected release with `--coordinated` and explicit approval. `--full-upgrade` also covers selected providers. `--global-tool` changes user tools separately. `--withdraw` can remove a confirmed installation. Review [ownership](compatibility.md) before `--rebind` after complete manual withdrawal. Reserve `--recover` for the documented direct 0.4.0 and 0.4.1 cases.
+
+Alpha 6 has a separate [managed Alpha 4 recovery](../operate/interruption.md#recover-pin). Use the verified independent Alpha 6 interpreter with `-I -B -m graphvon.obtain --recover-pin`, the original Alpha 4 record and supply, and an independently retained selection. Inspect the plan before authorizing any replacement. An ordinary switch cannot certify a changed installation.
+
+<a id="project-practice"></a>
+
+## Check a practice in Alpha 6
+
+Use the project's [practice decision](../method/practices.md#review-a-local-practice-decision) and [local reservation](../integrate/service-review.md#check-a-local-reservation) instructions. Run the verified Alpha 6 entry. Keep project files and the private store local.
+
+- `graphvon-evidence practice --input RULE --basis` identifies the project, action, owner, recipient and requirement revision under review.
+- `graphvon-evidence practice --input DECISION` checks the choice and returns its receipt. A receipt alone gives no authority to change a practice.
+- At a [configured reservation](../integrate/service-review.md#check-a-local-reservation), compare the result for the required action with a valid independent request. A hold leaves the affected claim open.
+- After an observed outcome, `graphvon-evidence practice --store DB --input OBSERVATION` checks the submitted evidence against the recorded decision. Compare the result with the actual recipient's experience separately.
+
+Feedback collection can remain disabled. A project can keep a working practice and record what would justify reconsidering it.
 
 <a id="local-management-in-the-alpha-4-candidate"></a>
 
@@ -25,7 +40,7 @@ For a pinned checkout, `--check-update` compares releases. If the comparison is 
 
 ## Local management since Alpha 4
 
-[Choose the roots and grants](../operate/manage.md) with each project owner. Use `graphvon-obtain manage` or `python -I -B -m graphvon.manage` with a verified Alpha 5 interpreter. Both reach the same subcommands.
+[Choose the roots and grants](../operate/manage.md) with each project owner. Use `graphvon-obtain manage` or `python -I -B -m graphvon.manage` with a verified Alpha 6 interpreter. Both reach the same subcommands.
 
 | Task | Command and effect |
 | --- | --- |
@@ -38,7 +53,7 @@ Check the JSON results per root. Exit 0 reports a successful request. Exit 1 lea
 
 A project with a missing installation or pending observations can leave the group at `partial` and exit 1. Read `pending`, `components` and `coverage_gaps` for each inspected checkout. `list` describes registration, while `status` checks the installed state.
 
-In [Alpha 5](../releases/alpha-0.6.2a5.md) examine the [direct installation's evidence](../operate/manage.md#verify-a-direct-installation). A journal can supply `recorded_version` while `version` is unknown. A verified kit and `publication` still leave the automatic observations to check.
+Since [Alpha 5](../releases/alpha-0.6.2a5.md) examine the [direct installation's evidence](../operate/manage.md#verify-a-direct-installation). A journal can supply `recorded_version` while `version` is unknown. A verified kit and `publication` still leave the automatic observations to check.
 
 ## Modules run through Python
 
@@ -83,7 +98,7 @@ Alpha 3 provides [optional feedback](../work/feedback.md) through the verified i
 
 Keep note text within 1,000 characters. Storage holds up to 4,096 events and notes together. A full or busy store can leave observations missing. Review up to 64 distinct roots or combine up to 64 private reports per call. On `unavailable` (exit 2), read `next` and confirm the previous effect before retrying.
 
-**Alpha 5.** Local `status` and `report` show `capacity` and `recording_coverage`. A detected gap is `incomplete`. Otherwise coverage remains `unknown`. If `capacity.full` is true, a new note returns `unavailable` with `code=capacity`. [Inspect the retained history](../work/feedback.md#coverage) before choosing whether to keep or clear it.
+**Since Alpha 5.** Local `status` and `report` show `capacity` and `recording_coverage`. A detected gap is `incomplete`. Otherwise coverage remains `unknown`. If `capacity.full` is true, a new note returns `unavailable` with `code=capacity`. [Inspect the retained history](../work/feedback.md#coverage) before choosing whether to keep or clear it.
 
 Callers of `feedback_store.observe` can inspect the recording outcome separately. `accepted` confirms the retained observation. `off` means recording was disabled. `busy`, `full` and `conflict` identify a blocked recording. `None` leaves it unconfirmed. None of these results grants or refuses the underlying project action. Compare calls with the report on the next read if an event arrived after the snapshot.
 
@@ -117,4 +132,4 @@ Find a task by the question you need to answer.
 - **Connect.** [Skills and forms](../integrate/index.md#roles) · [Git](../integrate/git.md) · [Codex](../integrate/codex.md) · [Reservations](../integrate/dispatch.md) · [Service review](../integrate/service-review.md)
 - **Maintain.** [Local projects](../operate/manage.md) · [Active provider](../guide/maintenance.md#active-provider) · [Missing event](../operate/troubleshoot.md) · [Switch or return](../operate/switch.md) · [Interrupted transfer](../operate/interruption.md) · [Withdrawal](../operate/withdraw.md)
 - **Look up a format.** [Commands](#commands) · [Method](method.md) · [Evidence](evidence.md) · [Client interfaces](clients.md) · [Version compatibility](compatibility.md)
-- **Find a release.** [Stable and archive](../releases/index.md) · [Alpha 5](../releases/alpha-0.6.2a5.md) · [Alpha 4](../releases/alpha-0.6.2a4.md) · [Alpha 3](../releases/alpha-0.6.2a3.md) · [Alpha 2](../releases/alpha-0.6.2a2.md) · [Release notes](../releases/active-projects.md) · [0.3.0](../releases/installation-preview.md) · [0.2.0](../releases/first-release.md)
+- **Find a release.** [Stable and archive](../releases/index.md) · [Alpha 6](../releases/alpha-0.6.2a6.md) · [Alpha 5](../releases/alpha-0.6.2a5.md) · [Alpha 4](../releases/alpha-0.6.2a4.md) · [Alpha 3](../releases/alpha-0.6.2a3.md) · [Alpha 2](../releases/alpha-0.6.2a2.md) · [Release notes](../releases/active-projects.md) · [0.3.0](../releases/installation-preview.md) · [0.2.0](../releases/first-release.md)

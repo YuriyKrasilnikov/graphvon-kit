@@ -1,6 +1,6 @@
 # Choose a release
 
-Choose Stable 0.6.1 for a regular installation or Alpha 0.6.2a5 for an explicit trial. For an existing project, first [identify the active installation](../guide/maintenance.md#active-provider). The launcher on your command path can be newer than the release selected for this checkout. The saved release selection is called a *pin*. For older installations, [find the matching guide](#archive).
+Choose Stable 0.6.1 for a regular installation or Alpha 0.6.2a6 for an explicit trial. For an existing project, first [identify the active installation](../guide/maintenance.md#active-provider). The launcher on your command path can be newer than the release selected for this checkout. The saved release selection is called a *pin*. For older installations, [find the matching guide](#archive).
 
 <a id="stable-061"></a>
 
@@ -17,6 +17,10 @@ Compare the archive and wheel digests with **Verified inputs** in the trusted re
 Use `--stable 0.6.1` for this exact target. Bare `--stable` can select a later stable release. Neither selects an Alpha.
 
 For a settled version 2 journal with the supplied Git pair, 0.6.1 supports an [ordered switch](../operate/switch.md) from stable 0.6.0 and the six previews from 0.3.0 through 0.5.2. For example, starting from 0.5.0, the plan checks the intervening states in order. Intermediate kits need no download. Keep both endpoint installations for a return. Check [all selected providers](../operate/switch.md#full-upgrade) if other commands, client registrations or shared Git checks also serve the project.
+
+## What to evaluate in Alpha 6
+
+[Try Alpha 0.6.2a6](alpha-0.6.2a6.md) with `--preview 0.6.2a6`. Check whether a required review holds only the affected work, compare the commands a project uses and rehearse the [return to a retained pin](alpha-0.6.2a6.md#return). If the installed files changed after a Git check, [inspect the earlier installation](../operate/interruption.md#managed-cache) first.
 
 ## What to evaluate in Alpha 5
 
@@ -46,6 +50,7 @@ Match the exact tag to the release record you kept. Open `release/README.md` in 
 
 | Tag | Channel and starting point |
 | --- | --- |
+| `v0.6.2a5` | [Alpha 5](alpha-0.6.2a5.md). Keep the verified kit, earlier sender and local feedback permissions under review. |
 | `v0.6.2a4` | [Alpha 4](alpha-0.6.2a4.md). Retain its original environment, policy and verified release files. |
 | `v0.6.2a3` | [Alpha 3](alpha-0.6.2a3.md). Use its verified interpreter and keep its offline supply for return. |
 | `v0.6.2a2` | [Alpha 2](alpha-0.6.2a2.md). Keep its interpreter for an eligible interrupted direct transfer to Alpha 1. |

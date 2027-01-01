@@ -2,7 +2,7 @@
 
 You need to change two checkouts, leave a third untouched and find out which checks still need attention. [Alpha 4](../releases/alpha-0.6.2a4.md) introduced a local catalogue for this task. The catalogue records the choices each checkout makes. Confirm installed versions and active providers in the checkouts themselves.
 
-Use a verified [Alpha 5](../releases/alpha-0.6.2a5.md) environment for this group trial. In Bash, set `python` to its absolute `bin/python` path. The examples use one local OS account. Keep its plans, paths and results private. No server or network discovery is required.
+Use a verified [Alpha 6](../releases/alpha-0.6.2a6.md) environment for this group trial. In Bash, set `python` to its absolute `bin/python` path. The examples use one local OS account. Keep its plans, paths and results private. No server or network discovery is required.
 
 ```bash
 manage=("$python" -I -B -m graphvon.manage)
@@ -44,18 +44,20 @@ If the owner authorizes management of updates, repeat registration from the targ
 
 For a direct setup the project can register its original absolute `--from-bundle`, `--from-record`, `--from-python` and `--profile` inputs with `--allow status`. Include applicable client settings and shared Git inputs. A pinned checkout uses its current pin and retained selection. A request for status alone requires no new permission to update or read feedback.
 
-In Alpha 5, `installation` identifies the verified `direct` or `pinned` setup. The fields `version` and `preview` describe the release the manager could verify. `recorded_version` is what the journal says. On Alpha 4, a direct installation can have `version: null` even when the journal names its release. A missing or conflicting input needs investigation. Compare the bundle with the independent release record and the installed interpreter before concluding that either is correct.
+Since Alpha 5, `installation` identifies the verified `direct` or `pinned` setup. The fields `version` and `preview` describe the release the manager could verify. `recorded_version` is what the journal says. On Alpha 4, a direct installation can have `version: null` even when the journal names its release. A missing or conflicting input needs investigation. Compare the bundle with the independent release record and the installed interpreter before concluding that either is correct.
 
 `publication` gives a separate result. `reviewed` means the local kit agrees with the release identity known to this manager. A locally checked kit without that reference can show `unconfirmed` with `pending.publication`. If the journal differs, inspect `pending.journal` before relying on the version. If the source cannot be verified, keep the active version unknown.
+
+When checking commands on `PATH`, compare each launcher with its selected interpreter. Alpha 6 can reuse a provider reading within one snapshot for the same absolute interpreter path. It still checks each launcher. Inspect again after changing the path or provider.
 
 A confirmed kit can still lack evidence of automatic execution. Missing requirements can yield `partial`. When only execution evidence is missing, the project can be `unobserved`. For `degraded`, resolve the missing or conflicting inputs first. Inspect `components`, `pending` and `coverage_gaps`. For each role distinguish `matches_target` from `observed`. Check the relevant events in both existing and fresh client sessions. A trusted definition or a successful manual invocation cannot fill those gaps. An available feedback summary tells you only that the summary was readable.
 
 ## Inspect the plan before acting
 
-Once you have the verified Alpha 5 supply, set `record` to its full REST release JSON and `supply` to its offline directory. Use absolute paths. Preview may prepare private files.
+Once you have the verified Alpha 6 supply, set `record` to its full REST release JSON and `supply` to its offline directory. Use absolute paths. Preview may prepare private files.
 
 ```bash
-"${manage[@]}" plan --group trial --preview 0.6.2a5 \
+"${manage[@]}" plan --group trial --preview 0.6.2a6 \
   --record "$record" --offline "$supply" --strict
 ```
 
@@ -89,7 +91,7 @@ Check every selected pin, the common pair's membership and both Git handlers. Ve
 
 ### Return to a retained version
 
-For a return, select just the checkouts that switched. If only the first changed and still has its 0.6.1 pin, preview the return with the same Alpha 5 manager.
+For a return, select just the checkouts that switched. If only the first changed and still has its 0.6.1 pin, preview the return with the same Alpha 6 manager.
 
 ```bash
 "${manage[@]}" plan --name first --stable 0.6.1
@@ -101,17 +103,21 @@ Confirm the retained target and review the reverse change separately. Use the ne
 
 Collection stays off by default. Confirm both the [project's live review grant](../work/feedback.md) and its separate `--allow feedback` choice. The original feedback `review` command still needs permission from every selected project. Detaching a registration leaves that separate grant in place. Use `revoke` there to end live feedback review.
 
-For a checkout using [Alpha 3](../releases/alpha-0.6.2a3.md), set `--feedback-python` at registration to the absolute path of that environment's `bin/python`. Keep the isolated environment outside Git. Its executable and the running Alpha 5 manager must use the same underlying Linux Python executable. Matching version numbers alone are insufficient.
+For a checkout using [Alpha 3](../releases/alpha-0.6.2a3.md), [Alpha 4](../releases/alpha-0.6.2a4.md) or [Alpha 5](../releases/alpha-0.6.2a5.md), set `--feedback-python` at registration to the absolute path of that environment's `bin/python`. Keep the isolated environment outside Git. Its executable and the running Alpha 6 manager must use the same underlying Linux Python executable. Matching version numbers alone are insufficient.
 
-Keep the verified 0.6.2a3 `bundle` directory beside the Alpha 3 virtual environment, outside the checkout. If that directory is absent, the manager looks for the matching bundle in the direct installation's registration. Supply `--from-bundle` together with its `--from-record` and `--profile` for that route.
+Keep the verified `bundle` directory for that release beside its virtual environment, outside the checkout. If that directory is absent, the manager looks for the matching bundle in the direct installation's registration. Supply `--from-bundle` together with its `--from-record` and `--profile` for that route.
 
-With Alpha 5, an available project row includes `capacity`, `recording_coverage` and `judgments` alongside its summary. For each version, `incomplete` in `recording_coverage` marks a gap in the same local snapshot. Otherwise coverage remains `unknown`. The separate `summary.incomplete` flag can also reflect missing timings or an empty history. With linked notes from an Alpha 3 or 4 reader, counts of distinct events with or without notes and `mixed_events` can be null. Keep missing values unknown. If a review loses consent, discard its summary and related counts.
+Since Alpha 5, an available project row includes `capacity`, `recording_coverage` and `judgments` alongside its summary. For each version, `incomplete` in `recording_coverage` marks a gap in the same local snapshot. Otherwise coverage remains `unknown`. The separate `summary.incomplete` flag can also reflect missing timings or an empty history.
+
+With an Alpha 5 reader, the Alpha 6 manager can report `events_with_notes`, `events_without_notes` and `mixed_events` for the observed records. With linked notes from an Alpha 3 or 4 reader, these counts can be null. Keep missing values unknown. If a review loses consent, discard its summary and related counts.
 
 After a change of interpreter, profile or journal, check the local feedback status again. Keep earlier observations private. To end permission explicitly, use `revoke` for live review or `disable` for both collection and review. Resume only on the project's current decision. Review retained records before `enable`, and use `grant` only for a separately approved review. Confirm both choices again on return. Registration grants and the project's own feedback choices remain independent.
 
-### If an Alpha 3 reader stops responding
+<a id="if-an-alpha-3-reader-stops-responding"></a>
 
-With an Alpha 5 manager, the earlier-reader path also accepts a verified Alpha 4 kit and its own interpreter. Use the selected installation's matching bundle and live permission. The same base Python and waiting rules apply.
+### If an Alpha 3, 4 or 5 reader stops responding
+
+Verify the registration's feedback permission, enabled collection and a current review grant for each source. If one source changes or withdraws permission, keep its summary unavailable and check the other authorized results separately.
 
 The manager allows 15 seconds for the first response, for each confirmation and for normal exit, separately. This limit applies only to waits for the earlier client. It leaves local readers and installation changes unaffected. The entire group request can take longer.
 

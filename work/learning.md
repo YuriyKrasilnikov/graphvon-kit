@@ -37,6 +37,14 @@ Expect `fixture` first and `keep-sample` in `learning.applied`. Work remains inc
 
 Keep proposed and rejected decisions in lessons only. To withdraw this rule, keep the owner’s reason in the project decision record. On a fresh revision set `decision` to `retired` in `state.lessons` and omit the rule from `order.guards`. Decide separately whether the sample itself remains required. Preserve the old evidence and repeat both cases on the new basis.
 
+## Test the decision on a different case
+
+For an [Alpha 6 practice decision](../method/practices.md#review-a-local-practice-decision), give the reviewer the original requirement and the two saved files before the author's conclusion. Ask for a failure that the proposed change might still miss.
+
+Suppose one service adds an earlier export to its checks. The next earlier file stores GBP. A constant EUR label would pass both original EUR examples. Check the actual GBP export, a valid current EUR report and the unchanged original bytes. If only the export fails, preserve the successful preview and hold the affected delivery. A second service that already checks both formats can retain its decision while the evidence remains applicable.
+
+Have the reviewer record what happened at the recipient. Keep an unobserved result open. A [verified reservation record](../integrate/service-review.md#check-a-local-reservation) still needs this evaluation. Compare repeat work, missed cases, incorrect holds and time to acceptance with a similar task. If the change adds delay without detecting a gap, consider reverting it with its owner.
+
 <a id="cost"></a>
 
 ## Check whether the change saved work

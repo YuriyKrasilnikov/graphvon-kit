@@ -42,13 +42,15 @@ Require the matching diagnostic, failure status and unchanged HEAD each time. Wi
 
 ## Check an outgoing Git update
 
-Alpha 5 starts new managed send hooks with Python's `-B` option to prevent bytecode writes. The earlier command can still be recognized. Confirm which command is actually installed. Updating a launcher elsewhere leaves existing Git commands in place.
+Since Alpha 5, Graphvon starts new managed send hooks with Python's `-B` option to prevent bytecode writes. The earlier command can still be recognized. Confirm which command is actually installed. Updating a launcher elsewhere leaves existing Git commands in place.
 
 For an older launcher using a managed installation, set `PYTHONDONTWRITEBYTECODE=1` in the process that actually starts Git before an authorized operation. This precaution cannot repair an existing [inventory discrepancy](../operate/interruption.md#managed-cache). Have the owner review any launcher change against the previous binding, installation ID and policy. Preserve the existing permissions.
 
+For an affected managed Alpha 4 pin, [review the replacement with an independent Alpha 6 client](../operate/interruption.md#recover-pin). Keep the original hook idle after a replacement. Confirm a compatible sender, the installation ID, the selected policy and the checkout it serves before resuming Git sends.
+
 The send owner separately selects a private policy and reviews the effective `pre-push` slot. Preserve any working installation, its ID and policy. A commit check supplies no send authority. For an occupied slot, have the owner verify the existing binding before considering a change.
 
-For a managed transfer, have the send owner inspect the proposed launcher even if the interpreter path is unchanged. An approved full upgrade that changes the sender needs the owner's separate `--push-owner` decision. Alpha 5 checks whether the selected target understands the new launcher. An older kit can refuse that transfer. Do not assume an ordinary switch will preserve an incompatible sender. Review the [return with a retained sender](../releases/alpha-0.6.2a5.md#return-with-a-separately-installed-send-hook) with the owner before making any change.
+For a managed transfer, have the send owner inspect the proposed launcher even if the interpreter path is unchanged. An approved full upgrade that changes the sender needs the owner's separate `--push-owner` decision. Since Alpha 5, Graphvon checks whether the selected target understands the new launcher. An older kit can refuse that transfer. Do not assume an ordinary switch will preserve an incompatible sender. Review the [return with a retained sender](../releases/alpha-0.6.2a5.md#return-with-a-separately-installed-send-hook) with the owner before making any change.
 
 For a standalone comparison, use an absolute policy path and the exact proposed update lines from Git in `updates`. Supply the remote name and location in the same shell.
 
