@@ -1,7 +1,26 @@
-# Graphvon 0.6.2a3 release notes
+# Graphvon 0.6.2a4 release notes
+
+**Alpha 4 is an opt-in preview. Stable remains 0.6.1.** Follow the
+[Alpha 4 instructions](alpha-0.6.2a4.md) to verify the record and all
+three files before installation. Keep the previous kit for recovery. For the earlier feedback preview, see [Alpha 3](alpha-0.6.2a3.md).
+
+## Choose which projects to manage
+
+An operator can [register selected local checkouts](../operate/manage.md),
+compare their active providers and review a group change. Each project
+controls its permissions and channel. Read every result after applying
+a plan. A completed switch can leave checks unobserved. On interruption,
+reconcile the affected project before resuming. A return to a retained
+version needs its own plan. Feedback collection remains off by default.
+
+Alpha 4 also supports [Issue Form labels](../work/change-request.md#labels).
+Read back the created Issue to confirm the requested labels. If one is
+missing, reconcile the existing Issue before considering further action.
+
+## Graphvon 0.6.2a3 release notes
 
 **Feedback is off by default. Stable remains 0.6.1.** Select
-`--preview 0.6.2a3` explicitly once the verified files are available.
+`--preview 0.6.2a3` explicitly with the verified Alpha 3 files.
 Follow the [Alpha 3 installation and return instructions](alpha-0.6.2a3.md).
 
 ## Review feedback from participating projects

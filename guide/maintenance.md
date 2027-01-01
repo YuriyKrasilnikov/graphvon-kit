@@ -1,4 +1,8 @@
-# Maintain Graphvon 0.6.2a3
+# Maintain Graphvon 0.6.2a4 (Alpha)
+
+<a id="maintain-graphvon-062a4-alpha-candidate"></a>
+
+<a id="maintain-graphvon-062a3"></a>
 
 <a id="maintain-graphvon-062a2"></a>
 
@@ -21,6 +25,8 @@ and its limits. Keep each installation's original record, archive, wheel,
 guide and dependencies. Preserve the original 0.4.0 and 0.4.1 inputs
 for recovery.
 
+To inspect a selection of local roots, [manage projects with Alpha 4](../operate/manage.md). Each checkout decides which operations to permit. Review an interrupted change before starting another.
+
 <a id="active-provider"></a>
 
 ## Find the active provider
@@ -35,6 +41,8 @@ If a provider differs, [diagnose the missing or unexpected check](../operate/tro
 
 ## Try Alpha and return to stable
 
+Verify the complete [Alpha 4 kit](../releases/alpha-0.6.2a4.md) before following these steps. For an [Alpha 3 trial](../releases/alpha-0.6.2a3.md), use the matching earlier instructions.
+
 The stable release remains 0.6.1. This example starts with an existing
 0.6.1 stable pin, a settled version 2 journal, one worktree, the supplied
 local Git pair and an unchanged selection without a client registration.
@@ -42,8 +50,7 @@ A fresh Alpha installation has no earlier stable pin by default. Keep
 any independent handlers, project materials and recovery records with
 their owners. Do not change a selection to fit this example.
 
-Use the [verified Alpha wheel and record](installation.md#try-graphvon-062a3)
-after the preview is available. Retain `alpha_wheel`, `alpha_record` and
+Use the [verified Alpha 4 wheel and record](installation.md#try-graphvon-062a4). Retain `alpha_wheel`, `alpha_record` and
 `alpha_supply` from that procedure. Use the same Linux base Python as
 the stable installation for `python_executable`. Keep both releases'
 trusted records, supplies, interpreters and the existing pin. Work
@@ -56,13 +63,13 @@ for this example and keep the same shell for the return.
 alpha=(uv tool run --offline --no-config --no-python-downloads
        --python "$python_executable" --from "$alpha_wheel")
 UV_FIND_LINKS="$alpha_supply" UV_NO_INDEX=1 "${alpha[@]}" \
-  graphvon-obtain --switch --preview 0.6.2a3 \
+  graphvon-obtain --switch --preview 0.6.2a4 \
   --record "$alpha_record" --offline "$alpha_supply"
 ```
 
 This previews the change. Compare `source`, `target`, `executors` and
 `plan.effects` with the approved inputs. Expect the target to be the
-exact preview `0.6.2a3`. The `0.6.2` entry in `plan.migration_path`
+exact preview `0.6.2a4`. The `0.6.2` entry in `plan.migration_path`
 identifies an installation state. It does not select a final 0.6.2
 package. Stop on any incompatible input or unexpected change.
 After approval repeat the command with `--coordinated` and type `switch`
@@ -72,7 +79,7 @@ selected interpreter and both decisions.
 
 ```bash
 UV_FIND_LINKS="$alpha_supply" UV_NO_INDEX=1 "${alpha[@]}" \
-  graphvon-obtain --check-git --preview 0.6.2a3 --message "$message"
+  graphvon-obtain --check-git --preview 0.6.2a4 --message "$message"
 ```
 
 To preview a return without a download, retain both installations and
@@ -107,7 +114,7 @@ For storage without directory creation time, keep the trusted target
 record available for a forward preparation from the original stable
 installation.
 
-After switching, run `"$alpha_python" -I -B -m graphvon.feedback status` using the absolute path of the verified 0.6.2a3 interpreter as `alpha_python`. See [the first observation](../work/feedback.md#observe). Review the selected checkout separately. Keep existing recovery files for each earlier edition.
+After switching, run `"$alpha_python" -I -B -m graphvon.feedback status` using the absolute path of the verified 0.6.2a4 interpreter as `alpha_python`. See [the first observation](../work/feedback.md#observe). Review the selected checkout separately. Keep existing recovery files for each earlier edition.
 
 ## Switch from a retained Alpha 2 pin and return
 

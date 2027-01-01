@@ -6,11 +6,11 @@ To identify the interpreter a check uses, [inspect its binding](../guide/mainten
 
 ## Six console commands
 
-Stable 0.6.1, Alpha 0.6.2a2 and Alpha 0.6.2a3 supply these commands. Run the entry from the verified environment for the selected release. Use absolute paths for private input files. Keep reports containing project details with their authorized readers.
+Stable 0.6.1 and Alpha versions 0.6.2a2, 0.6.2a3 and 0.6.2a4 supply these commands. Run the entry from the verified environment for the selected release. Use absolute paths for private input files. Keep reports containing project details with their authorized readers.
 
 | Command | Inputs and useful output | Possible effects |
 | --- | --- | --- |
-| `graphvon-obtain` | Select `--stable 0.6.1` or `--preview 0.6.2a3`. Supply the trusted release JSON with `--record` and an asset directory with `--offline`. Inspect the release, interpreter and plan. | An [installation preview](../guide/installation.md) can prepare a private environment. `--apply` can install files and register checks. See the other modes below. |
+| `graphvon-obtain` | Select `--stable 0.6.1` or `--preview 0.6.2a4`. Supply the trusted release JSON with `--record` and an asset directory with `--offline`. Inspect the release, interpreter and plan. | An [installation preview](../guide/installation.md) can prepare a private environment. `--apply` can install files and register checks. See the other modes below. |
 | `graphvon-issue` | `check` reads a version 1 JSON request on stdin naming `project_basis`, `proposal` and `mode`. Inspect structure and source coverage even at exit zero. | `check` reads sources. An authorized `create` can record an attempt and publish an Issue. `reconcile` can update that record from a native observation. [Resolve an uncertain result](../work/change-request.md) before another submission. |
 | `graphvon-draft` | `check` reads version 1 JSON on stdin with `project_basis`, `issue_contract`, `draft` and `mode`. Examine `composition` and `next_action`. | Can read remote sources. Leaves the [Draft](../work/change-request.md#draft), assignments and files unchanged. |
 | `graphvon-preflight` | Read a native patch event on stdin. Inspect the JSON decision. `snapshot` reads the basis for `--repository`, `--issue` and `--pull`. `session-start` reads a startup event. | Reads assignments and sources. No subcommand grants edit authority or applies a patch. |
@@ -18,6 +18,23 @@ Stable 0.6.1, Alpha 0.6.2a2 and Alpha 0.6.2a3 supply these commands. Run the ent
 | `graphvon-evidence` | Use `check`, `coordinate`, `completion`, `reconcile` and `require-completion` for [reports and decisions](evidence.md). `stop` reads a client event. | Reports leave delivery to the caller. `reservations` can [change the local store](clients.md) only with matching `--write`. |
 
 For a pinned checkout, `--check-update` compares releases. If the comparison is unavailable, inspect the pin and journal. `--check-git` exercises a selection with only supplied Git handlers. Observe project handlers with their owner. `--switch` can change the selected release with `--coordinated` and explicit approval. `--full-upgrade` also covers selected providers. `--global-tool` changes user tools separately. `--withdraw` can remove a confirmed installation. Review [ownership](compatibility.md) before `--rebind` after complete manual withdrawal. Reserve `--recover` for the documented direct 0.4.0 and 0.4.1 cases.
+
+<a id="local-management-in-the-alpha-4-candidate"></a>
+
+## Local management in Alpha 4
+
+[Choose the roots and grants](../operate/manage.md) with each project owner. Use `graphvon-obtain manage` or `python -I -B -m graphvon.manage` with a verified Alpha 4 interpreter. Both reach the same subcommands.
+
+| Task | Command and effect |
+| --- | --- |
+| Join or leave | `register` sets local choices and replaces an earlier registration. `detach` leaves the installation in place. |
+| Inspect | `list` shows registered entries. `status` checks selected projects. `feedback` reads permitted summaries separately. |
+| Change | `plan` can prepare inputs. `apply` acts on the reviewed selection with `--coordinated`. |
+| Recover | `show` checks the plan. `pause` requests a stop. `resume` requires coordination and reconciliation of earlier effects. |
+
+Check the JSON results per root. Exit 0 reports a successful request. Exit 1 leaves unresolved results. Exit 2 indicates a refused or invalid request.
+
+A project with a missing installation or pending observations can leave the group at `partial` and exit 1. Read `pending`, `components` and `coverage_gaps` for each inspected checkout. `list` describes registration, while `status` checks the installed state.
 
 ## Modules run through Python
 
@@ -88,6 +105,6 @@ Find a task by the question you need to answer.
 - **Plan and decide.** [Original request](../method/index.md#preserve-intent) · [Project practices](../method/practices.md) · [Handoff](../method/readers.md#handoff) · [Release risk](../method/releases.md)
 - **Run and verify.** [Priorities](../work/index.md#priorities) · [Missing action](../work/index.md#missing-action) · [Lessons and cost](../work/learning.md) · [Project feedback](../work/feedback.md) · [Completion](../work/completion.md) · [Issue and Draft](../work/change-request.md)
 - **Connect.** [Skills and forms](../integrate/index.md#roles) · [Git](../integrate/git.md) · [Codex](../integrate/codex.md) · [Reservations](../integrate/dispatch.md) · [Service review](../integrate/service-review.md)
-- **Maintain.** [Active provider](../guide/maintenance.md#active-provider) · [Missing event](../operate/troubleshoot.md) · [Switch or return](../operate/switch.md) · [Interrupted transfer](../operate/interruption.md) · [Withdrawal](../operate/withdraw.md)
+- **Maintain.** [Local projects](../operate/manage.md) · [Active provider](../guide/maintenance.md#active-provider) · [Missing event](../operate/troubleshoot.md) · [Switch or return](../operate/switch.md) · [Interrupted transfer](../operate/interruption.md) · [Withdrawal](../operate/withdraw.md)
 - **Look up a format.** [Commands](#commands) · [Method](method.md) · [Evidence](evidence.md) · [Client interfaces](clients.md) · [Version compatibility](compatibility.md)
-- **Find a release.** [Stable and archive](../releases/index.md) · [Alpha 3](../releases/alpha-0.6.2a3.md) · [Alpha 2](../releases/alpha-0.6.2a2.md) · [Release notes](../releases/active-projects.md) · [0.3.0](../releases/installation-preview.md) · [0.2.0](../releases/first-release.md)
+- **Find a release.** [Stable and archive](../releases/index.md) · [Alpha 4](../releases/alpha-0.6.2a4.md) · [Alpha 3](../releases/alpha-0.6.2a3.md) · [Alpha 2](../releases/alpha-0.6.2a2.md) · [Release notes](../releases/active-projects.md) · [0.3.0](../releases/installation-preview.md) · [0.2.0](../releases/first-release.md)
