@@ -70,7 +70,7 @@ An on-demand resolver or comparison is advisory unless the actual action
 path requires and observes its result. A disconnected handler cannot refuse
 its own omission. Keep dependent work pending when coverage is unknown.
 
-The Graphvon 0.6.0 control integration exposes
+The control integration in Graphvon 0.6.0 and 0.6.1 exposes
 `graphvon.git_docs.validate_pre_action(mapping)`, which returns `None` or
 raises `Refusal`. The mapping selects concrete `edit`, `pre-commit`,
 `commit-msg`, `send` or `integrate` actions. Each binding names its `scope`,
@@ -468,7 +468,8 @@ and act on outstanding work until every obligation is resolved.
 
 ### Required completion before delivery
 
-Graphvon 0.6.0 supplies `require-completion` and the equivalent
+Graphvon 0.6.0 and 0.6.1 supply `graphvon-evidence require-completion`
+and the equivalent
 `completion_decision` API. Use the matching installed version. Existing
 `check`, `completion` and `reconcile` commands remain available, but a legacy
 report's success does not satisfy this required check. The calling integration
@@ -506,7 +507,7 @@ GRAPHVON_COMPLETION_INVENTORY_SHA256="$inventory_sha256" \
   --input "$completion_input"
 ```
 
-Use absolute private file paths and the interpreter of the matching Graphvon 0.6.0 installation.
+Use absolute private file paths and the interpreter of the matching Graphvon 0.6.1 installation.
 The Python interface is
 `completion_decision(submission, inventory, inventory_sha256, *, cwd=None)`;
 it rereads and reconciles the files, including the selected requirement,
@@ -519,12 +520,13 @@ It performs no live tracker query, grants no lock and does not authenticate
 acceptance. Missing, changed or withdrawn inputs require reconciliation and
 a fresh run; a prior report cannot replace it.
 
-In Graphvon 0.6.0, `python -I -B -m graphvon.evidence_check stop` uses
+In Graphvon 0.6.0 and 0.6.1, `python -I -B -m graphvon.evidence_check stop` uses
 `GRAPHVON_COMPLETION_INPUT` with the same inventory path and SHA settings.
 Stop can request continuation, but the first message is already visible to
 the transport when it reports `blocked`. A later corrective message does not
-retract it. Use `require-completion` before final delivery for the explicit
-hold, and qualify that actual caller separately from Stop behavior.
+retract it. Run `graphvon-evidence require-completion` before final
+delivery and verify that the actual caller honors a hold. Check Stop
+behavior separately.
 
 An operator can limit Stop to one delivery turn. Set
 `GRAPHVON_COMPLETION_TARGET` to the absolute path of an independent
@@ -938,7 +940,7 @@ and limits and verify the receiving project's own decision before reuse.
 
 ## Run and resume direct assignments in a local client
 
-In 0.6.0, a running application can call `graphvon.dispatch`
+In 0.6.0 and 0.6.1, a running application can call `graphvon.dispatch`
 when work becomes available or the session resumes. **After full exit,
 pause until the client is restored.** Graphvon starts no background worker.
 Earlier sends may still arrive.

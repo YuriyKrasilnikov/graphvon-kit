@@ -3,19 +3,21 @@
 from __future__ import annotations
 
 from base64 import b64decode, b64encode
+from contextlib import ExitStack
 from copy import deepcopy
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 import os
 from pathlib import Path
 import stat
+from typing import Protocol
 
-from .adopt import Bundle, Checkout, Plan, Runtime, _git, _settings_paths
+from .adopt import CODEX, NOTICE, Bundle, Checkout, Item, Plan, Runtime, Selection, _git, _settings_paths
 from .adoption_state import (
-    EVENTS, File, Journal, SharedPair, _change, inspect_destination, is_digest,
+    EVENTS, File, Journal, SharedPair, _birth, _change, checkout_identity, inspect_destination, is_digest,
     read, same_file, stamp, writer,
 )
 from .contracts import Refusal, canonical_json, content_digest, parse_json
-from .git_docs import check_setup
+from .git_docs import check_materials, check_setup, validate_profile
 from .transition import (
     DIRECT_040 as DIRECT_040, DIRECT_041 as DIRECT_041, Installation, _DIRECT_04, _READERS_04, _check_monitor,
 )
@@ -316,3 +318,503 @@ def recover(root: Path, bundle: Path, python: Path, profile: Path, settings: Pat
         if review.checkout != c:
             raise Refusal("The active checkout changed. Preview again.")
         return review.accept(decision)
+
+
+class _VerifiedInventory(Protocol):
+    """The outer review owns the routes, selections, providers and material checks."""
+
+    common: Path
+    registered: dict[Path, Path]
+    selected: tuple[Path, ...]
+    old_device: int | None
+    tracked_skills: dict[Path, set[str]]
+    basis: dict
+
+    def check_plans(self, selected: list[Journal], shared: SharedPair, preserved: set[Path]) -> None:
+        """Confirm every proposed binding against the inputs supplied by the owners."""
+        ...
+
+    def recheck(self) -> None:
+        """Revalidate the inputs without reopening possibly staged journals."""
+        ...
+
+    def check_result(self) -> None:
+        """Check the ordinary installed reader once all journals have settled."""
+        ...
+
+
+def _original_checkout_identity(root: Path, git_dir: Path, device: int, old_device: int | None) -> str:
+    """Reproduce the original two directory observations for the existing membership check."""
+    if old_device is None:
+        return checkout_identity(root, git_dir)
+    nodes = []
+    for path in (root, git_dir):
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            current = os.fstat(fd)
+            # The reader includes st_dev twice, once in the node and once in
+            # the birth digest. Keep the actual inode and descriptor birth time.
+            fields = list(current)
+            if current.st_dev == device:
+                fields[stat.ST_DEV] = old_device
+            original = os.stat_result(fields)
+            birth = _birth(fd, original)
+            if not os.path.samestat(current, path.lstat()):
+                raise Refusal("A worktree directory changed during recovery.")
+            nodes.append([str(path), original.st_dev, original.st_ino, birth])
+        finally:
+            os.close(fd)
+    return content_digest(nodes)
+
+
+def _journal_image(journal: Journal) -> File:
+    """Predict the exact settled v2 image for comparison. Journal.save owns publication."""
+    data = {"version": 2, "root": str(journal.root), "git_dir": str(journal.git_dir),
+            "items": {key: asdict(entry) for key, entry in journal.entries.items()},
+            "directories": journal.directories}
+    data["sha256"] = content_digest(data)
+    return File((canonical_json(data) + "\n").encode(), 0o600)
+
+
+def _private_record(path: Path) -> None:
+    directory = path.parent.lstat()
+    if (not stat.S_ISDIR(directory.st_mode) or directory.st_mode & 0o077
+            or directory.st_uid != os.geteuid() or path.lstat().st_uid != os.geteuid()):
+        raise Refusal("Restore the owner's private recovery directory and record.")
+
+
+class _SharedRecovery:
+    """One ordered publication, with the complete common claim present throughout."""
+
+    def __init__(self, review: _VerifiedInventory, decision: str | None):
+        self.review = review
+        self.pair = shared = SharedPair(review.common)
+        shared.observe_private_hooks()
+        if shared.phase != "installed":
+            raise Refusal("Require the complete installed shared Git pair.")
+        self.locals = {root: Journal(root, directory)
+                       for root, directory in sorted(review.registered.items())}
+        self.selected = [local for root, local in self.locals.items() if root in review.selected]
+        if not self.selected or len(self.selected) != len(review.selected):
+            raise Refusal("Restore every selected worktree and its private Git directory.")
+        self.files = {}
+        self.items = {}
+        self.preserved = {}
+        self.pending = []
+        self.records = {}
+        self.retained = None
+        saved = None
+        if decision is not None:
+            self.evidence = self._evidence(decision)
+            inspect_destination(self.evidence, "Shared acceptance evidence")
+            self.retained = read(self.evidence)
+            if self.retained is not None:
+                _private_record(self.evidence)
+                saved = parse_json(self.retained.data.decode("utf-8"))
+                if (not isinstance(saved, dict) or not isinstance(saved.get("snapshot"), dict)
+                        or content_digest(["accept-shared-current-v1", saved["snapshot"]]) != decision):
+                    raise Refusal("Damaged shared acceptance evidence. Preserve the complete group.")
+                saved = saved["snapshot"]
+
+        # Reconstruct the prior state using only the reviewed publication stamps.
+        # Derive both maps afresh, including the two keys for every checkout.
+        previous, proposed = {}, {}
+        device = review.common.stat().st_dev
+        for root, local in self.locals.items():
+            profile = local.git_dir / "graphvon/adoption/profile.json"
+            if local.entries.keys() & set(EVENTS):
+                raise Refusal("Resolve the competing local Git pair before shared recovery.")
+            if root not in review.selected:
+                if "profile" in local.entries or read(profile) is not None:
+                    raise Refusal("A registered Git profile is missing from the reviewed selection.")
+                self.files[profile] = None
+                continue
+            entry = local.entries.get("profile")
+            if (not entry or entry.owner != "graphvon" or entry.target != "graphvon/adoption/profile.json"
+                    or entry.dependencies.get("shared_git") != shared.entries[EVENTS[0]].choice):
+                raise Refusal("Restore the selected profile and its original shared executor.")
+            old = self._project(local, saved)
+            # SharedPair.dependency checks a live profile, so it cannot be used
+            # to identify the old claim after that instance has been lost.
+            original = _original_checkout_identity(root, local.git_dir, device, review.old_device)
+            binding = content_digest([original, asdict(old.entries["profile"])])
+            previous.update(dict.fromkeys(shared.keys_for(local), binding))
+            proposed.update(shared.dependency(local))
+            self._record(old, local, saved)
+        old = self._project(shared, saved)
+        # A fresh inspection of a fully recovered group can use the current
+        # membership. A retry always has to reproduce its original evidence.
+        if saved is None and not self.pending and shared.members == proposed and old.entries == shared.entries:
+            previous = proposed
+        for event in EVENTS:
+            old.entries[event].dependencies = previous.copy()
+            shared.entries[event].dependencies = proposed.copy()
+        self._record(old, shared, saved)
+        shared.check_slots()
+        if len(proposed) != 2 * len(self.selected) or not all(shared.selected(j) for j in self.selected):
+            raise Refusal("The proposed shared membership is incomplete.")
+
+        review.check_plans(self.selected, shared, {Path(path) for path in self.preserved})
+        self.basis = deepcopy(self._basis())
+        self.changes = sorted(name for name, item in self.items.items()
+                              if item["owner"] == "graphvon" and item["prior"] != item["observed"])
+        self.snapshot = {"basis": self.basis, "items": self.items, "journals": self.records,
+                         "preserved_project_skills": self.preserved,
+                         "previous_members": previous, "proposed_members": proposed}
+        self.plan_id = content_digest(["accept-shared-current-v1", self.snapshot])
+        self.evidence = self._evidence(self.plan_id)
+        self.receipt = File((canonical_json({
+            "version": 1, "operation": "accept shared current instances", "plan": self.plan_id,
+            "snapshot": self.snapshot,
+        }) + "\n").encode(), 0o600)
+        if decision is not None and decision != self.plan_id:
+            raise Refusal("Review and accept the exact current group and all its inputs.")
+        if self.retained is not None and self.retained != self.receipt:
+            raise Refusal("Earlier evidence does not match the complete reviewed group.")
+        self._recheck()
+
+    def _evidence(self, decision: str) -> Path:
+        if not is_digest(decision):
+            raise Refusal("Use the exact shared recovery plan_id.")
+        return self.pair.path.with_name(f"accepted-{decision}.json")
+
+    def _project(self, journal: Journal, saved: dict | None) -> Journal:
+        if journal.legacy or journal.release_change is not None:
+            raise Refusal("Resolve outstanding operations and restore settled version 2 records.")
+        old = deepcopy(journal)
+        for key, entry in journal.entries.items():
+            base = journal.git_dir if key == "profile" or key in EVENTS else journal.root
+            path = base / entry.target
+            if path in self.files:
+                raise Refusal("Recovery destinations overlap. Reconcile the selection.")
+            inspect_destination(path, "Shared recovery input")
+            local = self.files[path] = _required(path)
+            if entry.phase != "installed":
+                raise Refusal(f"Unsettled shared recovery input at {path}. Finish the pending operation.")
+            if local.identity() != entry.installed:
+                if (entry.owner != "project" or not key.startswith("skill:")
+                        or entry.target not in self.review.tracked_skills.get(journal.root, set())
+                        or any(key in item.dependencies for item in journal.entries.values())):
+                    raise Refusal(f"Changed shared recovery input at {path}. Preserve local edits.")
+                self.preserved[str(path)] = {"installed": entry.installed, "current": local.identity(),
+                                             "instance": local.stamp}
+            prior = old.entries[key]
+            if entry.owner == "graphvon":
+                if saved is not None:
+                    prior.published = saved["items"][str(path)]["prior"]
+                if not is_digest(prior.published) or not is_digest(entry.published):
+                    raise Refusal("Require intact original instance confirmations.")
+                entry.published = local.stamp
+            self.items[str(path)] = {"owner": entry.owner, "role": key, "prior": prior.published,
+                                     "observed": local.stamp, "material": local.identity()}
+        return old
+
+    def _record(self, old: Journal, new: Journal, saved: dict | None) -> None:
+        path = str(new.path)
+        _private_record(new.path)
+        current = _required(new.path)
+        before, after = _journal_image(old), _journal_image(new)
+        instance = current.stamp if saved is None else saved["journals"][path]["instance"]
+        if not is_digest(instance):
+            raise Refusal("Missing original recovery record identity.")
+        self.records[path] = {"previous": b64encode(before.data).decode(), "instance": instance,
+                              "proposed": after.identity(), "directory": _place(new.path.parent)}
+        # Only a prefix of the deterministic local-then-common sequence is
+        # recoverable. A new decision must start from the exact original group.
+        if current == before and current.stamp == instance:
+            if before != after:
+                self.pending.append(new)
+        elif saved is None or before == after or current != after or self.pending:
+            raise Refusal("Shared journals disagree. Restore the complete membership or retry the "
+                          "original acceptance with its retained evidence.")
+
+    def _basis(self) -> dict:
+        if (self.review.common != self.pair.git_dir
+                or self.review.registered != {root: local.git_dir for root, local in self.locals.items()}
+                or sorted(self.review.selected) != [local.root for local in self.selected]):
+            raise Refusal("The reviewed checkout inventory changed. Preview the entire selection again.")
+        return {"inventory": self.review.basis, "hooks": _place(self.pair.git_dir / "hooks"),
+                "old_device": self.review.old_device, "current_device": self.pair.git_dir.stat().st_dev,
+                "registered": [[_place(root), _place(local.git_dir), checkout_identity(root, local.git_dir),
+                                None if root in self.review.selected else local.binding]
+                               for root, local in self.locals.items()]}
+
+    def _recheck(self, *, staging: Path | None = None) -> None:
+        self.review.recheck()
+        if self._basis() != self.basis:
+            raise Refusal("The shared recovery inventory changed. Preview again.")
+        for journal in (*self.locals.values(), self.pair):
+            journal.check_current()
+            if journal.path.parent != staging:
+                inspect_destination(journal.path, "Shared recovery record", journal=True)
+            if str(journal.path) in self.records:
+                _private_record(journal.path)
+        for path, value in self.files.items():
+            inspect_destination(path, "Shared recovery input")
+            if not same_file(read(path), value):
+                raise Refusal("A shared recovery input changed. Preserve all journals and preview again.")
+        self.pair.check_slots()
+        if not all(self.pair.selected(local) for local in self.selected):
+            raise Refusal("The projected profiles no longer match the entire shared pair.")
+        if self.retained is not None:
+            _private_record(self.evidence)
+            if self.retained != self.receipt or not same_file(read(self.evidence), self.retained):
+                raise Refusal("The retained shared acceptance evidence changed. Stop publication.")
+
+    def show(self) -> dict:
+        return {"status": "decision required" if self.pending else "unchanged",
+                "purpose": "Accept the listed current instances as NEW. No continuity is inferred.",
+                "plan_id": self.plan_id, "review": self.changes, "items": self.items,
+                "preserved_project_skills": self.preserved,
+                "old_device": self.basis["old_device"], "current_device": self.basis["current_device"],
+                "previous_members": self.snapshot["previous_members"],
+                "proposed_members": self.snapshot["proposed_members"],
+                "evidence": str(self.evidence) if self.pending else None}
+
+    def accept(self) -> dict:
+        if self.pending and self.retained is None:
+            self.retained = _change(self.evidence, None, self.receipt,
+                                    location="Shared acceptance evidence",
+                                    recheck=lambda: self._recheck(staging=self.evidence.parent))
+            if self.retained is None:
+                raise Refusal("Shared acceptance evidence is unconfirmed. Preserve the group.")
+        for journal in self.pending:
+            self._recheck()
+            journal.save(recheck=lambda: self._recheck(staging=journal.path.parent))
+            journal.check_current()
+            if _required(journal.path) != _journal_image(journal):
+                raise Refusal("Shared publication did not match its reviewed record. Preserve the evidence.")
+        # Read back through the ordinary, unchanged readers after the last
+        # publication, including on a retry after a lost response.
+        shared = SharedPair(self.pair.git_dir)
+        shared.check_slots()
+        for local in self.selected:
+            actual = Journal(local.root, local.git_dir)
+            if actual.entries != local.entries or not shared.selected(actual):
+                raise Refusal("The shared selection is still unconfirmed. Preserve all evidence.")
+        if shared.entries != self.pair.entries:
+            raise Refusal("The shared Git pair changed during recovery.")
+        self.review.check_result()
+        self._recheck()
+        return {"status": "accepted" if self.pending else "unchanged", "plan_id": self.plan_id,
+                "reviewed": self.changes, "evidence": str(self.evidence) if self.retained else None,
+                "preserved_project_skills": self.preserved,
+                "limits": "Bindings only. Event execution and client trust require separate observation."}
+
+
+def _recover_shared_journals(review: _VerifiedInventory, *, decision: str | None = None,
+                             coordinated: bool = False) -> dict:
+    """Private storage step for the complete verified inventory."""
+    directories = set(review.registered.values())
+    if review.common not in directories or len(directories) != len(review.registered):
+        raise Refusal("Require distinct registered Git directories including the main checkout.")
+    if decision is not None and not coordinated:
+        raise Refusal("Pause all writers and coordinate every shared consumer before acceptance.")
+
+    def inspect() -> _SharedRecovery:
+        try:
+            return _SharedRecovery(review, decision)
+        except (TypeError, ValueError, KeyError, AttributeError, RecursionError) as exc:
+            raise Refusal("Cannot confirm shared inputs or evidence. Preserve the original group.") from exc
+
+    # Reject an invalid request before acquiring locks, then reconstruct the
+    # same decision from the locked journals before admitting any effect.
+    initial = inspect()
+    if decision is None:
+        return initial.show()
+    with ExitStack() as locks:
+        locks.enter_context(writer(review.common))
+        for directory in sorted(directories - {review.common}):
+            locks.enter_context(writer(directory))
+        return inspect().accept()
+
+
+@dataclass(frozen=True)
+class _ProjectedPair:
+    pair: SharedPair
+    executor: Runtime
+    binding: str
+    inventory: str
+    active: bool = True
+
+
+class _SharedPlan(Plan):
+    """Run the installer against the complete projected group without selecting new members."""
+
+    def __init__(self, local: Journal, common: _ProjectedPair, bundle: Path, profile: Path,
+                 preserved: set[Path]):
+        self._local, self._common, self._preserved = local, common, preserved
+        super().__init__(local.root, bundle, common.executor, profile,
+                         shared_python=Path(common.executor.python))
+
+    def _read_journal(self):
+        return self._local
+
+    def _shared_selection(self, shared_python: Path):
+        return self._common
+
+    def _retained_material(self, item: Item) -> bool:
+        return item.path in self._preserved or super()._retained_material(item)
+
+    def _finish(self, item: Item) -> None:
+        if item.path not in self._preserved:
+            return super()._finish(item)
+        # Preserve the project's changed copy and its original journal base.
+        # Check the same role, choice and dependencies without asserting that
+        # today's material is the installed version.
+        self._bind(item)
+        entry = item.record
+        if (not item.key.startswith("skill:") or not item.project or not item.tracked
+                or not entry or entry.owner != "project" or item.choice != entry.choice
+                or item.dependencies != entry.dependencies or item.target in self.selection.method_inputs().values()):
+            raise Refusal("A changed skill is not an independent tracked project binding.")
+
+    def confirm(self, checkout: Checkout) -> None:
+        expected = {**self.journal.entries, **self._common.pair.entries}
+        if (self.checkout != checkout or self.unmapped or not self.compatible or not self.same_release
+                or not self.shared or self.items.keys() != expected.keys()):
+            raise Refusal("Restore the complete original shared selection and its providers.")
+        for key, entry in expected.items():
+            item = self.items[key]
+            if (item.reason or item.path != checkout.destination(key, entry.target)
+                    or item.target != entry.target or item.source != entry.source
+                    or item.supplied is None or item.supplied.identity() != entry.supplied
+                    or item.local is None or not same_file(read(item.path), item.local)
+                    or (item.path not in self._preserved and (
+                        item.action != "unchanged" or not item.matches_choice()
+                        or entry.outcome(item.local) != "installed"))):
+                raise Refusal(f"Restore the original {key} choice in {checkout.root}. "
+                              + (item.reason or "The reviewed mapping or material differs."))
+        profile = parse_json(_required(checkout.profile).data.decode("utf-8"))
+        validate_profile(profile, checkout.root)
+        if check_materials(checkout.root, profile, None):
+            raise Refusal("Restore the original profile's method and templates before recovery.")
+
+
+class _GroupReview:
+    """Explicit operator inputs only. The common journal never supplies a command or a selection."""
+
+    def __init__(self, root: Path, bundle: Path, python: Path, profiles: list[tuple[Path, Path]],
+                 old_device: int):
+        self.root, self.bundle, self.python = root, bundle, python
+        self.old_device = old_device
+        self.profiles = dict(profiles)
+        if (not profiles or len(profiles) != len(self.profiles) or root not in self.profiles
+                or type(old_device) is not int or not 0 <= old_device < 2**64):
+            raise Refusal("Give the previous device and one selection per selected root, including this one.")
+        self.selected = tuple(sorted(self.profiles))
+        self.trees = self._routes()
+        self.common = self.trees[root].common
+        self.registered = {name: tree.git_dir for name, tree in self.trees.items()}
+        kit = Bundle(bundle)
+        if _DIRECT_04.get(kit.sha) != kit.version:
+            raise Refusal("Supply the original published direct 0.4.0 or 0.4.1 shared release.")
+        packages = tuple((python.parent.parent / "lib").glob("python*/site-packages/graphvon"))
+        if len(packages) != 1:
+            raise Refusal("Select the shared interpreter with one original installed Graphvon package.")
+        self.executor = Runtime(kit.version, packages[0], str(python))
+        self.manifest = kit.sha
+        self.basis = self._observe()
+        self.tracked_skills = {root: set(self.basis["selections"][str(root)]["tracked_skills"])
+                               for root in self.selected}
+
+    def _routes(self) -> dict[Path, Checkout]:
+        roots = Checkout.registrations(self.root)
+        if (not roots or len(set(roots)) != len(roots) or not set(self.selected) <= set(roots)):
+            raise Refusal("Every selected checkout must have its original Git registration.")
+        common = roots[0] / ".git"
+        trees = {}
+        for root in roots:
+            _check_monitor(root)
+            tree = Checkout.discover(root, registrations=roots)
+            if (tree.common != common or tree.configured or (root == roots[0]) != (tree.git_dir == common)
+                    or tree.slots != {event: common / "hooks" / event for event in EVENTS}
+                    or _git(root, "config", "--get-regexp", r"^hook\.", optional=True)):
+                raise Refusal("Restore the registered default Git routes in every worktree.")
+            trees[root] = tree
+        if len({tree.git_dir for tree in trees.values()}) != len(roots):
+            raise Refusal("Registered worktrees must have distinct private Git directories.")
+        return trees
+
+    def _supply(self) -> dict:
+        route = self.executor._launcher_paths(self.python)
+        if any(Path(name).is_relative_to(root) for name in route for root in self.trees):
+            raise Refusal("Select the original independent shared environment outside every worktree.")
+        supply = Installation(self.bundle, self.executor).observe(True, materials=True)
+        if (supply["manifest"] != self.manifest
+                or any((self.executor.package / name).read_bytes() != Path(__file__).with_name(name).read_bytes()
+                       for name in _READERS_04)):
+            raise Refusal("Restore the verified supply and compatible maintenance readers.")
+        return supply
+
+    def _observe(self) -> dict:
+        if self._routes() != self.trees:
+            raise Refusal("Registered worktrees or default Git routes changed. Preview again.")
+        supply = self._supply()
+        files = {}
+
+        def observe(path: Path) -> None:
+            inspect_destination(path, "Shared recovery source")
+            value = _required(path)
+            files[str(path)] = [value.identity(), value.stamp]
+
+        observe(self.bundle / "manifest.json")
+        selections = {}
+        for root in self.selected:
+            path = self.profiles[root]
+            observe(path)
+            selection = Selection.load(path, None)
+            if (selection.project_roles or selection.codex or set(selection.handlers) != set(EVENTS)
+                    or any(selection.handlers.values())):
+                raise Refusal("Use the original Git-only selection with both supplied shared handlers.")
+            for name in selection.method_inputs().values():
+                observe(root / name)
+            tracked = self.trees[root].tracked([selection.method, *selection.templates.values(),
+                                                *selection.skills.values(), NOTICE, CODEX])
+            selections[str(root)] = {"profile": str(path), "scope": selection.scope,
+                                     "tracked": sorted(tracked),
+                                     "tracked_skills": sorted(tracked.intersection(selection.skills.values()))}
+        configs = {str(root): content_digest(_git(root, "config", "--null", "--list").hex())
+                   for root in self.trees}
+        if Checkout.registrations(self.root) != tuple(self.trees):
+            raise Refusal("Worktree registrations changed during inspection.")
+        return {"bundle": str(self.bundle), "provider": supply, "executor": self.executor.locations(),
+                "binding": self.executor.git_identity(), "inputs": files, "selections": selections,
+                "git_config": configs, "registrations": [str(root) for root in self.trees]}
+
+    def check_plans(self, selected: list[Journal], shared: SharedPair, preserved: set[Path]) -> None:
+        provider = self.basis["provider"]
+        if any((entry.version, entry.revision, entry.release, entry.choice) != (
+                provider["version"], provider["revision"], self.manifest, self.basis["binding"])
+               for entry in shared.entries.values()):
+            raise Refusal("The supplied executor or release does not own both shared Git slots.")
+        common = _ProjectedPair(shared, self.executor, self.basis["binding"], content_digest(self.basis))
+        for local in selected:
+            # Plan's isolated profile reader can run only the explicitly
+            # supplied, freshly verified interpreter for this exact release.
+            if self._supply() != provider or self.executor.git_identity() != common.binding:
+                raise Refusal("The selected shared executor changed before profile verification.")
+            plan = _SharedPlan(local, common, self.bundle, self.profiles[local.root], preserved)
+            plan.confirm(self.trees[local.root])
+
+    def recheck(self) -> None:
+        if self._observe() != self.basis:
+            raise Refusal("A shared supply, selection, registration or Git input changed. Preview again.")
+
+    def check_result(self) -> None:
+        for root in self.selected:
+            if check_setup(root):
+                raise Refusal(f"Shared Git setup remains unconfirmed at {root}. Preserve the evidence.")
+
+
+def recover_shared(root: Path, bundle: Path, python: Path, profiles: list[tuple[Path, Path]],
+                   old_device: int, *, decision: str | None = None, coordinated: bool = False,
+                   shared_owner: bool = False) -> dict:
+    """Review the original shared Git installation, then accept a separately approved group."""
+    if decision is not None and not (coordinated and shared_owner):
+        raise Refusal("Require the shared owner's approval and a coordinated pause for every checkout.")
+    review = _GroupReview(root, bundle, python, profiles, old_device)
+    result = _recover_shared_journals(review, decision=decision, coordinated=coordinated)
+    return {**result, "shared_executor": review.basis["executor"], "manifest": review.manifest,
+            "selections": review.basis["selections"],
+            "inactive": sorted(str(root) for root in review.registered if root not in review.selected)}

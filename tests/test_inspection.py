@@ -23,6 +23,68 @@ write = fixture["write"]
 tree = fixture["tree"]
 
 
+class MethodUseTests(unittest.TestCase):
+    def compare(self, outcomes, *, item="method", omit=None, alternative=True):
+        # Use the normalized inputs of the comparison, with an independent CLI
+        # success and a template selected only for availability.
+        roles = {key: {"client": False, "decision_applies": False, "state": "target",
+                       "matches_target": True, "expected_sha256": content_digest(key)}
+                 for key in ("cli", item, "template:task")}
+        if alternative:
+            roles[item].update(decision_applies=True, matches_target=False, state="alternative pending")
+        cases = [{"item": "cli", "example_id": content_digest("cli"), "outcome": "invoked", "effect": "visible"}]
+        cases.extend({"item": item, "example_id": content_digest(outcome), "outcome": outcome, "effect": effect}
+                     for outcome, effect in outcomes)
+        requirements = {"roles": ["cli", item] if outcomes or alternative else ["cli"], "cases": cases}
+        events = [{**case, "invocation": "automatic", "process": process,
+                   "loaded_sha256": roles[case["item"]]["expected_sha256"]}
+                  for case in cases for process in ("existing", "fresh")
+                  if (case["item"], case["outcome"], process) != omit]
+        gaps = inspection._upgrade_coverage(roles, requirements, events)
+        self.assertTrue(roles["cli"]["observed"])
+        self.assertFalse(roles["template:task"]["requires_observation"])
+        return roles[item], gaps
+
+    def test_upgrade_refusals_do_not_establish_method_use(self):
+        for item, alternative in (("method", True), ("method", False),
+                                  ("template:guide", True), ("skill:graphvon-adopt", True)):
+            with self.subTest(item=item, alternative=alternative):
+                role, gaps = self.compare([("refused", "prevented")], item=item, alternative=alternative)
+                self.assertFalse(role["observed"])
+                self.assertNotEqual(role["state"], "approved exception")
+                self.assertCountEqual([(g["item"], g["process"]) for g in gaps],
+                                      [(item, "existing"), (item, "fresh")])
+
+    def test_upgrade_either_success_can_establish_method_use(self):
+        for item in ("method", "template:guide", "skill:graphvon-adopt"):
+            for pair in (("invoked", "visible"), ("allowed", "applied")):
+                with self.subTest(item=item, pair=pair):
+                    role, gaps = self.compare([pair], item=item)
+                    self.assertEqual(gaps, [])
+                    self.assertTrue(role["observed"])
+                    self.assertEqual(role["state"], "approved exception")
+
+    def test_upgrade_keeps_each_declared_method_case_in_both_processes(self):
+        cases = [("refused", "prevented"), ("invoked", "visible")]
+        method, gaps = self.compare(cases)
+        self.assertTrue(method["observed"])
+        self.assertEqual(gaps, [])
+        for process in ("existing", "fresh"):
+            for outcome, _ in cases:
+                with self.subTest(process=process, outcome=outcome):
+                    missing = ("method", outcome, process)
+                    method, gaps = self.compare(cases, omit=missing)
+                    self.assertFalse(method["observed"])
+                    self.assertEqual(method["state"], "alternative pending")
+                    self.assertEqual([(g["item"], g["outcome"], g["process"]) for g in gaps], [missing])
+
+    def test_upgrade_method_for_availability_only_needs_no_event(self):
+        method, gaps = self.compare([], alternative=False)
+        self.assertFalse(method["requires_observation"])
+        self.assertFalse(method["observed"])
+        self.assertEqual(gaps, [])
+
+
 class ProcessEvidenceTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="graphvon-process-evidence-")
@@ -420,6 +482,549 @@ class InspectionTests(unittest.TestCase):
         event = {"item": "pre-commit", "outcome": outcome, "example": "Proposed guide heading"}
         write(self.observations, json.dumps({"version": 1, "binding": binding, "events": [event], **extra}))
         return ("--observations", self.observations)
+
+    def upgrade(self, request, *, entry=None, events=None):
+        p = self.project
+        runtime = adopt.Runtime("0.2.0", p.package, p.python)
+        command = {"version": runtime.version, "python": p.python, "module": str(p.package / "obtain.py")}
+        requirements = inspection.upgrade_requirements(write(p.base / "roles.json", json.dumps(request)))
+        report = write(self.observations, json.dumps(events)) if events is not None else None
+        return inspection.upgrade_report(p.root, runtime, p.bundle, p.selection, p.settings,
+                                         requirements, report, entry or command)
+
+    def upgrade_examples(self, before, request):
+        events = []
+        for case in request["cases"]:
+            row = before["roles"][case["item"]]
+            for process in ("existing", "fresh"):
+                enabled = True if row["client"] else None
+                events.append({**case, "process": process, "invocation": "automatic",
+                               "loaded_sha256": row["expected_sha256"], "elapsed_ms": 4, "total_ms": 8,
+                               "enabled": enabled, "trusted": enabled,
+                               "timeout_ms": row["timeout_seconds"] * 1000 if enabled else None})
+        return {"version": 2, "binding": before["binding"], "events": events}
+
+    def test_upgrade_requires_uninstalled_role_and_cases_even_when_both_processes_omit_them(self):
+        p = self.project
+        p.change()
+        cases = [{"item": item, "example": "private " + item, "outcome": "allowed", "effect": "applied"}
+                 for item in ("cli", "pre-commit", "commit-msg")]
+        request = {"version": 1, "roles": ["cli", "pre-commit", "commit-msg"], "cases": cases}
+        positive = self.upgrade(request)
+        positive_only = self.upgrade(request, events=self.upgrade_examples(positive, request))
+        self.assertFalse(positive_only["complete"])
+        self.assertEqual({(gap["item"], gap["process"], gap["outcome"]) for gap in positive_only["coverage_gaps"]},
+                         {(item, process, "refused") for item in adopt.EVENTS for process in ("existing", "fresh")})
+        cases.extend({"item": item, "example": "missing input " + item, "outcome": "refused", "effect": "prevented"}
+                     for item in adopt.EVENTS)
+        empty = {**request, "roles": []}
+        no_inventory = self.upgrade(empty, events=self.upgrade_examples(self.upgrade(empty), empty))
+        self.assertFalse(no_inventory["complete"])
+        self.assertIn("requirements", no_inventory["pending"])
+        before = self.upgrade(request)
+        report = self.upgrade_examples(before, request)
+        result = self.upgrade(request, events=report)
+        self.assertTrue(result["complete"], result)
+        self.assertNotIn("private pre-commit", json.dumps(result))
+        for missing in ("existing", "fresh", "both"):
+            events = [row for row in report["events"] if row["item"] != "commit-msg" or row["outcome"] == "allowed"
+                      or missing not in ("both", row["process"])]
+            held = self.upgrade(request, events={**report, "events": events})
+            self.assertFalse(held["complete"])
+            self.assertEqual(len(held["coverage_gaps"]), 2 if missing == "both" else 1)
+        for field, value in (("outcome", "skipped"), ("invocation", "explicit"), ("effect", "unknown"),
+                             ("loaded_sha256", "0" * 64)):
+            changes = [dict(row, **{field: value}) if row["process"] == "existing" else row
+                       for row in report["events"]]
+            self.assertFalse(self.upgrade(request, events={**report, "events": changes})["complete"])
+        for absent in ("SessionStart", "preflight", "pre-push", "ai_docs", "Stop", "skill:missing"):
+            selected = {**request, "roles": [absent]}
+            required = self.upgrade(selected)
+            current = self.upgrade(selected, events={**report, "binding": required["binding"]})
+            self.assertFalse(current["complete"])
+            self.assertIn(absent, current["pending"])
+            self.assertEqual(current["roles"][absent]["state"], "missing")
+        stale = self.upgrade(request, events=report, entry={
+            "python": p.python, "module": str(p.package / "obtain.py"), "version": "0.1.0"})
+        self.assertFalse(stale["complete"])
+        self.assertIn("cli", stale["pending"])
+        self.assertIn("observations", stale["pending"])
+
+    def _notice_files(self, paths):
+        def snapshot(path):
+            if not os.path.lexists(path):
+                return None
+            info = path.lstat()
+            return (path.read_bytes(), info.st_mode, info.st_uid, info.st_gid, info.st_dev,
+                    info.st_ino, info.st_nlink, info.st_mtime_ns, info.st_ctime_ns)
+
+        return {path: snapshot(path) for path in paths}
+
+    def _adopt_notice_case(self, *, occupant=None, supplied=None):
+        p = self.project
+        adopt.Bundle(p.bundle).check_notices()
+        terms = write(p.root / "LICENSE", "Project terms\n", 0o640)
+        method = write(p.root / "practice.toml", fixture["METHOD"].replace(
+            b"Identify the reader.", b"Identify the project reviewer.").replace(
+                b'revision = "1"', b'revision = "2"'), 0o600)
+        self.assertNotEqual(method.read_bytes(), (p.bundle / "docs/method/base.toml").read_bytes())
+        if occupant == "foreign":
+            write(p.notice, "Other notice\n", 0o640)
+        if occupant == "retained":
+            write(p.selection, json.dumps({"version": 1, "templates": {"task": "forms/task.md"},
+                                           "handlers": {}, "skills": {}, "codex": False}))
+            self.assertEqual(p.change("apply", "license")["status"], "done")
+            self.assertEqual(set(json.loads(self.state.read_bytes())["items"]), {"license"})
+            self.assertTrue(p.notice.is_file())
+        self.assertEqual(os.path.lexists(p.notice), occupant is not None)
+
+        other = write(p.hooks / "commit-msg", "#!/bin/sh\nexit 0\n", 0o755)
+        paths = [method, terms, other, p.selection]
+        if supplied is None:
+            paths.append(p.notice)
+        hook = p.hooks / "pre-commit"
+        binding = None
+        if supplied != "handler":
+            write(hook, "#!/bin/sh\nexec git diff --cached --check\n", 0o755)
+            paths.append(hook)
+            binding = {"sha256": fixture["sha"](hook)}
+        templates = {"task": "forms/task.md"} if supplied == "template" else {}
+        write(p.selection, json.dumps({"version": 1, "method": method.name, "templates": templates,
+                                       "handlers": {"pre-commit": binding}, "skills": {}, "codex": False}))
+        protected = self._notice_files(paths)
+        required = supplied is not None or occupant == "retained"
+        roles = {"method", "profile", "pre-commit"}
+        if required:
+            roles.add("license")
+        if templates:
+            roles.add("template:task")
+
+        plan = p.cli("plan")["items"]
+        self.assertEqual(set(plan), roles)
+        self.assertEqual(plan["pre-commit"]["requires"], ["profile"])
+        if supplied == "handler":
+            self.assertIn("license", plan["profile"]["requires"])
+        elif supplied == "template":
+            self.assertIn("template:task", plan["profile"]["requires"])
+            self.assertNotIn("license", plan["profile"]["requires"])
+            self.assertIn("license", plan["template:task"]["requires"])
+        else:
+            self.assertEqual(plan["profile"]["requires"], ["method"])
+        self.assertEqual(self._notice_files(paths), protected)
+        applied = p.change()
+        self.assertEqual(applied["status"], "done", applied)
+        items = json.loads(self.state.read_bytes())["items"]
+        self.assertEqual(set(items), roles)
+        self.assertTrue(all(row["phase"] == "installed" for row in items.values()))
+        self.assertEqual(items["method"]["owner"], "project")
+        self.assertEqual(items["profile"]["owner"], "graphvon")
+        self.assertEqual(items["pre-commit"]["owner"], "graphvon" if supplied == "handler" else "project")
+        if binding:
+            self.assertEqual(applied["results"]["pre-commit"], "reused")
+        if supplied is None:
+            self.assertFalse(any("license" in row["dependencies"] for row in items.values()))
+        if required:
+            self.assertEqual(p.notice.read_bytes(), (p.bundle / "LICENSE").read_bytes())
+        profile = json.loads(p.profile.read_bytes())
+        self.assertEqual(profile["selected_events"], ["pre-commit"])
+        self.assertEqual(profile["handlers"], {
+            "pre-commit": {"path": str(hook), "sha256": fixture["sha"](hook)}})
+        verified = p.cli("verify")
+        self.assertEqual(verified["status"], "prepared", verified)
+        self.assertEqual(verified["execution"]["pre-commit"], "unobserved")
+        self.assertEqual(self._notice_files(paths), protected)
+
+        cases = [{"item": key, "example": "read " + key, "outcome": "invoked", "effect": "visible"}
+                 for key in ("cli", "method")]
+        cases.extend({"item": "pre-commit", "example": name, "outcome": decision, "effect": effect}
+                     for name, decision, effect in (("valid", "allowed", "applied"),
+                                                     ("invalid", "refused", "prevented"),
+                                                     ("corrected", "allowed", "applied")))
+        request = {"version": 1, "roles": ["cli", "method", "pre-commit"], "cases": cases}
+        initial = self.upgrade(request)
+        self.assertFalse(initial["complete"])
+        alternatives = ["method", "pre-commit"] if binding else ["method"]
+        request["alternatives"] = [{"item": name, "binding": initial["roles"][name]["binding"],
+                                    "owner": "project", "decision": "reviewed " + name} for name in alternatives]
+        pending = self.upgrade(request)
+        self.assertFalse(pending["complete"])
+        # Only the report comparison is simulated. It never grants operational authority.
+        observed = self.upgrade_examples(pending, request)
+        accepted = self.upgrade(request, events=observed)
+        self.assertEqual(accepted["status"], "verified with exceptions", accepted)
+        self.assertTrue(accepted["complete"])
+        self.assertIsNone(accepted["same_attempt_verified"])
+        self.assertEqual(set(accepted["exceptions"]), set(alternatives))
+        for item in alternatives:
+            row = accepted["roles"][item]
+            self.assertEqual(row["state"], "approved exception")
+            self.assertFalse(row["matches_target"])
+            self.assertTrue(row["observed"])
+        notice = accepted["notice"]
+        self.assertEqual(notice["state"], "required" if required else "not selected")
+        self.assertIs(notice["recorded"], required)
+        self.assertEqual(notice["file"], "present" if p.notice.exists() else "absent")
+        self.assertNotIn("license", accepted["pending"])
+        if required:
+            self.assertTrue(accepted["roles"]["license"]["matches_target"])
+        else:
+            self.assertNotIn("license", accepted["roles"])
+            self.assertFalse(any(gap["item"] == "license" for gap in accepted["coverage_gaps"]))
+        self.assertEqual(self._notice_files(paths), protected)
+        return request, observed, protected
+
+    def test_project_method_and_equivalent_have_no_unrequested_notice(self):
+        request, observed, protected = self._adopt_notice_case()
+        events = [event for event in observed["events"] if
+                  (event["item"], event["process"], event["outcome"]) != ("pre-commit", "existing", "refused")]
+        self.assertEqual(len(events) + 1, len(observed["events"]))
+        held = self.upgrade(request, events={**observed, "events": events})
+        self.assertFalse(held["complete"])
+        self.assertFalse(held["roles"]["pre-commit"]["observed"])
+        self.assertNotIn("license", held["pending"])
+        self.assertEqual(self._notice_files(protected), protected)
+
+    def test_project_only_selection_preserves_a_foreign_file_at_the_notice_path(self):
+        _, _, protected = self._adopt_notice_case(occupant="foreign")
+        self.assertEqual(self.project.change("remove")["status"], "done")
+        self.assertEqual(self._notice_files(protected), protected)
+
+    def test_retained_notice_remains_required_when_the_last_dependency_leaves(self):
+        request, observed, protected = self._adopt_notice_case(occupant="retained")
+        repeated = self.upgrade(request, events=observed)
+        self.assertTrue(repeated["complete"], repeated)
+        self.assertTrue(repeated["notice"]["recorded"])
+        self.assertEqual(self.project.change("remove")["results"]["license"], "retain Graphvon notice")
+        self.assertEqual(self._notice_files(protected), protected)
+
+    def _check_lost_notice(self, supplied, *, lose_file, lose_record):
+        p = self.project
+        request, accepted, protected = self._adopt_notice_case(supplied=supplied)
+        if lose_file:
+            p.notice.rename(p.base / "withheld-notice")
+        if lose_record:
+            # Remove only the fixture entry, leaving a well-formed envelope and dependent records.
+            journal = json.loads(self.state.read_bytes())
+            del journal["items"]["license"]
+            journal.pop("sha256")
+            journal["sha256"] = content_digest(journal)
+            self.state.write_text(json.dumps(journal))
+        after_loss = tree(p.root)
+        remaining = self._notice_files([p.notice, self.state, p.profile, p.hooks / "pre-commit"])
+        current = self.upgrade(request)
+        self.assertNotEqual(current["binding"], accepted["binding"])
+        held = self.upgrade(request, events=self.upgrade_examples(current, request))
+        self.assertFalse(held["complete"])
+        self.assertNotIn("observations", held["pending"])
+        self.assertIn("license", held["pending"])
+        self.assertEqual(held["notice"]["state"], "required")
+        self.assertEqual(held["notice"]["file"], "absent" if lose_file else "present")
+        self.assertIs(held["notice"]["recorded"], not lose_record)
+        self.assertFalse(held["roles"]["license"]["matches_target"])
+        self.assertTrue(held["notice"]["next"])
+        self.assertEqual(self._notice_files(remaining), remaining)
+        self.assertEqual(self._notice_files(protected), protected)
+        self.assertEqual(tree(p.root), after_loss)
+
+    def test_loss_of_notice_file_keeps_the_handler_dependency(self):
+        self._check_lost_notice("handler", lose_file=True, lose_record=False)
+
+    def test_loss_of_notice_record_is_not_cured_by_matching_bytes(self):
+        self._check_lost_notice("handler", lose_file=False, lose_record=True)
+
+    def test_loss_of_both_notice_inputs_keeps_the_handler_dependency(self):
+        self._check_lost_notice("handler", lose_file=True, lose_record=True)
+
+    def test_loss_of_both_notice_inputs_keeps_the_transitive_template_dependency(self):
+        self._check_lost_notice("template", lose_file=True, lose_record=True)
+
+    def _check_selected_roles(self, selected, *, client=False):
+        p = self.project
+        write(p.selection, json.dumps({"version": 1, "templates": {}, "skills": {},
+                                       "handlers": dict.fromkeys(selected), "codex": client}))
+        self.assertEqual(p.change()["status"], "done")
+        self.assertEqual(set(json.loads(p.profile.read_bytes())["handlers"]), set(selected))
+        controls = [*selected, *(["ai_docs"] if client else [])]
+        cases = [{"item": "cli", "example": "read version", "outcome": "allowed", "effect": "applied"}]
+        cases.extend({"item": item, "example": f"{item} {outcome}", "outcome": outcome, "effect": effect}
+                     for item in controls
+                     for outcome, effect in (("allowed", "applied"), ("refused", "prevented")))
+        request = {"version": 1, "roles": ["cli", *controls], "cases": cases}
+        before = self.upgrade(request)
+        for item in controls:
+            self.assertTrue(before["roles"][item]["matches_target"], before)
+        events = self.upgrade_examples(before, request)
+        accepted = self.upgrade(request, events=events)
+        self.assertTrue(accepted["complete"], accepted)
+        self.assertIsNone(accepted["same_attempt_verified"])
+        self.assertEqual(accepted["git_scope"]["selected"], sorted(selected))
+        self.assertEqual(accepted["git_scope"]["required"], sorted(selected))
+        self.assertEqual(set(accepted["git_scope"]["unselected"]), set(adopt.EVENTS) - set(selected))
+        self.assertTrue(all(accepted["roles"][key]["observed"] for key in controls))
+
+        # Keep the same examples and remove just one automatic refusal in the active process.
+        partial = [row for row in events["events"]
+                   if (row["item"], row["process"], row["outcome"]) != (controls[0], "existing", "refused")]
+        self.assertEqual(len(partial) + 1, len(events["events"]))
+        held = self.upgrade(request, events={**events, "events": partial})
+        self.assertFalse(held["complete"])
+        self.assertTrue(any((gap["item"], gap["process"], gap["outcome"]) ==
+                            (controls[0], "existing", "refused") for gap in held["coverage_gaps"]))
+
+        # The identical installation is incomplete if its independent inventory requires another role.
+        for absent in set(adopt.EVENTS) - set(selected):
+            self.assertFalse(os.path.lexists(p.hooks / absent))
+            required = {**request, "roles": [*request["roles"], absent]}
+            extra = self.upgrade(required)
+            self.assertNotEqual(extra["binding"], before["binding"])
+            observed = self.upgrade_examples(extra, request)
+            missing = self.upgrade(required, events=observed)
+            self.assertFalse(missing["complete"])
+            self.assertIn(absent, missing["pending"])
+            self.assertFalse(os.path.lexists(p.hooks / absent))
+
+    def test_upgrade_honors_a_pre_commit_only_selection(self):
+        self._check_selected_roles(["pre-commit"])
+
+    def test_upgrade_honors_a_commit_msg_only_selection(self):
+        self._check_selected_roles(["commit-msg"])
+
+    def test_upgrade_honors_a_client_only_selection(self):
+        # This fixture supplies just the documentation check, without a completion hook.
+        self._check_selected_roles([], client=True)
+
+    def test_unselected_git_launcher_holds_only_the_conflicting_slot(self):
+        p = self.project
+        write(p.selection, json.dumps({"version": 1, "handlers": {"pre-commit": None},
+                                       "skills": {}, "templates": {}, "codex": False}))
+        self.assertEqual(p.change()["status"], "done")
+        p.git("add", "--", ".graphvon")
+        message = write(p.base / "subject", "Keep the selected role\n")
+        slot = p.hooks / "commit-msg"
+        location = p.git("rev-parse", "--path-format=absolute", "--git-path", "hooks/commit-msg").strip()
+        self.assertEqual(Path(location), slot)
+        self.assertFalse(os.path.lexists(slot))
+        request = {"version": 1, "roles": ["cli", "pre-commit"], "cases": [
+            {"item": "cli", "example": "query", "outcome": "allowed", "effect": "applied"},
+            {"item": "pre-commit", "example": "valid index", "outcome": "allowed", "effect": "applied"},
+            {"item": "pre-commit", "example": "invalid index", "outcome": "refused", "effect": "prevented"},
+        ]}
+
+        def saved(path):
+            info = path.lstat()
+            return (path.read_bytes(), info.st_dev, info.st_ino, info.st_uid, info.st_gid,
+                    info.st_mode, info.st_nlink, info.st_mtime_ns, info.st_ctime_ns)
+
+        protected = (p.selection, p.profile, self.state, p.method, p.hooks / "pre-commit", message)
+        unchanged = {path: saved(path) for path in protected}
+
+        def observe():
+            # Rebuild synthetic events for this binding. They only cover the two requested roles.
+            before = self.upgrade(request)
+            report = self.upgrade(request, events=self.upgrade_examples(before, request))
+            self.assertEqual(report["binding"], before["binding"])
+            self.assertIsNone(report["same_attempt_verified"])
+            self.assertFalse(report["coverage_gaps"], report)
+            for item in request["roles"]:
+                self.assertTrue(report["roles"][item]["observed"], report)
+            scope = report["git_scope"]
+            for key in ("declared", "selected", "profile", "journal", "required"):
+                self.assertEqual(scope[key], ["pre-commit"])
+            self.assertNotIn("commit-msg", report["roles"])
+            self.assertEqual(set(scope["unselected"]), {"commit-msg"})
+            self.assertEqual({path: saved(path) for path in protected}, unchanged)
+            return report
+
+        empty = observe()
+        self.assertTrue(empty["complete"], empty)
+        self.assertEqual(empty["git_scope"]["unselected"]["commit-msg"]["state"], "absent")
+        self.assertFalse(os.path.lexists(slot))
+
+        # Exercise the supplied launcher explicitly. This does not establish an automatic invocation.
+        source = (p.bundle / "integrations/git/commit-msg").read_text()
+        write(slot, source.replace("@GRAPHVON_PYTHON@", shlex.quote(p.python)), 0o755)
+        launcher = saved(slot)
+        command = ["git", "hook", "run", "commit-msg", "--", str(message)]
+        denied = p.run_process(command, status=1)
+        self.assertIn("graphvon commit-msg: blocked", denied.stderr)
+        self.assertIn("Git event is outside the selected profile.", denied.stderr)
+        conflict = observe()
+        self.assertNotEqual(conflict["binding"], empty["binding"])
+        self.assertFalse(conflict["complete"])
+        self.assertEqual(set(conflict["pending"]), {"commit-msg"})
+        self.assertEqual(conflict["pending"], conflict["git_scope"]["conflicts"])
+        self.assertIn("outside the selection", conflict["pending"]["commit-msg"])
+        self.assertIn("owner", conflict["pending"]["commit-msg"])
+        unselected = conflict["git_scope"]["unselected"]["commit-msg"]
+        self.assertEqual(unselected["state"], "present")
+        self.assertEqual(unselected["role"], "unselected")
+        self.assertEqual(unselected["ownership"], "unknown")
+        repeated = observe()
+        self.assertEqual(repeated["binding"], conflict["binding"])
+        self.assertEqual(repeated["pending"], conflict["pending"])
+        self.assertFalse(repeated["complete"])
+        self.assertEqual(saved(slot), launcher)
+
+        # Change only this fixture-owned slot to a working, unrelated local command.
+        slot.rename(p.base / "retained-launcher")
+        write(slot, "#!/bin/sh\nprintf '%s\\n' 'fixture-local-message'\n", 0o755)
+        local = saved(slot)
+        invoked = p.run_process(command)
+        self.assertEqual((invoked.stdout + invoked.stderr).splitlines().count("fixture-local-message"), 1)
+        neutral = observe()
+        self.assertNotIn(neutral["binding"], {empty["binding"], conflict["binding"]})
+        self.assertTrue(neutral["complete"], neutral)
+        self.assertFalse(neutral["pending"])
+        self.assertFalse(neutral["git_scope"]["conflicts"])
+        external = neutral["git_scope"]["unselected"]["commit-msg"]
+        self.assertEqual(external["state"], "present")
+        self.assertEqual(external["role"], "unselected")
+        self.assertEqual(external["ownership"], "unknown")
+        self.assertEqual(saved(slot), local)
+
+    def test_upgrade_does_not_treat_a_lost_handler_as_a_smaller_selection(self):
+        p = self.project
+        p.change()  # Omission of the handlers map selects the supplied pair.
+        expected = ["commit-msg", "pre-commit"]
+        cases = [{"item": "cli", "example": "read version", "outcome": "allowed", "effect": "applied"}]
+        cases.extend({"item": key, "example": f"{key} {outcome}", "outcome": outcome, "effect": effect}
+                     for key in expected
+                     for outcome, effect in (("allowed", "applied"), ("refused", "prevented")))
+        request = {"version": 1, "roles": ["cli", *expected], "cases": cases}
+        before = self.upgrade(request)
+        verified = self.upgrade(request, events=self.upgrade_examples(before, request))
+        self.assertTrue(verified["complete"], verified)
+        self.assertFalse(verified["pending"])
+        self.assertFalse(verified["coverage_gaps"])
+        for name in expected:
+            self.assertTrue(verified["roles"][name]["matches_target"])
+            self.assertTrue(verified["roles"][name]["observed"])
+        # This is an inventory comparison with synthetic events, not a joint client attempt.
+        self.assertIsNone(verified["same_attempt_verified"])
+        selection = p.selection.read_bytes()
+        (p.hooks / "commit-msg").rename(p.base / "disconnected")
+        remaining = tree(p.root)
+        after = self.upgrade(request)
+        self.assertNotEqual(after["binding"], verified["binding"])
+        # Observe the remaining roles against the new binding. The original requirements stay fixed.
+        surviving = [case for case in cases if case["item"] != "commit-msg"]
+        observations = self.upgrade_examples(after, {**request, "cases": surviving})
+        lost = self.upgrade(request, events=observations)
+        self.assertEqual(lost["binding"], after["binding"])
+        self.assertFalse(lost["complete"])
+        self.assertNotIn("observations", lost["pending"])
+        self.assertIn("commit-msg", lost["pending"])
+        self.assertEqual(lost["roles"]["commit-msg"]["state"], "missing")
+        self.assertFalse(lost["roles"]["commit-msg"]["matches_target"])
+        self.assertFalse(lost["roles"]["commit-msg"]["observed"])
+        for item in ("cli", "pre-commit"):
+            self.assertTrue(lost["roles"][item]["observed"])
+        for field in ("declared", "selected", "profile", "journal", "required"):
+            self.assertEqual(lost["git_scope"][field], expected)
+        self.assertNotIn("commit-msg", lost["git_scope"]["unselected"])
+        gaps = {(row["item"], row["process"], row["outcome"]) for row in lost["coverage_gaps"]}
+        self.assertEqual(gaps, {("commit-msg", process, outcome)
+                                for process in ("existing", "fresh") for outcome in ("allowed", "refused")})
+        self.assertEqual(p.selection.read_bytes(), selection)
+        self.assertEqual(tree(p.root), remaining)
+
+    def test_upgrade_of_materials_only_does_not_require_an_executable_profile(self):
+        p = self.project
+        write(p.selection, json.dumps({"version": 1, "templates": {"guide": "guide.md"},
+                                       "skills": {}, "handlers": {}, "codex": False}))
+        self.assertEqual(p.change()["status"], "done")
+        item = "template:guide"
+        self.assertFalse(p.profile.exists())
+        request = {"version": 1, "roles": ["cli", item], "cases": [
+            {"item": "cli", "example": "query", "outcome": "allowed", "effect": "applied"},
+            {"item": item, "example": "open guide", "outcome": "invoked", "effect": "visible"}]}
+        before = self.upgrade(request)
+        proof = self.upgrade_examples(before, request)
+        received = self.upgrade(request, events=proof)
+        self.assertTrue(received["complete"], received)
+        self.assertTrue(received["roles"][item]["observed"])
+        self.assertFalse(p.profile.exists())
+        self.assertFalse(p.client.exists())
+        for event in adopt.EVENTS:
+            self.assertFalse(os.path.lexists(p.hooks / event))
+
+    def test_upgrade_retained_material_needs_scoped_decision_and_observed_use(self):
+        p = self.project
+        guide = write(p.root / "handbook.md", "# Reviewed project guide\n")
+        write(p.selection, json.dumps({"version": 1, "templates": {"guide": guide.name},
+                                       "skills": {}, "codex": False}))
+        p.change()
+        installed = adopt.read(guide)
+        item = "template:guide"
+        cases = [{"item": name, "example": name, "outcome": "allowed", "effect": "applied"}
+                 for name in ("cli", "pre-commit", "commit-msg", item)]
+        cases.extend({"item": name, "example": "reject " + name, "outcome": "refused", "effect": "prevented"}
+                     for name in adopt.EVENTS)
+        request = {"version": 1, "roles": [item], "cases": cases}
+        first = self.upgrade(request)
+        self.assertEqual(first["roles"][item]["state"], "alternative pending")
+        decision = {"item": item, "owner": "project", "decision": "reviewed reuse",
+                    "binding": first["roles"][item]["binding"]}
+        selected = {**request, "alternatives": [decision]}
+        approved = self.upgrade(selected)
+        self.assertFalse(approved["complete"])
+        events = self.upgrade_examples(approved, selected)
+        verified = self.upgrade(selected, events=events)
+        self.assertTrue(verified["complete"], verified)
+        self.assertEqual(verified["exceptions"], [item])
+        self.assertFalse(verified["roles"][item]["matches_target"])
+        self.assertTrue(adopt.same_file(installed, adopt.read(guide)))
+        stale = {**request, "alternatives": [{**decision, "binding": "0" * 64}]}
+        self.assertFalse(self.upgrade(stale, events=events)["complete"])
+        write(guide, "# Changed project decision\n")
+        self.assertIn(item, self.upgrade(selected, events=events)["pending"])
+
+    def test_upgrade_owner_send_cannot_cover_linked_send_or_missing_decision(self):
+        p = self.project
+        p.change()
+        provider = {"availability": "files present", "matches_wheel": True, "version": "0.2.0"}
+        push = {"owner": str(p.root), "state": "active", "provider": provider}
+        linked = {"root": str(p.base / "linked"), "profile": {"pre_action": {"send": {}}},
+                  "setup": True, "events": {key: {"provider": provider, "role": "selected", "executable": True}
+                                              for key in adopt.EVENTS}}
+        key = content_digest(linked["root"])
+        sender = f"worktree:{key}:pre-push"
+        cases = [{"item": item, "example": outcome, "outcome": outcome, "effect": effect}
+                 for item in ("pre-push", sender)
+                 for outcome, effect in (("allowed", "applied"), ("refused", "prevented"))]
+        request = {"version": 1, "roles": ["pre-push"], "cases": cases}
+        with (patch.object(inspection, "_linked_profiles", return_value={"members": {key: linked}, "complete": True}),
+              patch.object(inspection, "_push_registration", return_value=push)):
+            before = self.upgrade(request)
+            self.assertNotEqual(before["roles"][sender]["binding"], before["roles"]["pre-push"]["binding"])
+            observed = self.upgrade_examples(before, request)
+            observed["events"] = [row for row in observed["events"] if row["item"] != sender]
+            result = self.upgrade(request, events=observed)
+            self.assertTrue(result["roles"]["pre-push"]["observed"])
+            self.assertFalse(result["roles"][sender]["observed"])
+            self.assertEqual(len([gap for gap in result["coverage_gaps"] if gap["item"] == sender]), 4)
+
+    def test_upgrade_checks_independent_startup_and_preflight_against_actual_provider(self):
+        p = self.project
+        p.change()
+        command = shlex.join([p.python, "-I", "-B", "-m", "graphvon.hook"])
+        groups = {"SessionStart": [{"hooks": [{"type": "command", "command": command + " session-start"}]}],
+                  "PreToolUse": [{"matcher": "^apply_patch$", "hooks": [{"type": "command", "command": command}]}]}
+        write(p.user_hooks, json.dumps({"hooks": groups}))
+        request = {"version": 1, "roles": [], "cases": []}
+        with patch.object(inspection, "_assignment", return_value={"state": "locally bound", "budget_seconds": 6}):
+            absent = self.upgrade(request)
+            for item in ("SessionStart", "preflight"):
+                self.assertIn(item, absent["pending"])
+            request["owners"] = dict.fromkeys(("SessionStart", "preflight"), "client operator")
+            observed = self.upgrade(request)
+            for item in ("SessionStart", "preflight"):
+                self.assertEqual(observed["roles"][item]["provider"], p.python)
+                self.assertTrue(observed["roles"][item]["matches_target"])
+            with (p.package / "hook.py").open("ab") as stream:
+                stream.write(b"\n# changed installed provider\n")
+            stale = self.upgrade(request)
+            self.assertTrue({"SessionStart", "preflight"} <= stale["pending"].keys())
 
     def test_selected_turn_changes_the_private_completion_binding(self):
         p = self.project

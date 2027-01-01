@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from configparser import ConfigParser, Error as ConfigError
 from dataclasses import asdict
 from io import BytesIO
 import os
@@ -16,7 +17,8 @@ from zipfile import BadZipFile, ZipFile
 import zlib
 
 from .adopt import (
-    CODEX, NOTICE, Bundle, Checkout, Runtime, Selection, _client_groups, _json, _required,
+    BASE, CODEX, GIT_MODULES, NOTICE, SKILLS, TEMPLATES, Bundle, Checkout, Runtime, Selection,
+    _client_groups, _json, _required,
     _settings_paths, _versioned,
 )
 from .adoption_state import (
@@ -92,7 +94,8 @@ def _release(folder: Path | None, releases: set[str]) -> tuple[dict, dict[str, s
             info["client_events"] = sorted(_client_groups(definition))
             expected = {"graphvon/" + name for name in _required("codex", definition)}
             expected.add(f"graphvon-{bundle.version}.dist-info/METADATA")
-            hashes = {name: digest(wheel.read(name)) for name in expected if name in names}
+            extra = {name for name in names if name.startswith("graphvon/") and name.endswith(".py")}
+            hashes = {name: digest(wheel.read(name)) for name in expected | extra if name in names}
         info.update(state="wheel read", missing_members=sorted(expected - hashes.keys()))
         if info["matches_record"] and not info["missing_members"]:
             info["next"] = "Check the release origin and compare each executor separately."
@@ -168,7 +171,16 @@ def _provider(python: Path, event: str, hashes: dict[str, str]) -> dict:
             if result["executable"]:
                 result.update(availability="package unavailable", next="Check the bound environment's site-packages.")
             return result
-        sources = {"graphvon/" + name for name in _required(event)}
+        required = _required(event)
+        if event == "pre-push":
+            required = GIT_MODULES | {"push_installation.py", "push_check.py"}
+        elif event == "cli":
+            # This entry imports the upgrade reader even when no launcher is on PATH.
+            required = GIT_MODULES | {"obtain.py", "transition.py", "inspection.py"}
+        elif event == "command":
+            required = GIT_MODULES | {relative(name).removeprefix("graphvon/") for name in hashes
+                                      if name.startswith("graphvon/") and name.endswith(".py")}
+        sources = {"graphvon/" + name for name in required}
         metadata = list(site.glob("graphvon-*.dist-info"))
         if len(metadata) == 1:
             result["version"] = metadata[0].name.removeprefix("graphvon-").removesuffix(".dist-info")
@@ -181,6 +193,15 @@ def _provider(python: Path, event: str, hashes: dict[str, str]) -> dict:
         result["matches_wheel"] = (len(metadata) == 1 and all(
             modules[name] and modules[name] == hashes.get(name) for name in sources
         )) if hashes else None
+        if event == "cli":
+            # Check the source backing this reader independently of the declared
+            # entry and target runtime. Static files cannot attest loaded bytecode.
+            origin = Path(__file__)
+            reader = "graphvon/inspection.py"
+            observed = modules[reader] if origin == site / reader else _module_hash(origin)
+            result["inspection_source"] = {"path": str(origin), "sha256": observed}
+            if hashes and observed != hashes.get(reader):
+                result["matches_wheel"] = False
         if result["executable"]:
             if result["missing"]:
                 result.update(availability="missing modules", next="Check the missing files in this environment.")
@@ -193,10 +214,30 @@ def _provider(python: Path, event: str, hashes: dict[str, str]) -> dict:
     return result
 
 
-def _preflight_provider(command: str, hashes: dict[str, str]) -> dict | None:
+def _preflight_provider(command: str, hashes: dict[str, str], *, startup: bool = False) -> dict | None:
     """Resolve only simple command forms in the inspector's environment. Never run them."""
     try:
         args = shlex.split(command)
+        if startup:
+            if not args or args[-1] != "session-start" or command != shlex.join(args):
+                return None
+            args.pop()
+            command = shlex.join(args)
+        # Recognize the documented single budget assignment. Do not
+        # execute a shell or treat an arbitrary environment as equivalent.
+        if (len(args) == 7 and args[0] in ("env", "/usr/bin/env")
+                and args[1].startswith("GRAPHVON_READ_BUDGET_SECONDS=")
+                and args[3:] == ["-I", "-B", "-m", "graphvon.hook"]
+                and Path(args[2]).is_absolute() and command == shlex.join(args)):
+            from .hook import _MAX_POLL_SECONDS
+
+            budget = float(args[1].split("=", 1)[1])
+            launcher = shutil.which(args[0])
+            if not 0 < budget <= _MAX_POLL_SECONDS or not launcher or not Path(launcher).is_absolute():
+                return None
+            provider = _provider(Path(args[2]), "codex", hashes)
+            provider.update(read_budget_seconds=budget, environment_launcher=launcher)
+            return provider
         if len(args) == 5 and args[1:] == ["-I", "-B", "-m", "graphvon.hook"]:
             if Path(args[0]).is_absolute() and command == shlex.join(args):
                 return _provider(Path(args[0]), "codex", hashes)
@@ -212,7 +253,7 @@ def _preflight_provider(command: str, hashes: dict[str, str]) -> dict | None:
         resolved = shutil.which(args[0])
         if not resolved or not Path(resolved).is_absolute():
             return provider
-        launcher, file = _file(Path(resolved))
+        launcher, file = _file(Path(resolved).resolve(strict=True))
         if file:
             # Record the launcher as well as its direct shebang interpreter.
             # Shell shims and indirect interpreters need their owner's observation.
@@ -282,8 +323,8 @@ def _assignment(root: Path) -> dict:
     return info
 
 
-def _launcher(command: str, event: str, hashes: dict[str, str]) -> dict:
-    """Match the complete rendering. Only Git accepts --shared immediately before the event."""
+def _launcher_form(command: str, event: str) -> tuple[str, bool] | None:
+    """Compare the complete rendering without opening the interpreter or its package."""
     try:
         args = shlex.split(command)
         shared = False
@@ -297,13 +338,23 @@ def _launcher(command: str, event: str, hashes: dict[str, str]) -> dict:
             prefix = f"#!/bin/sh\nexec {shlex.quote(python)} -I -B -m graphvon.git_docs "
             expected = f"{prefix}{event}{tail}\n"
             shared = command == f"{prefix}--shared {event}{tail}\n"
-        if (command == expected or shared) and Path(python).is_absolute() and "\0" not in python:
+        if (command == expected or shared) and "\0" not in python:
+            return python, shared
+    except (IndexError, ValueError):
+        pass
+    return None
+
+
+def _launcher(command: str, event: str, hashes: dict[str, str]) -> dict:
+    """Only an exact rendering with an absolute interpreter selects a provider."""
+    form = _launcher_form(command, event)
+    if form is not None:
+        python, shared = form
+        if Path(python).is_absolute():
             provider = _provider(Path(python), event, hashes)
             if shared:
                 provider["shared_launcher"] = True
             return provider
-    except (IndexError, ValueError):
-        pass
     return {"availability": "unknown", "next": "Ask the handler owner to identify the command and dependencies."}
 
 
@@ -483,6 +534,68 @@ def _shared_role(checkout: Checkout, profile: dict | None, unselected: bool) -> 
     return "unknown"
 
 
+def _git_module_switch(command: str) -> bool:
+    """A module switch suggests a possible route, not a proven Graphvon installation."""
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    previous = None
+    for word in lexer:
+        if ((previous == "-m" and word == "graphvon.git_docs")
+                or word == "-mgraphvon.git_docs"):
+            return True
+        previous = word
+    return False
+
+
+def project_hook_binding(checkout: Checkout, selection: Selection, event: str, manifest: str) -> str:
+    """Identify the reviewed local slot across a change of the adoption journal.
+
+    Callers must still verify the live project claim and the applicable decision.
+    No registration, provider or owner-supplied executable is run here.
+    """
+    from .adoption_state import checkout_identity
+
+    spec = selection.handlers.get(event)
+    if (event not in EVENTS or not spec or not is_digest(manifest)
+            or checkout.shared or checkout.configured
+            or checkout.slots.get(event) != checkout.git_dir / "hooks" / event):
+        raise Refusal("Require one selected, pinned local project hook in the original checkout.")
+    path = checkout.slots[event]
+    local = read(path)
+    if (local is None or not local.data or local.identity()["sha256"] != spec["sha256"]
+            or not os.access(path, os.X_OK)):
+        raise Refusal("Reconcile the project hook with its original executable and approved digest.")
+    # The local and shared templates for either event belong to the
+    # provider even in the wrong slot. Inspect syntax only. In particular,
+    # no provider lookup or project execution is needed to reject them.
+    try:
+        command = local.data.decode()
+        if "\0" in command:
+            raise ValueError
+        for role in EVENTS:
+            form = _launcher_form(command, role)
+            if form is not None:
+                if Path(form[0]).is_absolute():
+                    raise Refusal("Verify or update the supplied Git provider before reviewing this slot.")
+                # An unexpanded template or relative provider is unresolved.
+                raise ValueError
+        # A bare mention in a comment or diagnostic is not a module
+        # invocation. Flag a noncanonical module switch for owner review
+        # without attributing it to the supplied launcher.
+        if _git_module_switch(command):
+            raise ValueError
+    except (UnicodeError, ValueError):
+        raise Refusal("Unresolved Git command. Have its owner identify the effective provider.") from None
+    info = path.lstat()
+    if ((info.st_dev, info.st_ino) != local.node or not stat.S_ISREG(info.st_mode)
+            or info.st_nlink != 1 or stamp(read(path)) != stamp(local)):
+        raise Refusal("The project hook changed during inspection. Review it again with its owner.")
+    choice = {**asdict(selection), "reuse": sorted(selection.reuse)}
+    return content_digest(["project Git hook", checkout_identity(checkout.root, checkout.git_dir),
+                           manifest, choice, event, str(path), local.identity(), local.stamp,
+                           info.st_uid, info.st_gid])
+
+
 def _git_event(checkout: Checkout, event: str, profile: dict | None, journal: Journal | None,
                selection: Selection | None, hashes: dict[str, str], unselected: bool) -> dict:
     path = checkout.slots[event]
@@ -505,6 +618,16 @@ def _git_event(checkout: Checkout, event: str, profile: dict | None, journal: Jo
         command = ""
     provider = _launcher(command, event, hashes)
     info.update(provider=provider, availability=provider["availability"] if info["executable"] else "not executable")
+    if info["executable"] and selection and event not in selection.handlers and "python" not in provider:
+        # A launcher placed in the wrong slot can still be invoked by Git.
+        # Keep this separate from the recognized provider and its version.
+        try:
+            if _git_module_switch(command):
+                info["unresolved_graphvon_command"] = True
+        except ValueError:
+            # A parse error in a foreign script is not evidence of a
+            # Graphvon command. Preserve the unknown role as observed.
+            info["command_form"] = "unknown"
     if selection and event in selection.handlers:
         spec = selection.handlers[event]
         info["matches_request"] = (spec["sha256"] == info.get("sha256") if spec else "python" in provider)
@@ -530,7 +653,7 @@ def _git_event(checkout: Checkout, event: str, profile: dict | None, journal: Jo
 
 def _review_matches(event: str, reviewed: dict, current: dict) -> bool:
     """Use adoption's event-specific review boundary."""
-    if event == "Stop":
+    if event in ("Stop", "SessionStart"):
         return content_digest(reviewed) == content_digest(current)
     try:
         from .ai_docs import _binding_digest
@@ -544,7 +667,7 @@ def _definitions(file: File, scope: str, hashes: dict[str, str], *,
                  reviews: tuple[dict, ...] = (), profile: dict | None = None) -> list[dict]:
     definitions = _json(file).get("hooks", {})
     result = []
-    for event in ("PreToolUse", "Stop"):
+    for event in ("PreToolUse", "Stop", "SessionStart"):
         groups = definitions.get(event, [])
         if not isinstance(groups, list):
             raise Refusal("Invalid groups.")
@@ -560,14 +683,18 @@ def _definitions(file: File, scope: str, hashes: dict[str, str], *,
                    "next": "Check overlap and activation with the client operator."}
             hooks = group.get("hooks")
             applicable = matcher == "^apply_patch$" if event == "PreToolUse" else matcher in (None, "")
+            if event == "SessionStart" and isinstance(matcher, str):
+                applicable = True
             if applicable and isinstance(hooks, list) and len(hooks) == 1:
                 hook = hooks[0]
                 if (isinstance(hook, dict) and hook.get("type") == "command"
                         and isinstance(hook.get("command"), str)):
                     item = "codex" if event == "PreToolUse" else event
                     command = hook["command"]
-                    preflight = _preflight_provider(command, hashes) if item == "codex" else None
-                    provider = preflight or _launcher(command, item, hashes)
+                    preflight = (_preflight_provider(command, hashes, startup=event == "SessionStart")
+                                 if event != "Stop" else None)
+                    provider = preflight or (_alternative_provider(command) if event == "SessionStart"
+                                             else _launcher(command, item, hashes))
                     roles = [review["role"] for review in reviews
                              if profile is not None and review["source"] == scope
                              and content_digest(review["definition"]) == row["definition_sha256"]
@@ -586,7 +713,7 @@ def _definitions(file: File, scope: str, hashes: dict[str, str], *,
                             policy if policy in ("block", "continue") else "invalid"
                         )
                     if preflight:
-                        row["item"] = "preflight"
+                        row["item"] = "SessionStart" if event == "SessionStart" else "preflight"
                     elif role == "equivalent" or ("python" in provider and role != "independent"):
                         row["item"] = item
             result.append(row)
@@ -594,8 +721,10 @@ def _definitions(file: File, scope: str, hashes: dict[str, str], *,
 
 
 def _client(root: Path, path: Path | None, selection: Selection | None, hashes: dict[str, str],
-            journal: Journal | None = None, profile: dict | None = None) -> dict:
+            journal: Journal | None = None, profile: dict | None = None, *, include_user: bool = False) -> dict:
     paths = {"project": root / CODEX}
+    if include_user:
+        paths["user"] = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex")) / "hooks.json"
     reviews = ()
     result = {"requested": selection.codex if selection else None, "inventory": "omitted",
               "sources": {}, "registrations": [],
@@ -630,7 +759,7 @@ def _client(root: Path, path: Path | None, selection: Selection | None, hashes: 
             except _UNAVAILABLE:
                 info.update(state="unknown", next="Preserve these settings for the client owner.")
     # With an explicit inventory, inspect the assignment even if its hook is missing.
-    if path or any(row.get("item") == "preflight" for row in result["registrations"]):
+    if path or any(row.get("item") in ("preflight", "SessionStart") for row in result["registrations"]):
         result["preflight"] = _assignment(root)
     if any(row["event"] == "Stop" for row in result["registrations"]):
         names = ("GRAPHVON_COMPLETION_INPUT", "GRAPHVON_COMPLETION_INVENTORY",
@@ -731,8 +860,246 @@ def _records(checkout: Checkout, journal: Journal | None, profile: dict | None) 
     return result
 
 
+def _commands(kit: Bundle, hashes: dict) -> dict:
+    """Follow the release's actual console entry points on this process's PATH without executing them."""
+    from .obtain import _tool_python
+
+    config = ConfigParser(interpolation=None)
+    config.optionxform = str
+    try:
+        with ZipFile(BytesIO(kit.source(kit.wheel).data)) as wheel:
+            config.read_string(wheel.read(f"graphvon-{kit.version}.dist-info/entry_points.txt").decode())
+    except (ConfigError, KeyError, UnicodeError):
+        return {}
+    result = {}
+    for name, entry in config.items("console_scripts") if config.has_section("console_scripts") else ():
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+", name):
+            raise Refusal("Check the selected wheel's console command names.")
+        path = shutil.which(name)
+        command = result["cli:" + name] = {"path": path, "entry": entry, "availability": "unknown"}
+        if not path or not Path(path).is_absolute():
+            continue
+        try:
+            launcher = Path(path).resolve(strict=True)
+            command["launcher"], file = _file(launcher)
+            if not file:
+                continue
+            python = _tool_python(launcher.parent.parent, file.data)
+            module, symbol = entry.split(":")
+            if f"from {module} import {symbol}" not in file.data.decode().splitlines():
+                continue
+            command.update(_provider(python, "command", hashes))
+        except _UNAVAILABLE:
+            continue
+    return result
+
+
+def _linked_profiles(checkout: Checkout, hashes: dict) -> dict:
+    """Bind every shared consumer separately, including absent or replaced registrations."""
+    result = {"members": {}, "complete": False}
+    try:
+        pair = SharedPair(checkout.common)
+        if not pair.entries:
+            result["complete"] = True
+            return result
+        pair.check_slots()
+        covered = {}
+        for root in checkout.roots:
+            tree = Checkout.discover(root, registrations=checkout.roots)
+            if tree.common != checkout.common or tree.slots != checkout.slots or tree.configured:
+                return result
+            journal = Journal(root, tree.git_dir)
+            if not pair.selected(journal):
+                if read(tree.profile) or "profile" in journal.entries:
+                    return result
+                continue
+            covered.update(pair.dependency(journal))
+            if tree == checkout:
+                continue
+            info, profile = _profile(tree, journal)
+            from .git_docs import check_setup
+
+            result["members"][content_digest([str(root), str(tree.git_dir)])] = {
+                "root": str(root), "profile": info, "journal": journal.binding,
+                "setup": profile is not None and not check_setup(root),
+                "events": {key: _git_event(tree, key, profile, journal, None, hashes, False) for key in EVENTS},
+            }
+        pair.check_current()
+        result["complete"] = covered == pair.members and pair.phase == "installed"
+    except _UNAVAILABLE:
+        pass
+    return result
+
+
+def _push_registration(checkout: Checkout, hashes: dict) -> dict:
+    """A send policy and its executor have independent owners and recovery state."""
+    from .push_installation import inspect_binding
+
+    hook = checkout.common / "hooks/pre-push"
+    slot, _ = _file(hook)
+    info = {"slot": slot, "bindings": {}, "state": "unresolved",
+            "next": "Check the effective slot, installation ID and original policy with the pre-push owner."}
+    try:
+        owners = []
+        for root in checkout.roots:
+            tree = Checkout.discover(root, registrations=checkout.roots)
+            binding, _ = _file(tree.git_dir / "graphvon/push-binding.json")
+            info["bindings"][str(root)] = binding
+            if tree.common != checkout.common or tree.configured or binding["state"] == "unknown":
+                return info
+            if binding["state"] == "present":
+                owners.append(tree)
+        if not owners and slot["state"] == "absent":
+            info["state"] = "absent"
+        elif len(owners) == 1 and slot["state"] == "present" and os.access(hook, os.X_OK):
+            owner, = owners
+            bound = inspect_binding(owner.root, owner.git_dir, owner.common, hook)
+            provider = _provider(Path(bound["python"]), "pre-push", hashes)
+            info.update(state="active", owner=str(owner.root), provider=provider, **bound)
+    except _UNAVAILABLE:
+        pass
+    return info
+
+
+def _notice_projection(checkout: Checkout, runtime: Runtime, kit: Bundle, request: Path | None,
+                       selection: Selection | None, journal: Journal | None, records: dict,
+                       material: dict, events: dict) -> dict:
+    """Resolve the local obligation independently of the directory or profile alone.
+
+    The transfer reader checks both endpoint plans. This inspector can
+    substantiate the local journal and the offered plan, not an old supply
+    it was never given. It never runs a recorded hook or interpreter.
+    """
+    known = journal is not None and journal.recorded and not journal.legacy
+    entries = journal.entries if known else {}
+    slot = entries.get("license")
+    result = {
+        "state": "unknown", "recorded": slot is not None if known else None,
+        "file": material["state"], "target_checked": False,
+        "reason": "The project notice obligation is unresolved.",
+        "next": "Ask the installation owner to reconcile the original selection, journal and both release plans.",
+    }
+    dependent = any("license" in entry.dependencies for entry in entries.values())
+    if "method" in entries and content_digest(NOTICE) in entries["method"].dependencies.values():
+        dependent = True
+    supplied = any(k != "profile" and e.owner == "graphvon" for k, e in entries.items())
+    if selection:
+        dependent |= (NOTICE in selection.method_inputs().values()
+                      or any(rule["path"] == NOTICE for rule in selection.documents))
+        supplied |= selection.needs_profile and not (selection.handlers and all(selection.handlers.values()))
+    required = bool(slot or dependent or supplied)
+    if required:
+        result.update(state="required", reason="The binding, selection or a consumer requires the notice.",
+                      next="Have the notice owner restore the recorded file and binding before changing this selection.")
+    try:
+        # A project may legitimately have no copy. Both suppliers still
+        # need complete notices. This side checks the offered kit.
+        offered = kit.check_notices()
+        result["offered"] = offered.identity()
+        if (not known or not selection or not request or not entries or journal.release_change is not None
+                or any(e.phase != "installed" for e in entries.values())):
+            return result
+        journal.check_current()
+        file = read(checkout.root / NOTICE)
+        if (material["state"] != ("present" if file else "absent")
+                or stamp(file) != material.get("instance")):
+            return result
+        if file:
+            info = (checkout.root / NOTICE).lstat()
+            if file.node != (info.st_dev, info.st_ino) or info.st_nlink != 1:
+                return result
+            result["local_binding"] = content_digest([file.stamp, file.identity(), info.st_uid, info.st_gid])
+        if slot:
+            if (slot.target != NOTICE or slot.source != "LICENSE" or slot.dependencies
+                    or file is None or slot.outcome(file) != "installed" or records["license"]["owner"] != slot.owner):
+                return result
+            if (slot.release, slot.version, slot.revision) != (kit.sha, kit.version, kit.revision):
+                return dict(result, reason="The retained notice belongs to a different release.",
+                            next="Keep the notice and verify the source and target plans with their owner.")
+            if slot.supplied != offered.identity() or file.data != offered.data:
+                return result
+            # Retain a project copy's permitted narrower mode exactly.
+            from .adopt import _static_copy
+
+            if file != offered and not (slot.owner == "project" and _static_copy(file, offered)):
+                return result
+            journal.check_current()
+            return dict(result, target_checked=True, reason="The local notice matches the verified release.",
+                        next="Retain the verified notice and its ownership.")
+        if required:
+            return result
+        if (selection.codex or "codex" in entries
+                or (selection.needs_profile and (checkout.shared or checkout.configured))):
+            return result
+
+        # Project hooks and material-only adoption have different
+        # ownership rules. A generated profile is not a supplied hook.
+        if selection.needs_profile:
+            from .transition import project_profile_without_notice
+
+            if (not project_profile_without_notice(selection, entries)
+                    or any(not is_digest(events[k].get("project_binding")) for k in selection.handlers)):
+                return result
+        elif (entries.keys() != {"method", *selection.project_roles}
+              or len(selection.templates) + len(selection.skills) != len(selection.project_roles)
+              or journal.directories or any(
+                  e.owner != "project" or e.prior_stamp or e.prepared or e.published for e in entries.values())):
+            return result
+        from .adopt import Plan
+
+        # Only local project materials and possibly their bound profile reach this projection.
+        # Do not supply shared or client runtimes to probe.
+        plan = Plan(checkout.root, kit.folder, runtime, request)
+        if (plan.checkout != checkout or plan.selection != selection or plan.bundle.sha != kit.sha
+                or plan.journal.entries != entries or plan.journal.directories != journal.directories
+                or not plan.compatible or plan.git_problem or plan.unmapped or plan.items.keys() != entries.keys()
+                or plan._method_roles(NOTICE, selection)):
+            return result
+        if len({(e.version, e.revision, e.release) for e in entries.values()}) != 1:
+            return result
+        for key, item in plan.items.items():
+            entry = entries[key]
+            record = records[key]
+            if (item.local is None or item.supplied is None or item.proposed is None
+                    or record["owner"] != entry.owner or record["outcome"] != "installed"
+                    or item.project != (entry.owner == "project")
+                    or (item.target, item.source) != (entry.target, entry.source)
+                    or item.local.identity() != entry.installed or item.local != item.proposed
+                    or stamp(item.local) != record["local"].get("instance")
+                    or set(item.requires) - entries.keys()
+                    or plan.same_release and (item.reason or item.action != "unchanged"
+                                              or not item.matches_choice()
+                                              or item.supplied.identity() != entry.supplied)):
+                return result
+        journal.check_current()
+        plan.journal.check_current()
+        return dict(result, state="not selected", target_checked=plan.same_release,
+                    reason="The project selection and local bindings have no notice dependency.",
+                    next=("Keep any unrelated file at the notice path untouched." if plan.same_release else
+                          "Verify both original and destination plans before transfer. Reinspect after activation."))
+    except (*_UNAVAILABLE, BadZipFile, EOFError, zlib.error):
+        return result
+
+
+def _notice_scope(facts: dict, requirements: dict) -> dict:
+    """A supplied requirement can add a duty but cannot erase a recorded one."""
+    notice = facts["notice"]
+    roles = set(requirements["roles"])
+    expected = roles | set(requirements["alternatives"]) | set(requirements.get("owners", {}))
+    expected.update(case["item"] for case in requirements["cases"])
+    if "license" in expected and notice["state"] != "required":
+        return dict(notice, state="required", target_checked=False,
+                    reason="The independent inventory requires the notice.",
+                    next="Review the required notice with the project owner before changing any binding.")
+    if notice["state"] == "not selected" and not {"method", *facts["request"]["handlers"]} <= roles:
+        return dict(notice, state="unknown", target_checked=False,
+                    reason="The independent inventory does not confirm this local selection.",
+                    next="Have the owner identify the method and each selected project hook in the original inventory.")
+    return notice
+
+
 def _snapshot(root: Path, runtime: Runtime, bundle: Path | None, request: Path | None,
-              method: str | None, settings: Path | None) -> dict:
+              method: str | None, settings: Path | None, *, upgrade_entry: dict | None = None) -> dict:
     checkout = Checkout.discover(root)
     recovery, journal = _recovery(checkout)
     technical, profile = _profile(checkout, journal)
@@ -750,7 +1117,34 @@ def _snapshot(root: Path, runtime: Runtime, bundle: Path | None, request: Path |
             recorded = shared["records"].get(key, {})
         bound = recorded.get("local", {}).get("path") == event["path"]
         event["ownership"] = recorded.get("owner", "unknown") if bound else "unknown"
-    client = _client(root, settings, selection, hashes, journal, profile)
+    client = _client(root, settings, selection, hashes, journal, profile, include_user=upgrade_entry is not None)
+    extra = {}
+    if upgrade_entry is not None:
+        cli = _provider(Path(upgrade_entry["python"]), "cli", hashes)
+        cli["entry"] = upgrade_entry
+        extra = {"pre-push": _push_registration(checkout, hashes), "cli": cli}
+        kit = Bundle(bundle)
+        # Keep the physical identity available on both sides of a handoff.
+        # The old and new journal versions are checked independently.
+        if selection:
+            for key, spec in selection.handlers.items():
+                event = events[key]
+                if (spec and event["ownership"] == "project" and event.get("matches_request")
+                        and event.get("matches_profile") and "python" not in event.get("provider", {})):
+                    try:
+                        event["project_binding"] = project_hook_binding(checkout, selection, key, kit.sha)
+                    except _UNAVAILABLE:
+                        event["project_binding"] = None
+        extra["notice"] = _notice_projection(checkout, runtime, kit, request, selection,
+                                             journal, records, materials["license"], events)
+        extra["commands"] = _commands(kit, hashes)
+        extra["linked"] = _linked_profiles(checkout, hashes)
+        sources = {"method": BASE, "license": "LICENSE",
+                   **{"template:" + key: value for key, value in TEMPLATES.items()},
+                   **{"skill:" + key: value for key, value in SKILLS.items()}}
+        for key, info in materials.items():
+            if key in sources and sources[key] in kit.files:
+                info["offered_sha256"] = digest(kit.source(sources[key]).data)
     if profile:
         from .git_docs import check_setup
 
@@ -777,7 +1171,7 @@ def _snapshot(root: Path, runtime: Runtime, bundle: Path | None, request: Path |
         "inspector": {"python": runtime.python, "package": str(runtime.package), "version": runtime.version},
         "recovery": recovery, "records": records, "shared_pair": shared, "bundle": release,
         "request": requested, "profile": technical, "materials": materials,
-        "git": events, "codex": client,
+        "git": events, "codex": client, **extra,
     }
 
 
@@ -830,7 +1224,7 @@ def _automatic_coverage(evidence: dict, paths: dict) -> dict:
                       "This comparison grants no authority and cannot establish enforcement."}
 
 
-def _examples(report: dict, binding: str | None) -> dict:
+def _examples(report: dict, binding: str | None, *, upgrade: dict | None = None) -> dict:
     """Keep private example text out of the output, even for historical reports."""
     if (set(report) != {"version", "binding", "events"} or not is_digest(report["binding"])
             or not isinstance(report["events"], list)):
@@ -841,8 +1235,11 @@ def _examples(report: dict, binding: str | None) -> dict:
         if not isinstance(event, dict) or set(event) != _EVENT_FIELDS:
             raise ValueError
         item = event["item"]
-        if (not isinstance(item, str) or (item not in (*EVENTS, *_CLIENT_ITEMS)
-                and not re.fullmatch("registration:[0-9a-f]{64}", item))
+        if upgrade is not None and item == "codex":
+            item = "ai_docs"
+            event = {**event, "item": item}
+        if (not isinstance(item, str) or (item not in upgrade if upgrade is not None else
+                item not in (*EVENTS, *_CLIENT_ITEMS) and not re.fullmatch("registration:[0-9a-f]{64}", item))
                 or event["process"] not in ("existing", "fresh")
                 or event["invocation"] not in ("automatic", "explicit")
                 or not isinstance(event["example"], str) or not event["example"].strip()
@@ -853,7 +1250,7 @@ def _examples(report: dict, binding: str | None) -> dict:
                 or event["elapsed_ms"] > event["total_ms"]):
             raise ValueError
         timeout = event["timeout_ms"]
-        if item in EVENTS:
+        if (not upgrade[item]["client"] if upgrade is not None else item in EVENTS):
             if any(event[k] is not None for k in ("enabled", "trusted", "timeout_ms")):
                 raise ValueError
         elif (any(event[k] is not None and type(event[k]) is not bool for k in ("enabled", "trusted"))
@@ -948,7 +1345,8 @@ def _paths(facts: dict) -> dict:
             path["next"] = assignment["next"]
         elif not row.get("synchronous") or not timeout:
             path["next"] = "Review the synchronous command, matcher and positive client timeout."
-        elif assignment and timeout <= assignment["budget_seconds"]:
+        elif assignment and timeout <= row.get("provider", {}).get(
+                "read_budget_seconds", assignment["budget_seconds"]):
             path["next"] = "Review the outer client timeout. Allow for the full preflight budget and startup."
         elif row["availability"] != "files present":
             path["next"] = row.get("provider", row)["next"]
@@ -1115,6 +1513,464 @@ def _evidence(observation: tuple[dict, File | None] | None, binding: str | None,
     except _UNAVAILABLE:
         evidence.update(state="unknown", next="Check the observation format and exact client definition.")
     return evidence
+
+
+def upgrade_requirements(path: Path | None) -> dict:
+    """Read the operator's independent inventory. Keep case text and decision references private."""
+    if path is None:
+        return {"specified": False, "roles": [], "cases": [], "alternatives": {}}
+    data = _json(read(path))
+    _versioned(data)
+    if (set(data) - {"version", "roles", "cases", "alternatives", "owners"} or not isinstance(data.get("roles"), list)
+            or not isinstance(data.get("owners", {}), dict)
+            or not isinstance(data.get("cases"), list) or not isinstance(data.get("alternatives", []), list)):
+        raise Refusal("Supply project roles, behavior cases and optional alternative decisions.")
+
+    def role(item):
+        if not isinstance(item, str) or not item.strip() or item != item.strip() or not item.isprintable():
+            raise Refusal("Give each required upgrade role a nonempty name.")
+        return "ai_docs" if item == "codex" else item
+
+    roles = list(map(role, data["roles"]))
+    if len(roles) != len(set(roles)):
+        raise Refusal("Resolve duplicate required roles.")
+    cases, seen = [], set()
+    for case in data["cases"]:
+        if (not isinstance(case, dict) or set(case) != {"item", "example", "outcome", "effect"}
+                or not isinstance(case["example"], str) or not case["example"].strip()
+                or (case["outcome"], case["effect"]) not in (
+                    ("allowed", "applied"), ("refused", "prevented"), ("invoked", "visible"))):
+            raise Refusal("Give each upgrade case an item, example, expected decision and actual effect.")
+        item, example = role(case["item"]), content_digest(case["example"])
+        if (item, example) in seen:
+            raise Refusal("Resolve duplicate or conflicting expectations for one example.")
+        seen.add((item, example))
+        cases.append({"item": item, "example_id": example, "outcome": case["outcome"], "effect": case["effect"]})
+    alternatives = {}
+    for decision in data.get("alternatives", []):
+        if (not isinstance(decision, dict) or set(decision) != {"item", "binding", "owner", "decision"}
+                or not is_digest(decision["binding"]) or any(not isinstance(decision[key], str)
+                    or not decision[key].strip() for key in ("owner", "decision"))):
+            raise Refusal("Identify the owner, applicable decision, item and exact alternative binding.")
+        item = role(decision["item"])
+        if item in alternatives:
+            raise Refusal("Resolve competing alternative decisions before upgrading.")
+        if item in EVENTS and (item not in roles
+                               or data.get("owners", {}).get(item, decision["owner"]) != decision["owner"]):
+            raise Refusal("Declare the selected project Git role and reconcile its decision owner.")
+        alternatives[item] = {"binding": decision["binding"], "decision_sha256": content_digest(decision)}
+    owners = {}
+    for key, owner in data.get("owners", {}).items():
+        item = role(key)
+        if item in owners or not isinstance(owner, str) or not owner.strip():
+            raise Refusal("Identify one responsible owner for each independent client registration.")
+        owners[item] = content_digest(owner)
+    return {"specified": True, "roles": roles, "cases": cases, "alternatives": alternatives, "owners": owners}
+
+
+def _upgrade_roles(facts: dict, requirements: dict) -> dict:
+    """Union independent requirements, recorded choices, live profile and effective registrations."""
+    kit, profile, request = facts["bundle"], facts["profile"], facts["request"]
+    records, shared = facts["records"], facts["shared_pair"]
+    client = facts["codex"]
+    # The independent inventory survives a missing registration. Conversely
+    # a slot being probed by Checkout.discover does not select that event.
+    required = {"cli", "method", *requirements["roles"], *requirements["alternatives"],
+                *requirements.get("owners", {}), *(case["item"] for case in requirements["cases"]),
+                *records, *profile.get("handlers", {}), *request.get("handlers", {})}
+    required.update(key for key in facts["materials"] if key != "license")
+    if shared.get("selected_here") is True:
+        # Both physical slots are inseparable for a member of a shared pair.
+        required.update(EVENTS)
+    if (request.get("handlers") or request.get("codex")
+            or profile.get("selection") != "none" or "profile" in records):
+        required.add("profile")
+    if facts["notice"]["state"] == "required":
+        required.add("license")
+    if request.get("codex") or "codex" in required:
+        required.discard("codex")
+        required.add("ai_docs")
+        if "Stop" in kit.get("client_events", ()):
+            required.add("Stop")
+    if (facts["pre-push"]["state"] != "absent" or "send" in profile.get("pre_action", {})
+            or "send" in request.get("pre_action", {})):
+        required.add("pre-push")
+    if client.get("preflight", {}).get("state") == "locally bound":
+        required.add("preflight")
+    commands = facts.get("commands", {})
+    required.update(item for item, command in commands.items() if command["path"])
+    linked = {f"worktree:{key}:{event}": (member, event)
+              for key, member in facts.get("linked", {}).get("members", {}).items() for event in EVENTS}
+    # The common launcher dispatches a different decision in a selected
+    # linked checkout. A successful send in its owning checkout proves neither.
+    senders = dict(facts.get("linked", {}).get("members", {}))
+    here = facts["checkout"]
+    if "send" in profile.get("pre_action", {}) and facts["pre-push"].get("owner") != here["root"]:
+        senders[content_digest([here["root"], here["git_dir"]])] = {
+            "root": here["root"], "profile": profile, "setup": profile.get("working_setup_gaps") == []}
+    for key, member in senders.items():
+        if ("send" in member["profile"].get("pre_action", {})
+                and member["root"] != facts["pre-push"].get("owner")):
+            linked[f"worktree:{key}:pre-push"] = (member, "pre-push")
+            required.add("pre-push")
+    required.update(linked)
+    groups = {}
+    for row in client["registrations"]:
+        item = row.get("item") or "registration:" + content_digest(
+            [row["event"], row["source"], row["definition_sha256"]])
+        item = "ai_docs" if item == "codex" else item
+        required.add(item)
+        groups.setdefault(item, []).append(row)
+
+    def matches(provider):
+        return (provider.get("availability") == "files present" and provider.get("matches_wheel") is True
+                and provider.get("version") == kit.get("version"))
+
+    def recorded(row, owner):
+        return (row.get("owner") == owner and row.get("phase") == "installed"
+                and row.get("outcome") == "installed" and row.get("manifest_sha256") == kit.get("manifest_sha256")
+                and (row.get("version"), row.get("revision")) == (kit.get("version"), kit.get("revision")))
+
+    roles = {}
+    for item in sorted(required):
+        record = records.get(item, {})
+        current = alternative = False
+        provider = {}
+        evidence = None
+        project_binding = None
+        owner = record.get("owner", "unknown")
+        timeout = None
+        is_client = item in groups or item in ("ai_docs", "Stop", "SessionStart", "preflight")
+        action = "Ask the project owner to identify and restore this required role."
+        if item == "cli":
+            provider = evidence = facts["cli"]
+            entry = provider["entry"]
+            current = (matches(provider) and entry["version"] == kit.get("version")
+                       and Path(entry["module"]) == Path(provider["package"]) / "obtain.py")
+            action = "Invoke the verified target installation's graphvon-obtain and recheck the actual entry."
+        elif item in commands:
+            provider = evidence = commands[item]
+            current = matches(provider)
+            action = "Have the command owner verify the exported launcher and target interpreter on PATH."
+        elif item in linked:
+            member, event = linked[item]
+            if event == "pre-push":
+                push = facts["pre-push"]
+                provider, evidence = push.get("provider", {}), [member, push]
+                owner = push.get("owner", "unknown")
+                current = member["setup"] and push["state"] == "active" and matches(provider)
+                action = "Check this worktree's send authority and observe its own outgoing updates."
+            else:
+                row = member["events"][event]
+                provider, evidence = row.get("provider", {}), member
+                owner = shared["records"].get(event, {}).get("owner", "unknown")
+                current = (member["setup"] and row["role"] == "selected" and row["executable"]
+                           and provider.get("shared_launcher") is True and matches(provider)
+                           and recorded(shared["records"].get(event, {}), "graphvon"))
+                action = "Verify the selected neighboring profile and observe its own Git index and message."
+        elif item == "profile":
+            evidence = [profile, record]
+            current = (recorded(record, "graphvon") and profile["selection"] == "selected"
+                       and profile.get("working_setup_gaps") == [] and profile.get("request_differences") == []
+                       and record.get("local", {}).get("sha256") == profile.get("sha256"))
+            action = "Reconcile the checkout's active profile, selection, working inputs and recovery journal."
+        elif item in EVENTS:
+            event = facts["git"][item]
+            provider = event.get("provider", {})
+            if provider.get("shared_launcher"):
+                record = shared["records"].get(item, {})
+                action = "Coordinate all members with --target-shared-python, --shared-owner and --coordinated."
+            else:
+                action = "Restore the effective Git slot and the selected target executor with its owner."
+            selected = request.get("handlers", {})
+            spec = selected.get(item)
+            evidence = [event, record, spec]
+            owner = event["ownership"]
+            bound = (item in selected and event["role"] == "selected" and event["executable"]
+                     and event.get("matches_profile") is True
+                     and record.get("local", {}).get("path") == event["path"]
+                     and record.get("local", {}).get("instance") == event.get("instance"))
+            current = (bound and spec is None and recorded(record, "graphvon") and owner == "graphvon"
+                       and matches(provider)
+                       and (not provider.get("shared_launcher") or shared["selected_here"] is True))
+            if spec is not None:
+                key = event.get("project_binding")
+                if (bound and is_digest(key) and event.get("matches_request") is True
+                        and event.get("sha256") == spec["sha256"] and owner == "project"
+                        and "python" not in provider and not provider.get("shared_launcher")):
+                    # A valid original record can supply the binding for an
+                    # owner's proposal. Only the target record can settle it.
+                    project_binding = key
+                    alternative = recorded(record, "project")
+                action = "Preserve the project handler. Verify the selected path, executable and owner decision."
+            elif item not in selected:
+                action = "Reconcile this required event with the retained project selection before changing a slot."
+        elif item == "pre-push":
+            evidence = facts[item]
+            provider = evidence.get("provider", {})
+            current = evidence["state"] == "active" and matches(provider)
+            owner = evidence.get("owner", "unknown")
+            action = ("Review the active policy with its owner and repeat with --push-owner and --coordinated."
+                      if evidence["state"] == "active" else evidence["next"])
+        elif is_client:
+            rows = groups.get(item, [])
+            evidence = rows
+            action = "Review this exact registration and its provider in every client scope, then verify /hooks."
+            if len(rows) == 1:
+                row, = rows
+                provider = row.get("provider", {})
+                owner = row["ownership"]
+                timeout = row.get("timeout_seconds")
+                ready = bool(timeout and row.get("synchronous"))
+                if item in ("preflight", "SessionStart"):
+                    assignment = client.get("preflight", {})
+                    ready = (ready and assignment.get("state") == "locally bound"
+                             and timeout > provider.get("read_budget_seconds", assignment.get("budget_seconds", 0)))
+                    evidence = [row, assignment]
+                    if not ready:
+                        action = "Check the assignment, session registration and outer timeout with the client owner."
+                if item == "Stop":
+                    completion = client.get("completion", {})
+                    ready = ready and completion.get("configuration") == "configured"
+                    evidence = [row, completion]
+                    if not ready:
+                        action = "Review completion inputs and observe an actual Stop continuation."
+                if owner != "graphvon" and item in requirements.get("owners", {}):
+                    owner = "operator identified"
+                current = ready and matches(provider) and owner in ("graphvon", "operator identified")
+                if ready and matches(provider) and not current:
+                    action = "Identify the responsible registration owner in --requirements and confirm the loaded hook."
+                alternative = (ready and row.get("review") in ("equivalent", "independent")
+                               and "launcher_sha256" in provider and "python" not in provider)
+            elif len(rows) > 1:
+                action = "Resolve overlapping registrations with the client owner and inspect each scope again."
+        elif item in facts["materials"]:
+            material = facts["materials"][item]
+            evidence = [material, record]
+            present = (material.get("state") == "present" and material.get("matches_request") is not False
+                       and record.get("local", {}).get("instance") == material.get("instance")
+                       and "requested_file" not in material)
+            current = (present and recorded(record, owner) and owner in ("project", "graphvon")
+                       and material.get("sha256") == material.get("offered_sha256"))
+            alternative = present and item != "license" and recorded(record, "project") and not current
+            action = "Preserve the local file. Review the selected path, offered content and project decision."
+            if item == "license":
+                current = current and facts["notice"]["target_checked"]
+                evidence = [*evidence, facts["notice"]]
+                action = facts["notice"]["next"]
+        identity = project_binding or content_digest([facts["checkout"], kit.get("manifest_sha256"), item, evidence])
+        decision = requirements["alternatives"].get(item)
+        accepted = bool(alternative and decision and decision["binding"] == identity)
+        if alternative and not accepted:
+            action = "Keep the project copy. Obtain the owner's decision for this exact binding and test it."
+        roles[item] = {
+            "state": "target" if current else "alternative pending" if alternative else "pending",
+            "owner": owner, "version": provider.get("version") if provider else record.get("version"),
+            "event": groups[item][0]["event"] if item in groups else linked[item][1] if item in linked else item,
+            "provider": provider.get("python"), "binding": identity, "client": is_client,
+            "timeout_seconds": timeout, "matches_target": current, "decision_applies": accepted,
+            "expected_sha256": identity if current or accepted else None,
+            "next": "Observe the required behavior in both processes." if current or accepted else action,
+        }
+        if item in linked:
+            roles[item]["worktree"] = linked[item][0]["root"]
+        if (evidence is None or is_client and not evidence
+                or item == "pre-push" and facts[item]["state"] == "absent"
+                or item in facts["materials"] and facts["materials"][item].get("state") == "absent"
+                or item in EVENTS and facts["git"][item]["state"] == "absent"
+                or item in commands and not commands[item].get("path")):
+            roles[item]["state"] = "missing"
+    return roles
+
+
+def _upgrade_coverage(roles: dict, requirements: dict, examples: list[dict]) -> list[dict]:
+    """Compare expectations from a separate input, including cases absent from both processes."""
+    automatic = {(row["item"], row["process"], row["example_id"]): row
+                 for row in examples if row["invocation"] == "automatic"}
+    gaps = []
+    for item, role in roles.items():
+        cases = [case for case in requirements["cases"] if case["item"] == item]
+        behavior = (role["client"] or item in ("cli", *EVENTS, "pre-push")
+                    or item.startswith(("skill:", "cli:", "worktree:"))
+                    or role["decision_applies"] or item in requirements["roles"])
+        # A selected ordinary template may only need to be present.
+        # Require actual use for a declared role, case or accepted substitute.
+        role["requires_observation"] = bool(behavior or cases)
+        missing = []
+        event_type = role.get("event", item)
+        decision = event_type in (*EVENTS, "pre-push", "PreToolUse", "preflight", "ai_docs")
+        material_alternative = role["decision_applies"] and item.startswith(("template:", "skill:"))
+        if decision:
+            for outcome, effect in (("allowed", "applied"), ("refused", "prevented")):
+                if not any((case["outcome"], case["effect"]) == (outcome, effect) for case in cases):
+                    missing.extend({"item": item, "process": process, "outcome": outcome, "effect": effect,
+                                    "reason": "Declare and observe both decision outcomes for this handler."}
+                                   for process in ("existing", "fresh"))
+        elif (item == "method" or material_alternative) and role["requires_observation"] and not any(
+                (case["outcome"], case["effect"]) in (("invoked", "visible"), ("allowed", "applied"))
+                for case in cases):
+            # The loop below verifies every declared case in both processes.
+            # A refusal alone cannot demonstrate use of the method or an approved alternative.
+            missing.extend({"item": item, "process": process,
+                            "reason": f"Declare and observe {item} use as invoked/visible or allowed/applied."}
+                           for process in ("existing", "fresh"))
+        elif not cases and behavior:
+            missing.append({"item": item, "reason": "Define an applicable behavior case in --requirements."})
+        for case in cases:
+            for process in ("existing", "fresh"):
+                event = automatic.pop((item, process, case["example_id"]), None)
+                reason = None
+                if not event:
+                    reason = "Observe the automatic event in this process."
+                elif not role["expected_sha256"] or event["loaded_sha256"] != role["expected_sha256"]:
+                    reason = "Reconcile the loaded provider and the selected binding."
+                elif role["client"] and (event["trusted"] is not True or event["enabled"] is not True
+                        or not event["timeout_ms"] or event["timeout_ms"] != role["timeout_seconds"] * 1000
+                        or event["elapsed_ms"] >= event["timeout_ms"]):
+                    reason = "Check trust, activation and the loaded timeout with the client operator."
+                elif (event["outcome"], event["effect"]) != (case["outcome"], case["effect"]):
+                    reason = "Resolve the different decision or actual effect and repeat this example."
+                elif event_type in ("Stop", "SessionStart") and event["effect"] != "visible":
+                    reason = "Observe the visible continuation or startup context. This event cannot prove prevention."
+                elif decision and event["outcome"] == "invoked":
+                    reason = "Verify a handler decision and its effect, beyond invocation."
+                if reason:
+                    missing.append({**case, "process": process, "reason": reason})
+        gaps.extend(missing)
+        role["observed"] = bool(cases) and not missing
+        if role["decision_applies"] and role["observed"]:
+            role["state"] = "approved exception"
+        if role["observed"] and role["expected_sha256"]:
+            role["next"] = "Keep both observations with the current release and exact role binding."
+        elif missing and role["expected_sha256"]:
+            role["next"] = missing[0]["reason"]
+        elif not behavior and not cases and role["matches_target"]:
+            role["next"] = "Retain the verified selection and project material."
+    for item, process, example in automatic:
+        gaps.append({"item": item, "process": process, "example_id": example,
+                     "reason": "Reconcile this extra automatic observation with the independent requirements."})
+    return gaps
+
+
+def _unselected_git_conflicts(facts: dict) -> dict[str, str]:
+    """An enabled Git slot may fire even though the selection does not claim it."""
+    selected = facts["request"].get("handlers", {})
+    shared = facts["shared_pair"]
+    result = {}
+    for key, slot in facts["git"].items():
+        if key in selected:
+            continue
+        if slot["state"] == "unknown":
+            result[key] = "Have the Git owner identify this unreadable slot. Preserve the current selection."
+            continue
+        if not slot["executable"]:
+            continue
+        provider = slot.get("provider", {})
+        if "python" not in provider:
+            if slot.get("unresolved_graphvon_command"):
+                result[key] = "Have the Git owner identify this ambiguous command before an affected change."
+            continue  # An unrelated executable alone does not select Graphvon.
+        # These roles require positive evidence from the existing Git
+        # reader. An interrupted transition is never proof of inactivity.
+        ready = provider.get("availability") == "files present" and provider.get("matches_wheel") is True
+        if (slot["role"] == "inactive shared hook" and provider.get("shared_launcher")
+                and shared.get("selected_here") is False and slot["ownership"] == "graphvon"
+                and shared["recovery"].get("state") == "present"
+                and shared["recovery"].get("phase") == "installed" and facts["linked"]["complete"]):
+            # An older pair may be valid for its own members. Their actual
+            # target versions and decisions are checked on separate roles.
+            members = facts["linked"]["members"]
+            if ready or (provider.get("availability") == "provider mismatch"
+                         and provider.get("version") == shared["records"][key]["version"]
+                         and members and all(m["setup"] for m in members.values())):
+                continue
+        if (ready and slot["role"] == "inactive inherited hook"
+                and not provider.get("shared_launcher")):
+            continue
+        result[key] = ("Git can invoke this Graphvon launcher outside the selection. Preserve it and "
+                       "have its owner reconcile the effective slot before the affected change.")
+    return result
+
+
+def upgrade_report(root: Path, runtime: Runtime, bundle: Path, profile: Path, settings: Path | None,
+                   requirements: dict, observations: Path | None, entry: dict) -> dict:
+    """Compare one release with all observed consumers without activating any client or hook."""
+    def snapshot():
+        return _snapshot(root, runtime, bundle, profile, None, settings, upgrade_entry=entry)
+
+    facts = snapshot()
+    observation = _file(observations) if observations else None
+    if facts != snapshot() or observations and observation != _file(observations):
+        return {"status": "unsettled", "binding": None, "complete": False,
+                "notice": {"state": "unknown", "recorded": None, "file": "unknown", "target_checked": False,
+                           "reason": "Inputs changed during inspection.",
+                           "next": "Wait for the writer and inspect the original selection again."}}
+    notice = _notice_scope(facts, requirements)
+    facts = {**facts, "notice": notice}
+    roles = _upgrade_roles(facts, requirements)
+    binding = content_digest(["project upgrade", facts, requirements])
+    pending = {}
+    if not facts["linked"]["complete"]:
+        pending["worktrees"] = "Reconcile every selected shared profile with the registered worktree inventory."
+    if not requirements["specified"] or not requirements["roles"]:
+        pending["requirements"] = "Supply the operator's independent roles and expected cases with --requirements."
+    client = facts["codex"]
+    if (not isinstance(client["inventory"], dict) or client["inventory"]["state"] != "present"
+            or any(info["state"] != "present" and not (scope in ("project", "user") and info["state"] == "absent")
+                   for scope, info in client["sources"].items())):
+        pending["inventory"] = "Declare all applicable sources with --codex-settings and reconcile missing scopes."
+    if facts["request"]["state"] != "specified" or facts["recovery"]["state"] != "present":
+        pending["selection"] = "Reconcile the retained selection and finish any interrupted local adoption."
+    events = []
+    if observation:
+        try:
+            report = _json(observation[1])
+            if type(report.get("version")) is not int or report["version"] != 2:
+                raise ValueError
+            observed = _examples(report, binding, upgrade=roles)
+            if observed["state"] != "reported":
+                pending["observations"] = "Repeat the examples for this release, selection and role inventory."
+            else:
+                events = observed["events"]
+        except _UNAVAILABLE:
+            pending["observations"] = "Check the version 2 observation format and each item against this inventory."
+    gaps = _upgrade_coverage(roles, requirements, events)
+    pending.update({item: row["next"] for item, row in roles.items()
+                    if row["state"] not in ("target", "approved exception")})
+    exceptions = sorted(item for item, row in roles.items() if row["state"] == "approved exception")
+    # Keep discovery distinct from an obligation or a grant to change
+    # a slot. Missing required handlers remain in roles and pending.
+    if not notice["target_checked"]:
+        if notice["state"] == "not selected":
+            pending.setdefault("selection", notice["next"])
+        else:
+            pending["license"] = notice["next"]
+    conflicts = _unselected_git_conflicts(facts)
+    pending.update(conflicts)
+    git_scope = {
+        "declared": sorted(set(EVENTS).intersection(requirements["roles"])),
+        "selected": sorted(facts["request"].get("handlers", {})),
+        "profile": sorted(facts["profile"].get("handlers", {})),
+        "journal": sorted(set(EVENTS).intersection(facts["records"])),
+        "shared_member": facts["shared_pair"]["selected_here"],
+        "shared_state": facts["shared_pair"]["recovery"]["state"],
+        "shared_phase": facts["shared_pair"]["recovery"].get("phase"),
+        "shared_complete": facts["linked"]["complete"],
+        "conflicts": conflicts,
+        "required": sorted(set(EVENTS).intersection(roles)),
+        "unselected": {key: {"state": observed["state"], "ownership": observed["ownership"],
+                             "role": observed["role"]}
+                       for key, observed in facts["git"].items() if key not in roles},
+    }
+    complete = not pending and not gaps
+    return {"status": ("upgrade pending" if not complete else
+                       "verified with exceptions" if exceptions else "upgrade verified"),
+            "binding": binding, "complete": complete, "roles": roles, "pending": pending,
+            "coverage_gaps": gaps, "exceptions": exceptions,
+            "git_scope": git_scope, "notice": notice, "same_attempt_verified": None,
+            "limits": "Operator-reported automatic effects for these examples only. Confirm the independent "
+                      "inventory and owner decisions separately. Matching text and process labels do not "
+                      "identify one attempt or verify its recipient effect. No trust or authority granted."}
 
 
 def inspect_checkout(root: Path, runtime: Runtime, *, bundle: Path | None = None,

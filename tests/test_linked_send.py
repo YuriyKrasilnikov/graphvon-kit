@@ -191,6 +191,62 @@ class LinkedSendTests(unittest.TestCase):
                 "fixture", str(self.receiver), stream,
             )
 
+    def interrupted_transfer(self, destination):
+        target = self.scratch / "new installation/bin/python"
+        plan = push_installation.plan_transfer(self.owner, self.common, self.common, target)
+        real_change = adoption_state._change
+
+        def lost_reply(path, *args, **kwargs):
+            result = real_change(path, *args, **kwargs)
+            if path == destination:
+                raise InterruptedError
+            return result
+
+        with (adoption_state.writer(self.common), patch.object(adoption_state, "_change", lost_reply),
+              self.assertRaises(InterruptedError)):
+            push_installation.transfer(self.common, plan, recheck=lambda: None)
+        return plan
+
+    def check_mode_after_lost_reply(self, destination, changed_mode):
+        plan = self.interrupted_transfer(destination)
+        destination.chmod(changed_mode)
+        paths = (self.common / "hooks/pre-push", self.common / "graphvon/push-binding.json", self.policy_file)
+        before = [adoption_state.read(path) for path in paths]
+        with adoption_state.writer(self.common), self.assertRaises(Refusal):
+            push_installation.transfer(self.common, plan, recheck=lambda: None)
+        for path, expected in zip(paths, before):
+            self.assertTrue(adoption_state.same_file(adoption_state.read(path), expected))
+
+    def test_lost_launcher_reply_does_not_accept_mode_change(self):
+        self.check_mode_after_lost_reply(self.common / "hooks/pre-push", 0o740)
+
+    def test_lost_binding_reply_does_not_accept_mode_change(self):
+        self.check_mode_after_lost_reply(self.common / "graphvon/push-binding.json", 0o640)
+
+    def test_transfer_resumes_only_the_missing_effect_and_preserves_policy(self):
+        hook = self.common / "hooks/pre-push"
+        binding = self.common / "graphvon/push-binding.json"
+        before = json.loads(binding.read_bytes())
+        policy = adoption_state.read(self.policy_file)
+        plan = self.interrupted_transfer(hook)
+        installed = adoption_state.read(hook)
+        with adoption_state.writer(self.common):
+            push_installation.transfer(self.common, plan, recheck=lambda: None)
+            published = adoption_state.read(binding)
+            push_installation.transfer(self.common, plan, recheck=lambda: None)
+        self.assertTrue(adoption_state.same_file(installed, adoption_state.read(hook)))
+        self.assertTrue(adoption_state.same_file(published, adoption_state.read(binding)))
+        self.assertTrue(adoption_state.same_file(policy, adoption_state.read(self.policy_file)))
+        self.assertEqual(json.loads(published.data), {**before, "launcher_sha256": sha(installed.data)})
+
+    def test_transfer_cannot_rebind_a_changed_policy_after_interruption(self):
+        plan = self.interrupted_transfer(self.common / "hooks/pre-push")
+        self.policy_file.write_text(json.dumps({**self.policy, "owner": "Another owner"}))
+        before = adoption_state.read(self.common / "graphvon/push-binding.json")
+        with adoption_state.writer(self.common), self.assertRaises(Refusal):
+            push_installation.transfer(self.common, plan, recheck=lambda: None)
+        self.assertTrue(adoption_state.same_file(before, adoption_state.read(self.common / "graphvon/push-binding.json")))
+
     def test_missing_stale_and_withdrawn_approval_refuse_then_retry(self):
         self.select()
         self.send("unavailable")

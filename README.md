@@ -2,19 +2,19 @@
 
 Graphvon helps a team turn a request into a task, choose checks and leave a result another contributor can verify. A new project can try the starter practices. An established project can fill one gap and keep its working checks.
 
-Use `--stable 0.6.0` for this version. A bare `--stable` can select a later release. All seven previews through 0.5.2 retain their original tags and channels. Installing a new launcher leaves each project's release selection in place.
+Use `--stable 0.6.1` for this release once the publisher confirms the tag and all three files. A bare `--stable` can select a later release. Version 0.6.0 remains stable. All seven previews through 0.5.2 retain their original tags and channels. Installing a new launcher leaves each project's release selection in place.
 
 - **New project** — [Preview the installation](#installation) and see a Git check refuse an incomplete change.
-- **Existing installation** — [Check the update and return path](#switch-a-pinned-checkout) before changing the project.
+- **Existing installation** — [Switch a pinned checkout](#switch-a-pinned-checkout) or [review all selected providers](release/README.md#upgrade-the-selected-project).
 - **Returning contributor** — [Resume from a user outcome](.agents/skills/graphvon-documentation/SKILL.md#resume-from-a-user-outcome) to find the current decision, last confirmed effect and next permitted step.
 
 ## Installation
 
 Start in a local Linux Git project with one worktree and free default hook slots. Use Bash, Git with `git hook run`, tar, sha256sum, cmp, Python 3.11 or later and uv. Have authenticated GitHub CLI read access for downloads and a trusted source of compatible PyYAML wheels. Check the [storage and coordination requirements](release/README.md#check-storage-and-coordinate-writers). No Graphvon source checkout or global installation is required.
 
-1. Open the release record for `v0.6.0` in `YuriyKrasilnikov/graphvon-kit`. Stop if the record or required files are unavailable. Follow [Bootstrap an exact stable release with standard tools](release/README.md#bootstrap-an-exact-stable-release-with-standard-tools). GitHub source snapshots omit the built wheel.
+1. Open the release record for `v0.6.1` in `YuriyKrasilnikov/graphvon-kit`. Stop if the record or required files are unavailable. Follow [Bootstrap an exact stable release with standard tools](release/README.md#bootstrap-an-exact-stable-release-with-standard-tools). GitHub source snapshots omit the built wheel.
 2. [Save the REST release record](release/README.md#save-the-rest-release-record) at a fresh absolute path in the initial download directory. Keep the full `gh api` response. The `gh release view --json` display cannot supply `--record`. Check the publisher, `tag_name`, assets and **Verified inputs**. Both `draft` and `prerelease` must be false.
-3. Download `graphvon-0.6.0.tar`, `graphvon-0.6.0.tar.sha256` and `graphvon-0.6.0-py3-none-any.whl`. Compare the checksum and tar with **Archive SHA-256** before extraction. Check the manifest version, full **Source revision** and every listed file. Verify the separate launcher wheel and the wheel in the archive against **Wheel SHA-256**. Use `cmp` to confirm the two wheels match byte for byte. Stop on any mismatch.
+3. Download `graphvon-0.6.1.tar`, `graphvon-0.6.1.tar.sha256` and `graphvon-0.6.1-py3-none-any.whl`. Compare the checksum and tar with **Archive SHA-256** before extraction. Check the manifest version, full **Source revision** and every listed file. Verify the separate launcher wheel and the wheel in the archive against **Wheel SHA-256**. Use `cmp` to confirm the two wheels match byte for byte. Stop on any mismatch.
 4. Set `python_executable` to the chosen Python, `wheel` to the verified launcher wheel and `record` to the saved REST file. Set `supply` to the directory with the tar, checksum and compatible dependency wheels. Use absolute paths.
 
 From the receiving Git root, [launch the trusted wheel](release/README.md#launch-the-trusted-wheel-without-a-global-installation) to preview the starter.
@@ -23,7 +23,7 @@ From the receiving Git root, [launch the trusted wheel](release/README.md#launch
 UV_FIND_LINKS="$supply" UV_NO_INDEX=1 \
   uv tool run --offline --no-config --no-python-downloads \
     --python "$python_executable" --from "$wheel" \
-    graphvon-obtain --stable 0.6.0 --starter \
+    graphvon-obtain --stable 0.6.1 --starter \
     --record "$record" --offline "$supply"
 ```
 
@@ -52,7 +52,7 @@ Use the project's requirements, decisions and working checks. The [method starte
 An analyst needs an older report to show the same currency in preview and export. A plan that tests only newly saved files could pass every check and still lose the currency on the older report. Before reviewing the plan, use the original request and any approved changes to identify the result the analyst needs.
 
 1. Open the [saved-report example](docs/method/README.md#check-priorities-and-learn-from-a-missed-case) in the extracted archive. Save the version 1 examples as `order.json` and `state.json` in a private directory. Keep the owner's order separate from the plan.
-2. Use `graphvon-evidence` from a verified 0.6.0 installation. The starter leaves global commands unchanged. For a separate environment follow **Install and preview** in the archive guide, then use the absolute path to its `bin/graphvon-evidence`.
+2. Use `graphvon-evidence` from a verified 0.6.1 installation. The starter leaves global commands unchanged. For a separate environment follow **Install and preview** in the archive guide, then use the absolute path to its `bin/graphvon-evidence`.
 3. Run both commands separately from the example directory.
 
 ```bash
@@ -74,7 +74,7 @@ Start with the current requirement and decision. A recent summary may describe a
 
 Before delivery, [check the original outcome and recipient](docs/method/README.md#finish-each-issue-and-account-for-branches) against independently recovered obligations. The coordinator checks every criterion, including already closed Issues. Verify the result where the recipient uses it, especially the case the plan could have missed. Personal acceptance applies only when requested and remains separate.
 
-The caller must run [required completion](docs/method/README.md#required-completion-before-delivery) with version 2 inputs, current sources and policy, a separate delivery inventory and its approved digest. Use `require-completion --input …` and verify the caller honors a hold before acting. A successful legacy `completion` comparison is insufficient. Stop can request continuation after a message is visible. It cannot retract that message.
+The caller must run [required completion](docs/method/README.md#required-completion-before-delivery) with version 2 inputs, current sources and policy, a separate delivery inventory and its approved digest. Set `GRAPHVON_COMPLETION_INVENTORY` and `GRAPHVON_COMPLETION_INVENTORY_SHA256` to that inventory’s absolute path and approved digest. Set `completion_input` to the absolute path of the submission. Run `graphvon-evidence require-completion --input "$completion_input"` with the two inventory variables in its environment. Verify the caller honors a hold before acting. A successful legacy `completion` comparison is insufficient. Stop can request continuation after a message is visible. It cannot retract that message.
 
 ## Obtain a release for Git checks
 
@@ -82,34 +82,36 @@ Keep the launcher (`entry`), the receiving `project`, its selected `release` and
 
 When changing the user command, keep the trusted release record available through the final checks. For an offline `--global-tool` change with `--tool-wheel`, keep the verified wheel at the same absolute path as well. If selection is unconfirmed, the previous command may already have been replaced. Check `uv tool list` and the commands a fresh shell resolves. Restore verified inputs and preview again before retrying.
 
-For the examples below, use a verified 0.6.0 `graphvon-obtain` from a trusted environment or prefix each invocation with the same offline uv launcher shown above. Use the original Git root. Keep the cache outside the project, Git directory and private installation. A repeat must match the original checkout and selection. A different repository at the same path gets its own environment. Confirm the actual launcher and interpreter in a fresh shell.
+Choose `--switch` to move a checkout to one target. For a project-wide review, start with [Upgrade the selected project](release/README.md#upgrade-the-selected-project) and preview `--full-upgrade` with the project's requirements and client inventory. A checkout can use the target while a shared Git hook still uses an earlier interpreter. Review `pending`, `coverage_gaps` and any approved exceptions. Confirm the required actions in the current and fresh clients. In each client match the handlers’ decisions to the same attempt and its actual effect. Matching example names alone cannot establish this.
+
+For the examples below, use a verified 0.6.1 `graphvon-obtain` from a trusted environment or prefix each invocation with the same offline uv launcher shown above. Use the original Git root. Keep the cache outside the project, Git directory and private installation. A repeat must match the original checkout and selection. A different repository at the same path gets its own environment. Confirm the actual launcher and interpreter in a fresh shell.
 
 ### Switch a pinned checkout
 
-This example moves a pinned 0.5.2 project to 0.6.0 and back. Keep the original preview’s release record for the original preview. This route requires a settled version 2 adoption, one worktree, the supplied private Git pair, compatible materials, the same base Python and an unchanged selection. Use `record` and `supply` for the verified 0.6.0 target. Set `previous_record` and `previous_supply` to the trusted 0.5.2 record and supply directory. Retain its archive, manifest, interpreter, profile, dependency supply and recovery evidence.
+This example moves a pinned 0.5.2 project to 0.6.1 and back. It assumes a settled version 2 adoption, one worktree, the supplied private Git pair, compatible materials, the same base Python and an unchanged selection. Use `record` and `supply` for the verified 0.6.1 target. Set `previous_record` and `previous_supply` to the trusted 0.5.2 record and supply directory. Retain its archive, manifest, interpreter, profile, dependency supply and recovery evidence.
 
-For a **direct 0.5.2 installation without a pin**, skip the metadata command. To bring it under `graphvon-obtain` management, add the original `--from-bundle`, `--from-python`, `--from-record` and `--profile` inputs to the switch. Follow [Switch to 0.6.0 and return offline](release/README.md#switch-to-060-and-return-offline) for that route, active clients and shared worktrees. Include `--codex-settings` for active clients. For an existing common pair, keep its own `--shared-python` and `--shared-bundle` in both directions, including when a third release supplies the checks. Replacing it requires separate coordination with all consumers.
+For a **direct 0.5.2 installation without a pin**, skip the metadata command. To bring it under `graphvon-obtain` management, add the original `--from-bundle`, `--from-python`, `--from-record` and `--profile` inputs to the switch. Follow [Preview an ordered switch to 0.6.1](release/README.md#preview-an-ordered-switch-to-061) for that route, active clients and shared worktrees. Include `--codex-settings` for active clients. For an existing common pair, keep its own `--shared-python` and `--shared-bundle` in both directions, including when a third release supplies the checks. Replacing it requires separate coordination with all consumers.
 
 Pause other writers, Git events, client activity and worktree changes through verification. For the pinned example, run the commands separately. Stop on a refusal or unexpected identity.
 
 ```bash
-graphvon-obtain --check-update --stable 0.6.0 --record "$record" --offline "$supply"
-graphvon-obtain --switch --stable 0.6.0 --record "$record" --offline "$supply"
+graphvon-obtain --check-update --stable 0.6.1 --record "$record" --offline "$supply"
+graphvon-obtain --switch --stable 0.6.1 --record "$record" --offline "$supply"
 ```
 
-The first command compares metadata. Expect `channel change`. The second previews the switch.
+The first command compares metadata. For the 0.5.2 preview expect `channel change`. From a verified 0.6.0 stable pin the same request reports `newer`. The second command previews the switch.
 
-Review both releases, the proposed effects and each interpreter in `executors`. The 0.6.0 transition client handles both directions for 0.5.2 and 0.5.1. Each preview requires its own published archive and manifest. If access, reader content or a binding fails verification, keep the working selection. Restore the affected verified input with its owner and preview again. Do not loosen permissions to make two installations look alike.
+Review the source, target, `plan.migration_path`, file changes and each interpreter in `executors`. The 0.6.1 client checks the intervening states without installing the skipped releases. Keep that client for both directions. Each original release needs its own verified archive and manifest. If access, reader content or a binding fails verification, keep the working selection. Restore the affected verified input with its owner and preview again. Do not loosen permissions to make two installations look alike.
 
 Repeat the approved switch with `--coordinated` and type `switch` only for the reviewed plan. A `switched` report with `events: not observed` leaves both checks outstanding. In a fresh shell, use a reviewed index and set `message` to an approved message file's absolute path.
 
 ```bash
-graphvon-obtain --check-git --stable 0.6.0 --message "$message"
+graphvon-obtain --check-git --stable 0.6.1 --message "$message"
 ```
 
-This runs both supplied hooks through Git without staging or committing. Look for `observed` and both decisions. In a disposable copy, try rule violations with `--expect-pre-commit blocked --expect-commit-msg blocked`, then correct the inputs and retry. Use `warning` when the rule calls for it. Unreadable input, wrong bindings, missed handlers and execution failures leave the affected check unconfirmed. Repeat both events after interruption.
+This runs both supplied hooks through Git without staging or committing. Look for `observed` and both decisions. In a disposable copy, check each selected rule. With the default subject rule and no document rules, keep a valid index and use a readable message with no subject. Expect `--expect-pre-commit passed --expect-commit-msg blocked`. Expect both decisions to be `blocked` only if a readable staged document also violates a selected blocking rule. Correct the inputs and retry. Use `warning` when the rule calls for it. Unreadable input, wrong bindings, missed handlers and execution failures leave the affected check unconfirmed. Repeat both events after interruption.
 
-To return offline, keep the verified 0.6.0 launcher and preview the original pin. For an original 0.5.1 project, use its record and supply and select `--preview 0.5.1` in both commands below.
+To return offline, keep the verified 0.6.1 launcher and preview the original pin. If you started with 0.5.1 or 0.6.0, use that release's own record and supply and replace `--preview 0.5.2` in both commands below with `--preview 0.5.1` or `--stable 0.6.0` respectively.
 
 ```bash
 graphvon-obtain --switch --preview 0.5.2 --record "$previous_record" --offline "$previous_supply"
@@ -143,8 +145,8 @@ If the last shared withdrawal left a local profile after both hooks disappeared,
 
 ## Earlier previews
 
-- **0.5.0** — First switch to `--preview 0.5.1` with its trusted record and supply. Use the verified 0.6.0 `graphvon-obtain --switch` entry with PyYAML between 0.5.0 and 0.5.1 in both directions. The original 0.5.1 client requires matching reader modes. Check each step before proceeding. Keep all three installations and reverse the sequence for return.
-- **0.4.0 and 0.4.1** — For an original direct installation, [preview recovery on the same checkout path](release/README.md#recover-the-original-040-installation-in-place) with `--recover`, the original `--from-bundle`, `--from-python`, `--profile` and applicable `--codex-settings`. A separate approved `--accept-current PLAN --coordinated` request accepts reviewed current instances as new and retains earlier evidence.
+- **0.5.0** — For a 0.6.1 target, select it directly. For [a 0.6.0 target](release/README.md#switch-to-060-and-return-offline), first switch to `--preview 0.5.1` with its trusted record and supply. Use the verified 0.6.0 `graphvon-obtain --switch` entry with PyYAML between 0.5.0 and 0.5.1 in both directions. The original 0.5.1 client requires matching reader modes. Check each step before proceeding. Keep all three installations for that route and reverse the sequence for return.
+- **0.4.0 and 0.4.1** — For an original direct installation on the same path, first distinguish [a shared Git pair after a remount](release/README.md#recover-a-shared-git-pair-after-a-remount) from [a single profile](release/README.md#recover-the-original-040-installation-in-place). The shared procedure needs the 0.6.1 launcher, the original shared interpreter and every selected root. For a single profile use `--recover` with the original `--from-bundle`, `--from-python`, `--profile` and applicable `--codex-settings`. A separate approved `--accept-current PLAN --coordinated` request accepts reviewed current instances as new and retains earlier evidence.
 - **0.3.0** — Its wheel lacks `graphvon-obtain`. A newer verified command can select that published preview for a new checkout with `graphvon-obtain --preview 0.3.0 --git`. Use its verified record and supply offline or authenticated GitHub CLI read access online. Review before adding `--apply`. Follow the [pinned pair example](release/README.md#switch-the-pinned-git-pair-and-return) for its update and return.
 
 For compatible direct 0.3.0, 0.4.0 or 0.4.1 installations, preserve the original selection and inputs for return. Those versions cannot read additional project roles or a partial Git event selection. Keep `--recover` separate from a version switch.
@@ -173,9 +175,9 @@ For removal or restoration, keep the private installation and follow [Use the or
 
 ## Checkout inspection
 
-Graphvon 0.6.0 adds per-handler diagnostics to `inspect`. The published 0.2.0 preview uses the earlier `plan` and `verify` commands. Check each interpreter and its installed version before inspection.
+Graphvon 0.6.1 retains the per-handler diagnostics introduced in 0.6.0 for `inspect`. The published 0.2.0 preview uses the earlier `plan` and `verify` commands. Check each interpreter and its installed version before inspection.
 
-From the receiving Git root, set `venv` to the absolute path of a healthy 0.6.0 environment. The original bundle and interpreter can be missing.
+From the receiving Git root, set `venv` to the absolute path of a healthy 0.6.1 environment. The original bundle and interpreter can be missing.
 
 ```bash
 "$venv/bin/python" -I -B -m graphvon.adopt inspect
