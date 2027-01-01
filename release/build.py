@@ -126,10 +126,11 @@ def check_build_configuration(data):
     if config.get("build-system") != backend or "uv" in config["tool"]:
         raise ValueError("Review the changed build configuration in pyproject.toml before release")
     project = config["project"]
-    if (project.get("name") != "graphvon"
-            or not re.fullmatch(r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)",
-                                project.get("version", ""))):
-        raise ValueError("Expected graphvon and an exact three-part release version")
+    version = project.get("version")
+    part = r"(?:0|[1-9][0-9]*)"
+    if (project.get("name") != "graphvon" or not isinstance(version, str)
+            or not re.fullmatch(rf"{part}\.{part}\.{part}(?:(?:a|b|rc){part})?", version)):
+        raise ValueError("Expected graphvon and a three-part version with an optional numbered a, b or rc suffix")
     if (project.get("dynamic") or "license-files" in project or project.get("readme") != "README.md"
             or project.get("license") != {"file": PYTHON_NOTICE}):
         raise ValueError("Review the project metadata inputs in pyproject.toml before release")

@@ -62,6 +62,23 @@ from .contracts import Refusal, canonical_json, content_digest
 _COMMON = CORE | {"method.py", "transition.py"}
 _GIT = {*EVENTS, "profile"}
 
+VERSION = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
+
+
+def _version(tag: object, preview: bool) -> str:
+    suffix = r"(?:(?:a|b|rc)(?:0|[1-9][0-9]*))?" if preview else ""
+    if not isinstance(tag, str) or not re.fullmatch("v" + VERSION + suffix, tag):
+        raise Refusal("Unknown release tag or incompatible channel.")
+    return tag[1:]
+
+
+def _version_key(version: str) -> tuple[int, ...]:
+    """Order validated tags numerically, with a, b and rc before the plain version."""
+    base, *suffix = re.split("(a|b|rc)", version)
+    stage, number = suffix or ("", "0")
+    return (*map(int, base.split(".")), ("a", "b", "rc", "").index(stage), int(number))
+
+
 # The published 0.3.0 manifest binds the reviewed v2 entry format,
 # material choice calculation, wheel and companions. A version label
 # or an arbitrary implementation of that format cannot select this route.
@@ -80,6 +97,7 @@ DIRECT_050 = "2ebdeaff7fb44c711a27552abc2204bb484b9c7f2f62b98e867281dd0421fa6d"
 DIRECT_051 = "558e8c39b9da6484814d85526e1785c9c4a7d72d855155ff06bc546fe27e543b"
 DIRECT_052 = "e0536d76034e53a5ed9f79068a3bf2ba3479c2fd0195f60a2816b6ae5fbefc40"
 DIRECT_060 = "0b0cc67a0e2b4e322386b9a6c69eab3ac7a88f028a5c78565d2ef419af2d58bc"
+DIRECT_061 = "6f198c9f23ab9fa9c71430368e0109ecd2042adca45af36693dd3565d7f9925e"
 _PREVIEWS_FOR_060 = {DIRECT_051: "0.5.1", DIRECT_052: "0.5.2"}
 
 
@@ -100,6 +118,7 @@ _DIRECT = {
     "0.5.1": _Published(DIRECT_051, True, "3915e44923d3eee6a6d5fc67cfd0ea64e6e42399a1b58116ca192c2c657eacee"),
     "0.5.2": _Published(DIRECT_052, True, "6b153347a0ccba34abba8dc2f8e3897c20d29ca68ab43fbaa23c9fc5332dd440"),
     "0.6.0": _Published(DIRECT_060, False),
+    "0.6.1": _Published(DIRECT_061, False, "21aa16804bbe5daf8ceaba5b15a9fa9823b74df3dfd0b30e41a6808b9077657f"),
 }
 
 
@@ -148,26 +167,68 @@ _CONTRACTS = (
     _Contract("0.5.1", "0.5.2", _v2, _unchanged, _unchanged),
     _Contract("0.5.2", "0.6.0", _v2, _unchanged, _unchanged),
     _Contract("0.6.0", "0.6.1", _v2, _unchanged, _unchanged),
+    _Contract("0.6.1", "0.6.2", _v2, _unchanged, _unchanged),
 )
+
+# Only reviewed editions may share the target state. A suffix alone proves nothing.
+# Published origins, including earlier previews, still need their own _DIRECT entry.
+_PREVIEW_STATE = {
+    "0.6.2a1": "0.6.2",
+    "0.6.2b1": "0.6.2",
+    "0.6.2rc1": "0.6.2",
+}
 
 
 def _ordered_clients() -> list[str]:
     versions = [contract.version for contract in _CONTRACTS]
     if _FIRST_ORDERED_CLIENT not in versions or len(set(versions)) != len(versions):
         raise Refusal("Missing migration or ambiguous installation contracts.")
-    return versions[versions.index(_FIRST_ORDERED_CLIENT):]
+    clients = versions[versions.index(_FIRST_ORDERED_CLIENT):]
+    if any(key in versions for key in _PREVIEW_STATE):
+        raise Refusal("Ambiguous installation state for a preview client.")
+    return [*clients, *_PREVIEW_STATE]
+
+
+def _ordered_channel(version: str, preview: bool) -> bool:
+    """Check an ordered executable. Older numeric previews keep their original channels."""
+    return version in _ordered_clients() and preview is (version in _PREVIEW_STATE)
+
+
+def _ordered_reverse(source: str, target: str) -> bool:
+    """Pick the newer executable even if both editions use exactly one state."""
+    return _version_key(source) > _version_key(target)
 
 
 def _migration_path(source: str, target: str) -> tuple[_Contract, ...]:
-    """Resolve the complete path before converting even the first binding."""
+    """Return validated states, keeping supply identities in from/to.
+
+    Equal exact versions need no migration. Distinct compatible editions
+    still require a real handoff and one state check with no conversion.
+    """
     clients = _ordered_clients()
-    if source == target or (source not in clients and target not in clients):
+    if source == target:
+        return ()
+    if source not in clients and target not in clients:
+        if source in _PREVIEW_STATE.values() or target in _PREVIEW_STATE.values():
+            raise Refusal("Missing migration for a reviewed delivery state.")
+        if any(v is not None and not re.fullmatch(VERSION, v) for v in (source, target)):
+            raise Refusal("Unknown preview state. Confirm its state contract before switching.")
         return ()  # Existing two-kit protocols retain their own checks.
     versions = [contract.version for contract in _CONTRACTS]
-    if source not in versions or target not in versions:
-        raise Refusal("Unknown or ambiguous installation migration. Keep both verified supplies.")
-    start, end = versions.index(source), versions.index(target)
+    left = _PREVIEW_STATE.get(source, source)
+    right = _PREVIEW_STATE.get(target, target)
+    if left not in versions or right not in versions:
+        raise Refusal("Unknown installation state. Missing migration to the requested release.")
+    reverse = _ordered_reverse(source, target)
+    prior = target if reverse else source
+    if prior not in _DIRECT or (prior in clients and not _ordered_channel(prior, _DIRECT[prior].preview)):
+        raise Refusal(f"Confirm the original {prior} publication and channel before switching.")
+    start, end = versions.index(left), versions.index(right)
+    if start != end and reverse != (start > end):
+        raise Refusal("Release order disagrees with installation state order.")
     path = _CONTRACTS[min(start, end):max(start, end) + 1]
+    if len(path) == 1 and not callable(path[0].validate):
+        raise Refusal("Missing migration state validation for this change of supply.")
     for before, after in zip(path, path[1:]):
         if (before.version != after.previous or before.version not in _DIRECT
                 or not callable(before.validate) or not callable(after.validate)
@@ -204,9 +265,11 @@ def _reverse_transition(source: str, target: str) -> bool:
         return target != source
     if target in _PREVIEWS_FOR_060:
         return source != DIRECT_050 and source not in _PREVIEWS_FOR_060
-    order = {kit.manifest: i for i, step in enumerate(_CONTRACTS)
-             if (kit := _DIRECT.get(step.version)) is not None}
-    return target in order and order.get(source, len(_CONTRACTS)) > order[target]
+    releases = {kit.manifest: name for name, kit in _DIRECT.items()}
+    if len(releases) != len(_DIRECT):
+        raise Refusal("More than one release claims the same supplied manifest.")
+    return target in releases and (
+        source not in releases or _ordered_reverse(releases[source], releases[target]))
 
 
 def _node(path: Path) -> list[int]:
@@ -341,9 +404,10 @@ class Installation:
 
     def observe(self, git: bool, *, materials: bool) -> dict:
         bundle = Bundle(self.folder)
-        if (not re.fullmatch(r"[0-9]+(?:\.[0-9]+){2}", bundle.version)
-                or bundle.wheel != f"graphvon-{bundle.version}-py3-none-any.whl"):
-            raise Refusal("Select two direct releases with numeric versions and matching wheel names.")
+        # A manifest carries the exact package name. The release record owns its channel.
+        _version("v" + bundle.version, True)
+        if bundle.wheel != f"graphvon-{bundle.version}-py3-none-any.whl":
+            raise Refusal("Select two direct releases with matching wheel names.")
         executor, instance = _executor(self.runtime)
         package = self.runtime.package
         info = _distribution(package.parent, bundle.version)
@@ -455,16 +519,16 @@ def _check_readers(source: Installation, target: Installation, before: dict, aft
             or selection.needs_profile or selection.templates or selection.skills):
         raise Refusal("Keep the existing direct method route for unsupported releases and selections.")
     if path:
-        if reverse != (path[0].previous == path[1].version):
+        if reverse != _ordered_reverse(before["version"], after["version"]):
             raise Refusal("Use the verified original kit and the selected migration client in both directions.")
-        prior, latest = (path[-1], path[0]) if reverse else (path[0], path[-1])
+        prior, latest = (after, before) if reverse else (before, after)
         client, previous = (source, target) if reverse else (target, source)
-        manifest = _DIRECT[prior.version].manifest
-        published = _DIRECT.get(latest.version)
-        if (manifest != (destination if reverse else original)
-                or (published and published.manifest != (original if reverse else destination))
-                or previous.runtime.version != prior.version
-                or client.runtime.version != latest.version):
+        manifest = _DIRECT[prior["version"]].manifest
+        published = _DIRECT.get(latest["version"])
+        if (manifest != prior["manifest"]
+                or (published and published.manifest != latest["manifest"])
+                or previous.runtime.version != prior["version"]
+                or client.runtime.version != latest["version"]):
             raise Refusal("Use the verified original kit and the selected migration client in both directions.")
         if material_switch is not None:
             receipt = _material_launcher(client, before if reverse else after, material_switch)

@@ -398,6 +398,70 @@ class LearningTests(unittest.TestCase):
         record(order, state, "b", 10, "release", "run")
         check([])
 
+    def test_new_case_and_withdrawal_are_separate_from_retrying_the_old_review(self):
+        from graphvon.priorities import compare
+
+        def trial(subject, practice, start):
+            order, state = current()
+            order["goals"][0]["subject"] = subject
+            state["actions"][0]["source"] = practice
+            state["workers"][1]["skills"] = ["review"]
+            state["actions"][1]["skill"] = "review"
+            before = coordinate(order, state)
+            interval = dict(basis=before["basis"], action="a", worker="one",
+                            start=10, end=11, source="independent availability record")
+            action, review = subject + "-work", subject + "-review"
+            if start == 10:
+                record(order, state, "a", start, "start", action)
+            state["at"] = 11
+            window = coordinate(order, state)
+            self.assertEqual(opportunities(before, window)["proposals"], [])
+            seen = opportunities(before, window, availability=[interval])
+            loss = [(row["code"], row["unused_seconds"]) for row in seen["proposals"]]
+            self.assertEqual(loss, [("idle", 1)] if start == 11 else [])
+            if start == 11:
+                record(order, state, "a", start, "start", action)
+            record(order, state, "a", start + 2, "done", action)
+            record(order, state, "a", start + 2, "release", action, outcome="done")
+            record(order, state, "verify", start + 3, "start", review, "two")
+            record(order, state, "verify", start + 4, "done", review, "two")
+            record(order, state, "verify", start + 4, "release", review, "two", outcome="done")
+            state["at"] = start + 4
+            after = coordinate(order, state)
+            self.assertEqual(after["status"], "complete")
+            within = compare(before, after)
+            self.assertTrue(within["comparable"])
+            self.assertEqual(within["observed"]["acceptance"]["g"], state["at"])
+            self.assertIsNone(within["observed"]["idle_eligible_seconds"])
+            return order, state, before, after
+
+        order, state, initial, old = trial("case-1", "original", 11)
+        record(order, state, "verify", 16, "reset", "case-1-review", "two")
+        state["at"] = 16
+        self.assertIsNone(measure(coordinate(order, state), "g", started_at=10)["time_to_acceptance"])
+        record(order, state, "verify", 17, "start", "retry", "two")
+        record(order, state, "verify", 18, "done", "retry", "two")
+        record(order, state, "verify", 18, "release", "retry", "two", outcome="done")
+        state["at"] = 18
+        again = coordinate(order, state)
+        self.assertEqual(again["basis"], old["basis"])
+        self.assertTrue(compare(old, again)["comparable"])
+        repeated = measure(again, "g", started_at=10)
+        self.assertEqual((repeated["repeat_work"], repeated["time_to_acceptance"]), (1, 8))
+
+        # These separate traces supply their timings. They do not establish causation.
+        _, _, _, next_case = trial("case-2", "changed", 10)
+        _, _, _, restored = trial("case-3", "original", 11)
+        for independent in (next_case, restored):
+            self.assertFalse(compare(initial, independent)["comparable"])
+            with self.assertRaises(Refusal):
+                opportunities(initial, independent)
+        rows = [measure(report, "g", started_at=10) for report in (old, next_case, restored)]
+        self.assertEqual([row["subject"] for row in rows], ["case-1", "case-2", "case-3"])
+        self.assertEqual([row["time_to_acceptance"] for row in rows], [5, 4, 5])
+        self.assertEqual([row["worker_seconds"] for row in rows], [3, 3, 3])
+        self.assertEqual([row["repeat_work"] for row in rows], [0, 0, 0])
+
     def test_owner_can_narrow_or_retire_without_changing_the_neighbor(self):
         def trial(revision, decisions, *, late):
             order, state = current()

@@ -70,7 +70,7 @@ An on-demand resolver or comparison is advisory unless the actual action
 path requires and observes its result. A disconnected handler cannot refuse
 its own omission. Keep dependent work pending when coverage is unknown.
 
-The control integration in Graphvon 0.6.0 and 0.6.1 exposes
+The control integration in Graphvon 0.6.0, 0.6.1 and 0.6.2a1 exposes
 `graphvon.git_docs.validate_pre_action(mapping)`, which returns `None` or
 raises `Refusal`. The mapping selects concrete `edit`, `pre-commit`,
 `commit-msg`, `send` or `integrate` actions. Each binding names its `scope`,
@@ -425,6 +425,116 @@ reader materials, including rendered pages, package contents and notices.
 If a delivered instruction fails, give the publication owner the failing
 example, affected versions and a corrected or withdrawn route to verify.
 
+## Choose release stages by risk
+
+Start with the original request and the owner's current decisions.
+Identify the promised outcome, all intended recipients, supported
+starting states, required procedures and acceptance checks. Trace each
+obligation to its source and scope independently of the release plan.
+For an authorized exception, record the decision, who granted it,
+its scope and any limits. Keep the other commitments in force.
+
+Distinguish the operator's choices from project requirements. For
+example, if a designated controller must perform a migration, verify
+its action and the result for each required recipient. A manual change
+could leave the same final state. An operator may defer a permitted
+restart to observe a running session. That choice applies to the check
+and leaves the project's restart policy unchanged.
+
+Ask who could be affected by a failure, when it would become visible
+and how to restore service and data. Compare the consequences of a
+faulty release with the cost of waiting.
+
+Use the project's own release procedure. In its decision record, give
+each proposed stage an owner, audience and input to examine. Name the
+open question, the earliest observation that would change the decision,
+the conditions for proceeding or stopping and who can restore the
+previous state. Reuse an adequate local check. When combining or omitting
+optional stages, show where each obligation will still be checked.
+A direct stable release can meet these conditions without a separate
+preview or release candidate. Stages can run privately. Choosing a route
+grants no permission to publish.
+
+### Try the choice on three changes
+
+To evaluate this guidance, an independent maintainer can choose a route
+for each example in a new project and in an established workflow.
+Compare their reasons with the project's actual risks and commitments.
+For an actual release, choose the checks that apply to that change.
+Local names and the number of stages can differ.
+
+- **A corrected help link.** Direct delivery can suffice when only the
+  destination changes and the link is easy to restore. Follow it from the
+  reader's entry point before and after delivery. A working link to the
+  wrong edition fails.
+- **An urgent repair.** Reproduce the blocked operation. Verify the fix
+  and confirm a disallowed action still stops before any change. Consider
+  offering the repair to the affected group first. Stop expansion if a
+  required check disappears. Verify the previous controls on return.
+  Urgency changes the cost of delay. Review and permissions still apply.
+- **A change to shared data.** A new writer can appear healthy while an
+  older reader loses information. Before the first live write, verify
+  that the agreed stop and recovery procedure covers the affected data
+  and readers. Reuse applicable evidence. Test any remaining gaps on
+  recoverable data. Here is one possible route.
+
+| Stage | Question and evidence | Decision |
+| --- | --- | --- |
+| Alpha | Can both readers use a saved report? On recoverable data, expose a case where a save succeeds but the earlier reader loses the currency. | Stop the affected change. Correct it and repeat both the failed case and a valid neighbor. |
+| Beta | Can independent recipients use the agreed feature set? A new team and an existing team try the reporting task. Record their feedback and the response to each gap. | Keep a failed upgrade open even if first use succeeds. Recheck the affected cases after a correction. |
+| Release candidate (RC) | Which exact build can be offered? Identify the revision, files, digests and configuration. Verify the agreed behavior, stop conditions and recovery with both readers. | Present that combination and its limits to the release owner. Reassess changed inputs before proceeding. |
+| Limited rollout | How does an approved release behave in actual use? Agree the group, comparison, observation period and stop signal. Check the recipient and a neighboring consumer. | On missing currency, stop affected writes, account for intervening edits, restore the agreed state and verify both readers. Expand only on sufficient evidence. |
+
+One shared writer can affect people outside the pilot. If the owner
+cannot bound the effect, keep the trial on recoverable data. A successful
+pilot leaves the rest of the promised rollout open. Compare the actual
+coverage with the original scope and authorized changes. Account for
+recipients omitted from both the plan and the report.
+
+### Recheck what changed
+
+A new external help destination reopens navigation and reader checks.
+A changed reader can also affect compatibility, export and recovery.
+Follow the actual dependencies. Preserve still-applicable evidence and
+continue independent checks. If the route included an RC, compare the
+final files with that candidate. Otherwise, compare the final files with
+the reviewed inputs for the chosen route. Recheck affected claims against
+the actual delivery. Verify publication and receipt separately.
+
+### Decide whether a stage helped
+
+Before measuring a stage, identify the service, deployment event, data
+source, time zone and comparable periods. For example, count a
+deployment once when the change becomes active in production, even if
+several systems report it. Publishing a package alone cannot establish
+when a customer deployed it. Use applicable DORA measures per service.
+
+| Measure | Compare |
+| --- | --- |
+| Deployment frequency | Production deployments per unit of time. |
+| Change lead time | Time from a change's commit to its deployment in production. |
+| Change fail rate | Deployments requiring immediate intervention divided by all deployments in the period. |
+| Failed deployment recovery time | Time from a failed deployment to verified recovery. Keep unresolved cases visible. |
+| Deployment rework rate | Unplanned deployments caused by production incidents divided by all deployments in the period. |
+
+Show counts and denominators. Use the same summary for durations.
+Without deployments the two rates are undefined. Without an observed
+failure there is no recovery duration. Mark missing observations unknown.
+Track time to recipient acceptance, staff effort, CI use, repeated work,
+missed defects and false holds separately.
+
+The owner can keep, change or remove the stage. For example,
+keep the early compatibility trial if it exposed the currency loss.
+If two stages repeated that check under identical conditions, try using
+one observation for both decisions. Record the reason and when to undo
+the change. Compare costs and coverage against the previous route on a
+separate change of similar risk and scope. Restore the earlier check if
+coverage suffers.
+
+Before the next actual release, confirm which route the maintainer chose
+and why. Record the later measurement separately if its observation period
+is still open. A rehearsal alone cannot establish ongoing use.
+
 ## Finish each Issue and account for branches
 
 The coordinator follows the whole request through delivery. For a local
@@ -468,8 +578,8 @@ and act on outstanding work until every obligation is resolved.
 
 ### Required completion before delivery
 
-Graphvon 0.6.0 and 0.6.1 supply `graphvon-evidence require-completion`
-and the equivalent
+Graphvon 0.6.0, 0.6.1 and 0.6.2a1 supply
+`graphvon-evidence require-completion` and the equivalent
 `completion_decision` API. Use the matching installed version. Existing
 `check`, `completion` and `reconcile` commands remain available, but a legacy
 report's success does not satisfy this required check. The calling integration
@@ -507,7 +617,8 @@ GRAPHVON_COMPLETION_INVENTORY_SHA256="$inventory_sha256" \
   --input "$completion_input"
 ```
 
-Use absolute private file paths and the interpreter of the matching Graphvon 0.6.1 installation.
+Use absolute private file paths and the interpreter of the matching
+Graphvon installation. For the Alpha, use the 0.6.2a1 interpreter.
 The Python interface is
 `completion_decision(submission, inventory, inventory_sha256, *, cwd=None)`;
 it rereads and reconciles the files, including the selected requirement,
@@ -520,7 +631,8 @@ It performs no live tracker query, grants no lock and does not authenticate
 acceptance. Missing, changed or withdrawn inputs require reconciliation and
 a fresh run; a prior report cannot replace it.
 
-In Graphvon 0.6.0 and 0.6.1, `python -I -B -m graphvon.evidence_check stop` uses
+In Graphvon 0.6.0, 0.6.1 and 0.6.2a1,
+`python -I -B -m graphvon.evidence_check stop` uses
 `GRAPHVON_COMPLETION_INPUT` with the same inventory path and SHA settings.
 Stop can request continuation, but the first message is already visible to
 the transport when it reports `blocked`. A later corrective message does not
@@ -940,10 +1052,16 @@ and limits and verify the receiving project's own decision before reuse.
 
 ## Run and resume direct assignments in a local client
 
-In 0.6.0 and 0.6.1, a running application can call `graphvon.dispatch`
-when work becomes available or the session resumes. **After full exit,
-pause until the client is restored.** Graphvon starts no background worker.
-Earlier sends may still arrive.
+A running application can call `graphvon.dispatch` when work becomes
+available or the session resumes. **After full exit, pause until the
+client is restored.** Graphvon starts no background worker. Earlier
+sends may still arrive.
+
+**The examples in this section use Graphvon 0.6.2a1 (Alpha).** Graphvon
+0.6.0 and stable 0.6.1 use the earlier interface with four read-only
+methods. Use the guide that matches your installed version. The Alpha
+adds three practice readers. Installing the package alone does not
+connect those readers to your application.
 
 ### Identify the work
 
@@ -955,7 +1073,9 @@ import json
 from pathlib import Path
 from graphvon.claims import Claim, ClaimStore
 from graphvon.delivery import basis
-from graphvon.dispatch import Appointment, Receipt, Recovery, advance, binding, observe
+from graphvon.dispatch import (Appointment, PracticeRequirement, PracticeReview,
+                               PracticeUse, Receipt, Recovery, advance, binding, observe,
+                               practice_subject)
 
 order = json.loads(Path("order.json").read_text(encoding="utf-8"))
 state = json.loads(Path("state.json").read_text(encoding="utf-8"))
@@ -994,22 +1114,60 @@ All cooperating senders must use that same 0600 database and consistent
 worker and target identities across projects. Reconcile missing history
 with the original participants before replacing anything.
 
-Supply four read-only methods on `client` and one separate callback.
+For 0.6.2a1, supply seven read-only methods on `client` and a separate
+`submit` callback. A host written for the earlier interface can still
+reconcile an actual recipient effect. New direct submissions stay on hold
+until the required readers are available. Acceptance also requires the
+records from the original sender and recipient.
+Retain the original events, claims and receipts. Never replay a known effect
+to produce a review.
 
 - `order()` reads the owner's current order. `state()` reads current
-  permissions, workers, actions and complete history.
+  permissions, workers, actions and complete history. Recover every required
+  service and recipient from the governing sources before building the plan.
+  Check for omissions again at delivery. If the source itself omits a service,
+  comparing the plan to that same source cannot reveal it.
 - `appointment(project, action)` returns the actual `Appointment` or `None`.
   Verify worker, session, authority, controls and stop state independently.
   Only `direct` submissions in `running` or `recovered` sessions qualify.
   Queued assignments and `unloaded` or `closed` sessions stay on hold.
+- `practice_requirement(project, action)` reads a `PracticeRequirement`
+  from the owner's current service inventory. It supplies the project, action,
+  service, method scope, operation, required review key, applicability
+  revision and independent expected method. Confirm this mapping separately
+  from the submitted assessment. Include the event, risk, recipient and
+  input boundaries that determine when the review must be renewed.
+- `practice(project, action, subject)` reads a current
+  `PracticeReview(subject, method, facts, assessments)`. Use
+  `practice_subject(rule)` for the required review's subject. Reuse an
+  authorized assessment while the applicability and its inputs still match.
+  A fresh read does not require a new investigation. If applicability changes,
+  update the owner's revision and reassess the affected practice. A decision
+  to retain it should identify the comparison and when to revisit it.
+  Neither the operator's evidence nor its proposed change can authorize
+  an exception. Check the assessor's independence from the worker and observer.
+- `practice_use(claim)` reads a `PracticeUse` joining the original sender
+  and recipient records. Provide this method before reserving work.
+  Graphvon reads the records only after an effect is confirmed.
+  Return `None` for missing evidence. Keep the exact `claim`, `session`,
+  native start `source` and `sent_decision` from the sender. Match these
+  to the recipient's `submission`, `effect_at`, `effect_decision` and
+  `evidence`. Preserve `release_evidence`, the original reference used to
+  release the reservation, even when a new observation has a different
+  reference. Never fill historical fields from a later review. A newer
+  positive result cannot prove a past one.
 - `recipient(claim)` returns the original destination's `Receipt` or `None`.
   Before sending confirm `absent` at `state["at"]`, with no effect,
   submission or acceptance. Confirm `writer_stopped=True` and
   `no_delayed_delivery=True` for earlier work.
   The current sender must own the send (`sender_stopped=False`).
 - `submit(assignment)` performs one fixed, authorized operation. Serialize
-  stops and permission changes through the send. Verify the host blocks a
-  stopped assignment before any effect. A reservation grants no authority.
+  changes to the review, controls, stops and permissions with the effect.
+  The host leaves `practice_decision` unset when offering the appointment.
+  Dispatch includes it on the submitted copy. Confirm the current decision
+  before acting. Retain that attempt's decision with the native send and
+  independently record the decision observed at the actual destination.
+  Preserve the native identifiers. A reservation grants no authority.
 
 With this host and the pinned `path` and `source`, inspect first. Call
 `advance` only when authorized to reconcile and submit.
@@ -1021,11 +1179,23 @@ after = advance(client, store, submit)
 ~~~
 
 `observe` reports `ready` without claiming, releasing or sending. Expect
-`open` for Ada. A pass of `advance` can reconcile claims even with nothing
-ready. It tries each original action at most once, reserves before sending,
-rechecks the appointment and rereads after each attempt. New actions and
-those with a changed basis wait for another pass. Read `holds` for owner,
-reason, next step and retry condition.
+`open` for Ada only with a current review. A pass of `advance` can reconcile
+claims even with nothing ready. It tries each original action at most once.
+It reserves before sending, rechecks the appointment and service decision,
+and rereads after each attempt. New actions and those with a changed basis
+wait for another pass. Read `holds` for owner, reason and retry condition.
+
+Rehearse a missing review, withdrawal after reservation and a valid
+independent operation. Check that the recipient observes no withheld effect.
+Do not delay other operations with independent inputs and available resources.
+Reconcile a reservation against the original destination before retrying.
+A missing or mismatched historical record leaves acceptance pending even
+if delivery is confirmed. The dispatch report's `goals` reflects this
+distinction. The embedded `analysis` describes supplied events and scheduling.
+
+The host must establish who controls the records and whether the decision
+was actually applied. A digest or different actor labels cannot establish
+independence. Confirm these properties separately on every other route.
 
 ### Check the effect and recover
 
@@ -1046,9 +1216,11 @@ receipt = Receipt(claim, "session-a", "inspection-8", "present",
 ~~~
 
 Have Ben review that exact attempt in his own session from 13 to 14.
-With matching events, releases and `accepted=True` on Ben's receipt,
-expect `after["goals"]["currency"] == "accepted"`. A negative review leaves
-it `pending` even with a `complete` analysis. Required completion and any
+For both attempts check the original sender and recipient records against the
+applicable service decisions. With matching events, releases, recorded use
+and `accepted=True` on Ben's receipt, expect
+`after["goals"]["currency"] == "accepted"`. A negative review leaves it
+`pending` even with a `complete` analysis. Required completion and any
 personal decision remain separate.
 
 After interruption restore the current order, history, pinned store,
@@ -1059,8 +1231,9 @@ a sender stopped while it can resume. For removed work pass
 `recovery=(Recovery(old_claim, original_reader),)` to `advance` with the
 original owner's authorized reader.
 
-- If Ada's effect is **present**, recover missing events and proceed to Ben
-  without resending. Use `supersedes="open-1"` only for a distinct authorized
+- If Ada's effect is **present**, recover missing events and original
+  decision evidence before proceeding to Ben without resending.
+  Use `supersedes="open-1"` only for a distinct authorized
   replacement.
 - If the effect is **absent**, recheck absence and permission after release.
   Retry with a new attempt ID and `retry_of="open-1"`.

@@ -729,12 +729,12 @@ class DirectUpdateTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.preview = original_040()
-        cls.stable = direct.fixture("0.4.1", False)
+        cls.stable = direct.fixture(direct.SYNTHETIC_STABLE, False)
         cls.cache = direct.subprocess.check_output(["uv", "cache", "dir", "--no-config"], text=True).strip()
 
     def test_direct_update_return_and_repeat_preserve_original_supplies(self):
         self.command_timeout = 300
-        manual, profile, target, inputs = self.manual_inputs(previous="0.4.0", destination="0.4.1")
+        manual, profile, target, inputs = self.manual_inputs(previous="0.4.0", destination=direct.SYNTHETIC_STABLE)
         original = direct.snapshot(manual), profile.read_bytes()
         before = direct.snapshot(self.root)
         self.switch(*target, *inputs, reply=None)
@@ -742,7 +742,8 @@ class DirectUpdateTests(unittest.TestCase):
         self.switch(*target, *inputs)
         shutil.rmtree(self.supply)
         self.metadata.unlink()
-        for channel, version in (("--stable", "0.4.1"), ("--preview", "0.4.0"), ("--stable", "0.4.1")):
+        for channel, version in (("--stable", direct.SYNTHETIC_STABLE), ("--preview", "0.4.0"),
+                                 ("--stable", direct.SYNTHETIC_STABLE)):
             self.switch(channel, version, repeat=True)
             state = json.loads((self.root / ".git/graphvon/adoption/state.json").read_bytes())
             self.assertEqual({entry["version"] for entry in state["items"].values()}, {version})
@@ -756,7 +757,7 @@ class DirectUpdateTests(unittest.TestCase):
             self.assertEqual((direct.snapshot(manual), profile.read_bytes()), original)
 
     def test_changed_manual_policy_is_refused_before_preparation(self):
-        _, selection, target, inputs = self.manual_inputs(previous="0.4.0", destination="0.4.1")
+        _, selection, target, inputs = self.manual_inputs(previous="0.4.0", destination=direct.SYNTHETIC_STABLE)
         selected = json.loads(selection.read_bytes())
         selected["message"]["subject_required"] = False
         selection.write_text(json.dumps(selected))
@@ -767,7 +768,7 @@ class DirectUpdateTests(unittest.TestCase):
         self.assertFalse(self.storage.exists())
 
     def test_changed_unselected_bundle_material_is_refused_before_handoff(self):
-        manual, _, target, inputs = self.manual_inputs(previous="0.4.0", destination="0.4.1")
+        manual, _, target, inputs = self.manual_inputs(previous="0.4.0", destination=direct.SYNTHETIC_STABLE)
         template = manual / "bundle/templates/task.md"
         template.write_bytes(template.read_bytes() + b"\nChanged companion\n")
         before = direct.snapshot(self.base)
@@ -776,7 +777,7 @@ class DirectUpdateTests(unittest.TestCase):
         self.assertFalse(self.storage.exists())
 
     def test_changed_original_archive_digest_is_refused_before_creating_a_pin(self):
-        _, _, target, inputs = self.manual_inputs(previous="0.4.0", destination="0.4.1")
+        _, _, target, inputs = self.manual_inputs(previous="0.4.0", destination=direct.SYNTHETIC_STABLE)
         original = json.loads(self.metadata.read_bytes())
         original["body"] = original["body"].replace(
             "fe63c529b7d90540cfe1713ec066c09be4e6cc8299ca3d090e4288a4b7bf4c6f", "0" * 64)

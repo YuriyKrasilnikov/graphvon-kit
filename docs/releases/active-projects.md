@@ -1,10 +1,62 @@
-# Graphvon 0.6.1 release notes
+# Graphvon 0.6.2a1 release notes
+
+**0.6.2a1 is an opt-in Alpha. 0.6.1 remains stable.** Stable updates
+skip this release. A change of package can require a new
+executable even when the stored data needs no conversion.
+
+## What to try in the Alpha
+
+- Choose release stages by risk. A small documentation fix can go directly
+  to stable. For a data migration, try an early compatibility check, gather
+  feedback from recipients and qualify the exact release candidate. The
+  method guide in the archive explains how to measure whether a stage helped.
+- If your application uses `graphvon.dispatch`, it now checks the service's
+  own practice before reserving work and again before sending it. The host
+  must implement `practice_requirement`, `practice` and `practice_use` and
+  preserve the original sender and recipient evidence. Without those reads,
+  new direct assignments and acceptance remain pending. A known effect can
+  still be reconciled without repeating it. Installing the package alone
+  does not connect your application.
+
+## Try the Alpha and return to stable
+
+Use the verified **0.6.2a1** `graphvon-obtain` launcher in both directions.
+Once the publisher confirms that all three assets for `v0.6.2a1` are available
+(archive, checksum and wheel), follow the installation guide to fetch the
+full REST release JSON for `v0.6.2a1` and save it as `$record`. Place the
+matching archive and checksum in `$supply`.
+Verify the tag, prerelease flag, source revision and both SHA-256 digests
+against the release record. Keep the launcher and PyYAML available offline.
+For a new test project, preview `graphvon-obtain --preview 0.6.2a1 --starter`
+with the same `--record` and `--offline` inputs. Add `--apply` only after
+reviewing the proposed changes.
+
+For a settled project pinned to 0.6.1 with the supplied local Git pair,
+keep the original installation and pin. Review the switch from the project root.
+
+```bash
+graphvon-obtain --switch --preview 0.6.2a1 --record "$record" --offline "$supply"
+```
+
+After trying the Alpha, review the return to the retained stable version.
+
+```bash
+graphvon-obtain --switch --stable 0.6.1
+```
+
+Each command first shows a plan. To apply either plan, pause competing
+writers, repeat that command with `--coordinated` and confirm `switch`.
+Check the active version and both Git events after each change. If a
+response is lost, inspect the actual selection and journal before retrying.
+
+## Graphvon 0.6.1 release notes
 
 <a id="graphvon-060-release-notes"></a>
 
-Use `--stable 0.6.1` for this exact version once the publisher confirms
-`v0.6.1`. If the release record or any required asset is unavailable, stop. Stable 0.6.0 and the previews through 0.5.2 keep their original channels.
-Keep the original recovery inputs for each installation.
+Use `--stable 0.6.1` for this exact stable release. The installation
+instructions below refer to 0.6.1. Stable 0.6.0 and the previews through
+0.5.2 keep their original channels. Keep each installation's recovery
+inputs. Stop if the release record or any required asset is unavailable.
 
 - [Start without a source checkout](../guide/installation.md#start-061-without-a-source-checkout) with a verified installation archive.
 - [Upgrade from 0.6.0 or a supported preview](../guide/maintenance.md#ordered-migrations-to-061) from the same checkout.

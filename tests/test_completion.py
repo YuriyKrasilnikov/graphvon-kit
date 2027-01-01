@@ -709,6 +709,67 @@ class RequiredCompletionTests(unittest.TestCase):
                 ["delivery", "residuals", "receipt"])])
         self.assertEqual(self.invoke("require-completion")[0], 1)
 
+    def test_omitted_service_cannot_be_hidden_by_an_agreeing_report(self):
+        self.assertEqual(self.decision()["decision"], "allow")
+        del self.value["expected"]["issues"]["export"]
+        del self.value["observed"]["issues"]["export"]
+        # Keep the separate inventory intact. Even a fresh positive assessment
+        # cannot fill in the observations that the submitter removed.
+        self.persist(sync_scope=False)
+        self.value["expected"]["delivery"]["acceptance"] = deepcopy(self.project["delivery"]["acceptance"])
+        self.write_json(self.record, self.value)
+
+        decision = self.decision()
+        self.assertEqual((decision["decision"], decision["status"]), ("hold", "incomplete"))
+        report = decision["report"]
+        self.assertEqual(report["delivery"]["acceptance"], "current")
+        self.assertEqual(report["scope_differences"], [
+            {"path": ["issues", "export"], "status": "missing"}])
+        self.assertEqual(report["issues"]["export"]["checks"]["older"], "missing")
+        self.assertEqual(report["issues"]["preview"]["status"], "complete")
+
+    def test_service_stays_required_when_its_practice_review_disappears(self):
+        basis = "reports/export/R1/attempt-a"
+        self.project["issues"]["export"]["criteria"]["practice"] = basis
+        observed = self.value["observed"]["issues"]["export"]
+        current = {"basis": basis, "result": "pass",
+                   "observation": "The reader confirmed the export practice on this attempt."}
+        observed["checks"]["practice"] = current
+        self.persist()
+        self.assertEqual(self.decision()["decision"], "allow")
+
+        for expected, row in (("stale", dict(current, basis="reports/export/R0/attempt-a")),
+                              ("invalid", dict(current, observation="  "))):
+            with self.subTest(expected=expected):
+                observed["checks"]["practice"] = row
+                self.persist()
+                decision = self.decision()
+                self.assertEqual(decision["decision"], "hold")
+                self.assertEqual(decision["report"]["issues"]["export"]["checks"]["practice"], expected)
+                self.assertEqual(decision["report"]["scope_differences"], [])
+
+        del self.value["expected"]["issues"]["export"]["criteria"]["practice"]
+        del observed["checks"]["practice"]
+        self.persist(sync_scope=False)
+        self.value["expected"]["delivery"]["acceptance"] = deepcopy(self.project["delivery"]["acceptance"])
+        self.write_json(self.record, self.value)
+        decision = self.decision()
+        self.assertEqual((decision["decision"], decision["status"]), ("hold", "incomplete"))
+        report = decision["report"]
+        self.assertEqual(report["delivery"]["acceptance"], "current")
+        self.assertEqual(report["scope_differences"], [
+            {"path": ["issues", "export", "criteria", "practice"], "status": "missing"}])
+        export = report["issues"]["export"]
+        self.assertEqual(export["checks"]["practice"], "missing")
+        self.assertEqual(export["checks"]["older"], "pass")
+        self.assertEqual(export["technical"], "unsupported")
+        self.assertEqual(export["tracker"], "premature_closure")
+        self.assertEqual(report["issues"]["preview"]["status"], "complete")
+
+        observed["checks"]["practice"] = current
+        self.persist()
+        self.assertEqual(self.decision()["decision"], "allow")
+
     def test_original_outcome_recipient_and_scope_cannot_be_replaced_by_matching_lists(self):
         for key, replacement in (("outcome", "Only a preview"), ("recipient", "Implementer"),
                                  ("scope_revision", "smaller-request")):

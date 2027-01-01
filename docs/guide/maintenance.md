@@ -1,4 +1,6 @@
-# Maintain Graphvon 0.6.1
+# Maintain Graphvon 0.6.2a1
+
+<a id="maintain-graphvon-061"></a>
 
 <a id="maintain-graphvon-060"></a>
 
@@ -10,7 +12,89 @@
 
 <a id="maintain-graphvon-041-preview"></a>
 
-See the [0.6.1 release notes](../releases/active-projects.md) and [installation guide](installation.md#start-061-without-a-source-checkout) for the exact inputs. Keep each older kit's archive, wheel, release record, guide and dependencies. Preserve the original 0.4.0 and 0.4.1 inputs for recovery.
+Read the [release notes](../releases/active-projects.md) for the preview
+and its limits. Keep each installation's original record, archive, wheel,
+guide and dependencies. Preserve the original 0.4.0 and 0.4.1 inputs
+for recovery.
+
+## Try Alpha and return to stable
+
+The stable release remains 0.6.1. This example starts with an existing
+0.6.1 stable pin, a settled version 2 journal, one worktree, the supplied
+local Git pair and an unchanged selection without a client registration.
+A fresh Alpha installation has no earlier stable pin by default. Keep
+any independent handlers, project materials and recovery records with
+their owners. Do not change a selection to fit this example.
+
+Use the [verified Alpha wheel and record](installation.md#try-graphvon-062a1)
+after the preview is available. Retain `alpha_wheel`, `alpha_record` and
+`alpha_supply` from that procedure. Use the same Linux base Python as
+the stable installation for `python_executable`. Keep both releases'
+trusted records, supplies, interpreters and the existing pin. Work
+from the original Git root in Bash. Pause conflicting writers, Git
+events and worktree changes. Use the Alpha launcher for both directions.
+An older command may not recognize the new release. Use a fresh shell
+for this example and keep the same shell for the return.
+
+```bash
+alpha=(uv tool run --offline --no-config --no-python-downloads
+       --python "$python_executable" --from "$alpha_wheel")
+UV_FIND_LINKS="$alpha_supply" UV_NO_INDEX=1 "${alpha[@]}" \
+  graphvon-obtain --switch --preview 0.6.2a1 \
+  --record "$alpha_record" --offline "$alpha_supply"
+```
+
+This previews the change. Compare `source`, `target`, `executors` and
+`plan.effects` with the approved inputs. Expect the target to be the
+exact preview `0.6.2a1`. The `0.6.2` entry in `plan.migration_path`
+identifies an installation state. It does not select a final 0.6.2
+package. Stop on any incompatible input or unexpected change.
+After approval repeat the command with `--coordinated` and type `switch`
+for the displayed plan. After `switched`, review the index and set
+`message` to an approved message file's absolute path. Check the
+selected interpreter and both decisions.
+
+```bash
+UV_FIND_LINKS="$alpha_supply" UV_NO_INDEX=1 "${alpha[@]}" \
+  graphvon-obtain --check-git --preview 0.6.2a1 --message "$message"
+```
+
+To preview a return without a download, retain both installations and
+use the same Alpha launcher. Only use this command for the original
+stable pin. Omit the Alpha release record from the return request.
+
+```bash
+UV_FIND_LINKS="$alpha_supply" UV_NO_INDEX=1 "${alpha[@]}" \
+  graphvon-obtain --switch --stable 0.6.1
+```
+
+Check the original stable identity and the proposed reverse effects.
+Approve that return separately with `--coordinated` and `switch`. After
+the return succeeds, check the original stable selection.
+
+```bash
+UV_FIND_LINKS="$alpha_supply" UV_NO_INDEX=1 "${alpha[@]}" \
+  graphvon-obtain --check-git --stable 0.6.1 --message "$message"
+```
+
+In each direction verify the version, channel, active interpreter and
+project decisions. Exercise both Git events with approved inputs, a
+refusal and a corrected retry. A switch alone cannot prove that the
+handlers ran.
+
+After an interruption or a lost reply, wait for the writer to stop.
+Keep both supplies, the preparation, pins, journal, `.versions` and
+`.switch` receipt. Reconcile the observed selection and effects before
+repeating the same request. Do not switch direction while an operation
+is pending. Preserve an unconfirmed directory and consult its owner.
+For storage without directory creation time, keep the trusted target
+record available for a forward preparation from the original stable
+installation.
+
+## Stable 0.6.1
+
+For first use of the stable release, follow the
+[0.6.1 installation guide](installation.md#start-061-without-a-source-checkout).
 
 For a first installation, check `v0.6.1` in `YuriyKrasilnikov/graphvon-kit`. Require `graphvon-0.6.1.tar`, `graphvon-0.6.1.tar.sha256` and `graphvon-0.6.1-py3-none-any.whl`. Check the archive before extraction. Verify the full manifest revision and both wheel digests against **Verified inputs**, then compare the downloaded wheel byte for byte with the one in the tar. Stop on any mismatch. The [short starter](installation.md#short-source-free-starter) uses the exact `--stable 0.6.1 --starter` target.
 
