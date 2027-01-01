@@ -2,7 +2,7 @@
 
 Decide whether a missing check calls for a change in practice. Follow the earlier report from the [planning exercise](index.md#missing-action). Stable 0.6.1, Alpha 0.6.2a2 and Alpha 0.6.2a3 use the same coordination and measurement interfaces here.
 
-An [optional Alpha 3 feedback note](feedback.md) can prompt an investigation. Check the original case and the proposed remedy before changing a project rule. Coordination works without feedback collection.
+When an observation could change a decision, first ask what the recipient needed. The coordinator can investigate or ask another contributor or agent to compare the request with what actually happened. Verify the conclusion, alternative explanation and scope. Keep a test case labelled as a test. If the project permits recording, [write one useful note](feedback.md#useful-note) for the finding. There is no quota. A check's return code alone cannot tell you whether it helped.
 
 ## Find the first avoidable failure
 

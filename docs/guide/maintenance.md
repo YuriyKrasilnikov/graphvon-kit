@@ -1,4 +1,6 @@
-# Maintain Graphvon 0.6.2a4 (Alpha candidate)
+# Maintain Graphvon 0.6.2a5 (Alpha)
+
+<a id="maintain-graphvon-062a4-alpha-candidate"></a>
 
 <a id="maintain-graphvon-062a3"></a>
 
@@ -23,7 +25,7 @@ and its limits. Keep each installation's original record, archive, wheel,
 guide and dependencies. Preserve the original 0.4.0 and 0.4.1 inputs
 for recovery.
 
-To inspect a selection of local roots, [manage projects with the Alpha 4 candidate](../operate/manage.md). Each checkout decides which operations to permit. Review an interrupted change before starting another.
+To inspect local installations together, [manage selected projects](../operate/manage.md). Each checkout decides which operations to permit. Review an interrupted change before starting another.
 
 <a id="active-provider"></a>
 
@@ -39,16 +41,17 @@ If a provider differs, [diagnose the missing or unexpected check](../operate/tro
 
 ## Try Alpha and return to stable
 
-Wait for the [Alpha 4 candidate](../releases/alpha-0.6.2a4.md) to be published and verify the complete kit before following these steps. For an [Alpha 3 trial](../releases/alpha-0.6.2a3.md), use the matching earlier instructions.
+For [Alpha 5](../releases/alpha-0.6.2a5.md), verify the published prerelease record and all three files before proceeding. For [Alpha 4](../releases/alpha-0.6.2a4.md) or [Alpha 3](../releases/alpha-0.6.2a3.md), use the corresponding guide and files.
 
 The stable release remains 0.6.1. This example starts with an existing
 0.6.1 stable pin, a settled version 2 journal, one worktree, the supplied
-local Git pair and an unchanged selection without a client registration.
-A fresh Alpha installation has no earlier stable pin by default. Keep
-any independent handlers, project materials and recovery records with
-their owners. Do not change a selection to fit this example.
+local Git pair and an unchanged selection without a client registration
+or a separate send hook. A fresh Alpha installation has no earlier
+stable pin by default. Keep any independent handlers, project materials
+and recovery records with their owners. Do not change a selection to
+fit this example.
 
-Use the [verified Alpha wheel and record](installation.md#try-graphvon-062a4)
+Use the [verified Alpha wheel and record](installation.md#try-graphvon-062a5)
 after the preview is available. Retain `alpha_wheel`, `alpha_record` and
 `alpha_supply` from that procedure. Use the same Linux base Python as
 the stable installation for `python_executable`. Keep both releases'
@@ -62,15 +65,16 @@ for this example and keep the same shell for the return.
 alpha=(uv tool run --offline --no-config --no-python-downloads
        --python "$python_executable" --from "$alpha_wheel")
 UV_FIND_LINKS="$alpha_supply" UV_NO_INDEX=1 "${alpha[@]}" \
-  graphvon-obtain --switch --preview 0.6.2a4 \
+  graphvon-obtain --switch --preview 0.6.2a5 \
   --record "$alpha_record" --offline "$alpha_supply"
 ```
 
 This previews the change. Compare `source`, `target`, `executors` and
-`plan.effects` with the approved inputs. Expect the target to be the
-exact preview `0.6.2a4`. The `0.6.2` entry in `plan.migration_path`
-identifies an installation state. It does not select a final 0.6.2
-package. Stop on any incompatible input or unexpected change.
+`plan.effects` with the approved inputs. Check that `source.version` is
+`0.6.1`, `target.version` is `0.6.2a5` and `target.preview` is `true`.
+The `0.6.2` entry in `plan.migration_path` identifies the installation
+state. The package version remains `0.6.2a5`. Stop on any incompatible
+input or unexpected change.
 After approval repeat the command with `--coordinated` and type `switch`
 for the displayed plan. After `switched`, review the index and set
 `message` to an approved message file's absolute path. Check the
@@ -78,8 +82,10 @@ selected interpreter and both decisions.
 
 ```bash
 UV_FIND_LINKS="$alpha_supply" UV_NO_INDEX=1 "${alpha[@]}" \
-  graphvon-obtain --check-git --preview 0.6.2a4 --message "$message"
+  graphvon-obtain --check-git --preview 0.6.2a5 --message "$message"
 ```
+
+After switching, run `"$alpha_python" -I -B -m graphvon.feedback status` using the absolute path of the verified 0.6.2a5 interpreter as `alpha_python`. See [the first observation](../work/feedback.md#observe). Review the selected checkout separately. Keep existing recovery files for each earlier edition.
 
 To preview a return without a download, retain both installations and
 use the same Alpha launcher. Only use this command for the original
@@ -113,7 +119,13 @@ For storage without directory creation time, keep the trusted target
 record available for a forward preparation from the original stable
 installation.
 
-After switching, run `"$alpha_python" -I -B -m graphvon.feedback status` using the absolute path of the verified 0.6.2a4 interpreter as `alpha_python`. See [the first observation](../work/feedback.md#observe). Review the selected checkout separately. Keep existing recovery files for each earlier edition.
+## Return from an Alpha 5 trial to Alpha 4
+
+Start with the intact Alpha 4 pin, its original installation and its recovery records. If the project uses only the supplied Git pair, follow the [return procedure with the Alpha 5 interpreter](../releases/alpha-0.6.2a5.md#return). Confirm the selected providers and how each will operate after the return.
+
+For an active Alpha 5 `pre-push` handler, [review the separate send hook route](../releases/alpha-0.6.2a5.md#return-with-a-separately-installed-send-hook) with its owner before switching. Keep the verified sender and policy in place only with that owner's approval. Stop if the plan would change an unapproved provider. A return can leave the pin on Alpha 4 and the sender on Alpha 5. Keep the pending role visible and check permitted and refused sends.
+
+An [earlier launcher](../integrate/git.md#send) can change its own installation. Verify the installations again, confirm the older reader's access to retained feedback and check the linked notes and current permissions. If an input is missing or changed, preserve the histories and [inspect the interruption](../operate/interruption.md#managed-cache) before retrying.
 
 ## Switch from a retained Alpha 2 pin and return
 

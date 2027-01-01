@@ -1050,6 +1050,69 @@ including identifiers, links and quoted reasons, before sharing. Keep
 restricted evidence with its custodian. Share only permitted conclusions
 and limits and verify the receiving project's own decision before reuse.
 
+## Investigate a significant outcome before recording feedback
+
+Start when an observation could change the next decision. A user might lose
+data after an apparently successful check. A refusal might protect a real
+constraint or hold up legitimate work. A useful practice may have caught
+a mistake early enough to avoid repeating a costly operation. A project
+can act on any of these cases with feedback collection off.
+
+1. **Recover the promise.** Read the original request, the intended recipient,
+   approved changes, constraints and required checks. Record which decision
+   was at stake. If the plan only covered new reports, look for the promise
+   about previous files in the request.
+2. **Investigate the consequence.** The coordinator can follow the case or
+   ask another contributor or agent to investigate. Give the investigator
+   the original question and authorized evidence. Ask for the actual result
+   at the recipient, the earliest point where it diverged and a plausible
+   alternative explanation. Identify what remains unknown. An independent
+   view is particularly useful when the coordinator wrote the plan.
+3. **Check the finding.** The coordinator compares the result with the
+   original obligation and the actual check's scope. Verify the case,
+   version, observation and any event link. Preserve the check's recorded
+   decision. Judge the benefit or harm separately. A controlled rehearsal
+   should be identified as such. It cannot establish how often a user
+   encounters a problem.
+4. **Record a useful finding once.** If the project permits local feedback,
+   confirm collection in the intended checkout. Choose one note for that
+   finding, even when several people contributed. Include the expectation,
+   what happened, why it mattered and what to check next. Leave the event
+   link out when no matching event is confirmed. With no consent, keep
+   working through the project's existing authorized process. There is no
+   quota for notes, agents or checks.
+
+For example, the analyst asked for currency in both views. A Git check
+accepted the change. The reviewer saw EUR on screen and a blank currency
+in the earlier file's export. The coordinator checks the original report,
+the delivered build and the exported result. A valid new report narrows
+the investigation. If the omission is confirmed, one local note can ask
+the maintainer to compare both formats on the next change. The success
+of a commit check still describes that check alone.
+
+Compare the next case with the original, including a valid neighbor.
+The practice owner can keep, revise or withdraw the practice. Verify
+that decision at the next affected action and account for missed cases
+and false holds. A note supplies no authority to change policy, share
+a report or approve delivery. For the optional commands see **Optional
+project feedback** in the matching archive guide.
+
+### Compare independent evidence and the local report
+
+Suppose a reviewer can independently confirm two eligible calls in each
+of two controlled exercises. One report contains both matching events.
+The other contains one. Record **2 of 2** and **1 of 2** separately.
+The second exercise has one missing observation. This says nothing about
+the missing call's outcome or the rate of loss in ordinary work. Check
+the source, time window, selection and permission at each invocation.
+Without an independent list the denominator remains unknown.
+
+Assign a separate check of the actual consequence. Inspect the resulting
+file, message or decision in the receiving application. A local event
+and a person's account can disagree without either being false. Confirm
+which part each one describes. Treat a general suggestion separately from
+a judgment about a specific event.
+
 ## Run and resume direct assignments in a local client
 
 A running application can call `graphvon.dispatch` when work becomes

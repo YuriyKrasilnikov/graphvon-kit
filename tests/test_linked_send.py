@@ -6,7 +6,9 @@ from io import BytesIO, StringIO
 import json
 import os
 from pathlib import Path
+import shlex
 import subprocess
+import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -190,6 +192,132 @@ class LinkedSendTests(unittest.TestCase):
                 str(self.common / "graphvon/push-binding.json"), str(self.common / "hooks/pre-push"),
                 "fixture", str(self.receiver), stream,
             )
+
+    def legacy_registration(self):
+        hook = self.common / "hooks/pre-push"
+        path = self.common / "graphvon/push-binding.json"
+        binding = json.loads(path.read_bytes())
+        # Reconstruct the previous release's literal grammar independently.
+        args = [sys.executable, "-m", "graphvon.push_installation", "--installed", self.installation_id,
+                str(self.owner), str(self.common), str(self.common), str(path), str(hook)]
+        original = ('#!/bin/sh\nexec ' + shlex.join(args) + ' "$@"\n').encode()
+        hook.write_bytes(original)
+        binding["launcher_sha256"] = sha(original)
+        path.write_text(json.dumps(binding))
+        return hook, path, binding
+
+    def test_git_decisions_do_not_create_bytecode_without_a_caller_opt_out(self):
+        self.assertEqual(push_installation.PUSH_LAUNCHER_VERSION, 2)
+        hook = self.common / "hooks/pre-push"
+        self.assertEqual(shlex.split(hook.read_text())[2:6], [sys.executable, "-B", "-m",
+                                                               "graphvon.push_installation"])
+        # A writable private prefix makes any bytecode write observable,
+        # including imports before the installed command starts running.
+        cache = self.scratch / "bytecode"
+        os.environ.pop("PYTHONDONTWRITEBYTECODE", None)
+        os.environ["PYTHONPYCACHEPREFIX"] = str(cache)
+        self.send("checked", (("refs/heads/main", "refs/heads/owner"),), root=self.owner)
+        self.write(self.owner / "payload.txt", "owner-only-marker\n")
+        self.commit(self.owner)
+        self.send("literal_found", (("refs/heads/main", "refs/heads/owner"),),
+                  root=self.owner, category="blob")
+        self.select()
+        self.send("unavailable")
+        self.approve()
+        self.send("checked")
+        self.assertFalse(cache.exists())
+
+    def test_same_interpreter_legacy_transfer_resumes_without_rewriting_the_launcher(self):
+        hook, path, prior = self.legacy_registration()
+        policy = adoption_state.read(self.policy_file)
+        command = adoption_state.read(hook)
+        binding = adoption_state.read(path)
+        plan = push_installation.plan_transfer(self.owner, self.common, self.common, Path(sys.executable))
+        self.assertEqual(plan["python"], plan["target"])
+        self.assertNotEqual(plan["launcher"], plan["target_launcher"])
+        push_installation.require_target_launcher(plan)
+        self.assertTrue(adoption_state.same_file(command, adoption_state.read(hook)))
+        self.assertTrue(adoption_state.same_file(binding, adoption_state.read(path)))
+        publish = adoption_state._change
+
+        def interrupt(destination, *args, **kwargs):
+            self.assertEqual(destination, hook)
+            publish(destination, *args, **kwargs)
+            raise InterruptedError
+
+        with (adoption_state.writer(self.common), patch.object(adoption_state, "_change", interrupt),
+              self.assertRaises(InterruptedError)):
+            push_installation.transfer(self.common, plan, recheck=lambda: None)
+        self.assertTrue(adoption_state.same_file(binding, adoption_state.read(path)))
+        with self.assertRaises(Refusal):
+            push_installation.inspect_binding(self.owner, self.common, self.common, hook)
+        installed = adoption_state.read(hook)
+        self.assertEqual(sha(installed.data), plan["target_launcher"])
+        self.assertEqual(installed.mode, command.mode)
+        push_installation.require_target_launcher(plan)
+        with adoption_state.writer(self.common):
+            push_installation.transfer(self.common, plan, recheck=lambda: None)
+            committed = adoption_state.read(path)
+            push_installation.require_target_launcher(plan)
+            push_installation.transfer(self.common, plan, recheck=lambda: None)
+        self.assertEqual(committed.mode, binding.mode)
+        self.assertEqual(json.loads(committed.data), {**prior, "launcher_sha256": sha(installed.data)})
+        self.assertTrue(adoption_state.same_file(installed, adoption_state.read(hook)))
+        self.assertTrue(adoption_state.same_file(committed, adoption_state.read(path)))
+        self.assertTrue(adoption_state.same_file(policy, adoption_state.read(self.policy_file)))
+        repeated = push_installation.plan_transfer(self.owner, self.common, self.common, Path(sys.executable))
+        self.assertEqual(repeated["launcher"], repeated["target_launcher"])
+
+    def test_legacy_verification_and_removal_preserve_the_owned_command(self):
+        hook, path, binding = self.legacy_registration()
+        prior = adoption_state.read(hook)
+        request = {"version": 1, "checkout": str(self.owner), "expected_installation_id": self.installation_id}
+        result = push_installation.lifecycle("install", dict(request, intent="verify", policy=str(self.policy_file)))
+        self.assertEqual(result["status"], "active")
+        self.assertEqual(result["installation_id"], self.installation_id)
+        self.assertTrue(adoption_state.same_file(prior, adoption_state.read(hook)))
+        path.write_text(json.dumps({**binding, "lifecycle": "removing"}))
+        result = push_installation.lifecycle("uninstall", dict(request, intent="finish_removal"))
+        self.assertEqual(result["status"], "removed")
+        self.assertFalse(hook.exists())
+        self.assertFalse(path.exists())
+        self.assertEqual(sha(self.policy_file.read_bytes()), binding["policy_sha256"])
+
+    def test_legacy_binding_cannot_authorize_a_different_command_or_unreviewed_format(self):
+        hook, path, binding = self.legacy_registration()
+        original = hook.read_bytes()
+        replacement = original.replace(b" -m graphvon.", b" -B -m graphvon.")
+        hook.write_bytes(replacement)
+        with self.assertRaises(Refusal):
+            push_installation.inspect_binding(self.owner, self.common, self.common, hook)
+        for flag in (b"-BB", b"-B -B", b"-B -s"):
+            with self.subTest(flag=flag):
+                foreign = replacement.replace(b" -B ", b" " + flag + b" ")
+                hook.write_bytes(foreign)
+                path.write_text(json.dumps({**binding, "launcher_sha256": sha(foreign)}))
+                with self.assertRaises(Refusal):
+                    push_installation.inspect_binding(self.owner, self.common, self.common, hook)
+
+    def test_old_target_digest_does_not_approve_different_bytes_on_resume(self):
+        hook, path, binding = self.legacy_registration()
+        plan = push_installation.plan_transfer(self.owner, self.common, self.common, Path(sys.executable))
+        plan["target_launcher"] = binding["launcher_sha256"]
+        paths = (hook, path, self.policy_file)
+        before = [adoption_state.read(p) for p in paths]
+        with self.assertRaises(Refusal):
+            push_installation.require_target_launcher(plan)
+        with adoption_state.writer(self.common), self.assertRaises(Refusal):
+            push_installation.transfer(self.common, plan, recheck=lambda: None)
+        for p, saved in zip(paths, before):
+            self.assertTrue(adoption_state.same_file(saved, adoption_state.read(p)))
+        path.write_text(json.dumps({**binding, "lifecycle": "installing"}))
+        pending = adoption_state.read(path)
+        with self.assertRaises(Refusal):
+            push_installation.lifecycle("install", {"version": 1, "checkout": str(self.owner),
+                "expected_installation_id": self.installation_id, "intent": "finish_install",
+                "policy": str(self.policy_file)})
+        self.assertTrue(adoption_state.same_file(pending, adoption_state.read(path)))
+        self.assertTrue(adoption_state.same_file(before[0], adoption_state.read(hook)))
 
     def interrupted_transfer(self, destination):
         target = self.scratch / "new installation/bin/python"

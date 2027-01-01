@@ -36,6 +36,7 @@ class ManageStatusTests(unittest.TestCase):
             "TMPDIR": str(self.base),
         }
         self.wheel = os.environ.get("GRAPHVON_TEST_PYYAML_WHEEL")
+        self.inputs = {k: v for k, v in os.environ.items() if k.startswith("GRAPHVON_TEST_062A")}
         self.archive = os.environ.get("GRAPHVON_TEST_062A3_ARCHIVE")
         self.record = os.environ.get("GRAPHVON_TEST_062A3_RECORD")
         self.enterContext(patch.dict(os.environ, self.env, clear=True))
@@ -48,6 +49,28 @@ class ManageStatusTests(unittest.TestCase):
     def register(self, root, *, grants=("status", "feedback"), **paths):
         return self.store.register(root, root.name, grants=list(grants), groups=["accounts"],
                                    settings={k: str(v) for k, v in paths.items()})
+
+    def test_automatic_observations_are_distinct_for_existing_and_fresh_clients(self):
+        cases = [{"item": "ai_docs", "example_id": status.content_digest(effect), "outcome": outcome, "effect": effect}
+                 for outcome, effect in (("allowed", "applied"), ("refused", "prevented"))]
+        role = {"state": "target", "matches_target": True, "version": "0.6.2a4", "client": True,
+                "expected_sha256": status.content_digest("selected"), "timeout_seconds": 10,
+                "event": "PreToolUse", "decision_applies": False}
+        roles = {"ai_docs": role}
+        examples = [{**case, "process": process, "loaded_sha256": role["expected_sha256"], "trusted": True,
+                     "enabled": True, "timeout_ms": 10000, "elapsed_ms": 10, "invocation": "automatic"}
+                    for process in ("existing", "fresh") for case in cases]
+        for omitted in ("existing", "fresh", None):
+            rows = [dict(item, invocation="manual") if item["process"] == omitted else item for item in examples]
+            gaps = status.inspection._upgrade_coverage(roles, {"roles": ["ai_docs"], "cases": cases}, rows)
+            result = dict(components={}, pending={})
+            status._roles({"roles": roles, "pending": {}, "git_scope": {"conflicts": {}}, "exceptions": [],
+                           "complete": not gaps, "coverage_gaps": gaps}, result)
+            self.assertEqual(result["status"], "unobserved" if omitted else "verified")
+            component = result["components"]["ai_docs"]
+            self.assertEqual(component["observed"], omitted is None)
+            for process in ("existing", "fresh"):
+                self.assertEqual(component["gaps"][process], 2 if process == omitted else 0)
 
     def test_missing_setup_is_visible_without_feedback_or_project_writes(self):
         row = self.register(self.root, grants=["status"])
@@ -210,7 +233,7 @@ class ManageStatusTests(unittest.TestCase):
                 before = entry.snapshot(storage), entry.snapshot(self.root)
                 result = status.inspect_project(registration)
                 self.assertEqual((result["version"], result["recorded_version"]), ("0.6.2a3", "0.6.2a3"), result)
-                self.assertEqual(result["installation"], "pinned")
+                self.assertEqual((result["installation"], result["publication"]), ("pinned", "reviewed"))
                 self.assertEqual(result["status"], "partial")
                 self.assertGreater(result["coverage_gaps"], 0)
                 self.assertEqual("providers" in result["pending"], interrupted)
@@ -224,22 +247,180 @@ class ManageStatusTests(unittest.TestCase):
                 self.assertEqual(before, (entry.snapshot(storage), entry.snapshot(self.root)))
         self.assertFalse(feedback._location().exists())
 
-    def previous_reader(self):
+        installed_license = initial / "bundle/LICENSE"
+        installed_license.write_bytes(installed_license.read_bytes() + b"\n")
+        result = status.inspect_project(registration)
+        self.assertEqual(result["status"], "degraded")
+        self.assertIsNone(result["version"])
+        self.assertIsNone(result["publication"])
+        self.assertIn("pin", result["pending"])
+
+    def previous_reader(self, version="0.6.2a3"):
         import test_obtain as entry
 
-        with patch.dict(os.environ, {"GRAPHVON_TEST_062A3_ARCHIVE": self.archive}):
-            self.preview = entry.original_fixture("0.6.2a3")
+        with patch.dict(os.environ, self.inputs):
+            self.preview = entry.original_fixture(version)
         self.supply = self.base / "supply"
-        self.supply.mkdir()
+        self.supply.mkdir(exist_ok=True)
         if self.wheel:
             shutil.copyfile(self.wheel, self.supply / Path(self.wheel).name)
             self.env["UV_CACHE_DIR"] = str(self.base / "cache")
-        _, python = entry.EarlierObtainTests.install_preview(self, self.base / "previous", "0.6.2a3")
+        _, python = entry.EarlierObtainTests.install_preview(self, self.base / version, version)
         return python
+
+    def direct(self):
+        import test_obtain as entry
+
+        version = "0.6.2a4"
+        python = self.previous_reader(version)
+        record = self.base / "release.json"
+        with patch.dict(os.environ, self.inputs):
+            record.write_bytes(entry.original_record(version).read_bytes())
+        bundle = self.base / version / "bundle"
+        profile = self.base / "profile.json"
+        profile.write_text(json.dumps({**entry.obtain.GIT_ONLY,
+                                       "message": {"subject_required": True, "required_sections": ["Purpose"]}}))
+
+        def adopt(*options):
+            result = subprocess.run([python, "-I", "-B", "-m", "graphvon.adopt", *options,
+                                     "--bundle", bundle, "--profile", profile],
+                                    env=self.env, cwd=self.root, capture_output=True, text=True, timeout=120)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            return json.loads(result.stdout)
+
+        plan = adopt("plan")
+        self.assertEqual(adopt("apply", "--plan", plan["plan_id"], "--coordinated")["status"], "done")
+        return dict(from_bundle=bundle, from_record=record, profile=profile, from_python=python)
+
+    @unittest.skipUnless(os.environ.get("GRAPHVON_TEST_062A4_ARCHIVE"), "Supply the published fourth Alpha")
+    def test_direct_status_checks_the_record_and_files_without_trusting_the_journal(self):
+        import test_obtain as entry
+
+        paths = self.direct()
+        row = self.register(self.root, grants=["status"])
+        result = status.inspect_project(row)
+        self.assertEqual(result["recorded_version"], "0.6.2a4")
+        self.assertEqual(result["status"], "degraded")
+        self.assertIsNone(result["version"])
+        for key in paths:
+            self.assertEqual(result["pending"][key], "missing")
+
+        row = self.register(self.root, grants=["status"], **paths)
+        before = entry.snapshot(self.root)
+        result = status.inspect_project(row)
+        self.assertEqual(entry.snapshot(self.root), before)
+        self.assertFalse(feedback._location().exists())
+        self.assertEqual((result["installation"], result["version"], result["publication"], result["preview"]),
+                         ("direct", "0.6.2a4", "reviewed", True), result)
+        self.assertIn("requirements", result["pending"])
+        self.assertEqual(result["status"], "partial")
+        event = result["components"]["pre-commit"]
+        self.assertTrue(event["matches_target"])
+        self.assertFalse(event["observed"])
+        self.assertEqual(event["gaps"], {"existing": 2, "fresh": 2, "unspecified": 0})
+        self.assertNotIn(str(self.base), json.dumps(result))
+
+        # A new local edition can be checked against its independent record.
+        # Only a reviewed manifest can establish its publication here.
+        with patch.dict(status.transition._DIRECT, clear=True):
+            local = status.inspect_project(row)
+            self.assertEqual((local["version"], local["publication"], local["status"]),
+                             ("0.6.2a4", "unconfirmed", "partial"))
+            self.assertIn("publication", local["pending"])
+
+        journal = status.Journal(self.root, self.root / ".git")
+        journal.entries["method"].version = "0.6.2a3"
+        journal.save()
+        result = status.inspect_project(row)
+        self.assertEqual((result["version"], result["recorded_version"]), ("0.6.2a4", "0.6.2a3"))
+        self.assertEqual(result["pending"]["journal"], "different")
+        self.assertEqual(result["status"], "partial")
+        self.assertFalse(result["components"]["method"]["matches_target"])
+
+    @unittest.skipUnless(os.environ.get("GRAPHVON_TEST_062A4_ARCHIVE"), "Supply the published fourth Alpha")
+    def test_missing_conflicting_or_replaced_direct_input_never_confirms_the_release(self):
+        paths = self.direct()
+        row = self.register(self.root, grants=["status"], **paths)
+        for label, path in paths.items():
+            with self.subTest(label=label):
+                saved = path.rename(path.with_suffix(".away"))
+                try:
+                    result = status.inspect_project(row)
+                    self.assertEqual(result["status"], "degraded")
+                    self.assertEqual(result["pending"][label], "missing")
+                    self.assertIsNone(result["version"])
+                    self.assertIsNone(result["publication"])
+                finally:
+                    saved.rename(path)
+
+        record = paths["from_record"]
+        release = status.obtain.Release.select(json.loads(record.read_bytes()), "0.6.2a4", True)
+        module, = (paths["from_python"].parent.parent / "lib").glob("python*/site-packages/graphvon/feedback.py")
+        for label, path, replace in (
+            ("from_record", record, release.revision), ("from_record", record, release.wheel_sha256),
+            ("from_record", record, release.archive_sha256), ("from_python", module, None),
+            ("from_bundle", paths["from_bundle"] / "LICENSE", None), ("profile", paths["profile"], None),
+        ):
+            with self.subTest(label=label, replace=replace):
+                original = path.read_bytes()
+                path.write_bytes(original.replace(replace.encode(), b"0" * len(replace)) if replace else original + b"!")
+                try:
+                    result = status.inspect_project(row)
+                    self.assertEqual(result["status"], "degraded", result)
+                    self.assertIn(label, result["pending"])
+                    self.assertIsNone(result["version"])
+                    self.assertEqual(result["recorded_version"], "0.6.2a4")
+                finally:
+                    path.write_bytes(original)
+
+        report = status.inspection.upgrade_report
+
+        def lose_record(*args, **kwargs):
+            value = report(*args, **kwargs)
+            record.unlink()
+            return value
+
+        with patch.object(status.inspection, "upgrade_report", side_effect=lose_record):
+            result = status.inspect_project(row)
+        self.assertEqual(result["status"], "degraded")
+        self.assertIn("from_record", result["pending"])
+        self.assertIsNone(result["version"])
+
+    @unittest.skipUnless(os.environ.get("GRAPHVON_TEST_062A3_ARCHIVE") and os.environ.get("GRAPHVON_TEST_062A4_ARCHIVE"),
+                         "Supply both the third and fourth Alpha")
+    def test_conflicting_provider_and_unavailable_neighbor_have_separate_results(self):
+        paths = self.direct()
+        earlier = self.previous_reader("0.6.2a3")
+        wrong = self.register(self.root, grants=["status"], **{**paths, "from_python": earlier})
+        result = status.inspect_project(wrong)
+        self.assertIsNone(result["version"])
+        self.assertIn("from_python", result["pending"])
+        self.register(self.root, grants=["status"], **paths)
+        self.register(self.other, grants=["status"])
+        hook = self.root / ".git/hooks/pre-commit"
+        hook.write_text(hook.read_text().replace(str(paths["from_python"]), str(earlier)))
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(manage.main(["status"]), 1)
+        first, other = json.loads(out.getvalue())["projects"]
+        self.assertEqual((first["version"], first["status"]), ("0.6.2a4", "partial"))
+        self.assertIn("pre-commit", first["pending"])
+        component = first["components"]["pre-commit"]
+        self.assertEqual(component["version"], "0.6.2a3")
+        self.assertFalse(component["matches_target"])
+        self.assertTrue(first["components"]["commit-msg"]["matches_target"])
+        self.assertEqual(other["status"], "missing")
 
     @unittest.skipUnless(os.environ.get("GRAPHVON_TEST_062A3_ARCHIVE"), "Supply the published third Alpha")
     def test_previous_verified_reader_needs_live_consent_and_intact_wheel(self):
-        python = self.previous_reader()
+        self.exercise_reader("0.6.2a3")
+
+    @unittest.skipUnless(os.environ.get("GRAPHVON_TEST_062A4_ARCHIVE"), "Supply the published fourth Alpha")
+    def test_fourth_alpha_reader_needs_live_consent_and_intact_wheel(self):
+        self.exercise_reader("0.6.2a4")
+
+    def exercise_reader(self, version):
+        python = self.previous_reader(version)
         row = self.register(self.root, feedback_python=python)
 
         def run(*arguments):
@@ -253,6 +434,19 @@ class ManageStatusTests(unittest.TestCase):
         run("grant")
         reply = status.review_project(row)
         self.assertEqual(reply["notes"], 1)
+        with status.prepare_review(row) as (batch, recheck):
+            self.assertEqual(batch, reply)
+            recheck()
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(manage.main(["feedback"]), 0)
+        project, = json.loads(out.getvalue())["projects"]
+        self.assertEqual(project["summary"], reply)
+        self.assertEqual(project["capacity"]["used"], reply["events"] + reply["notes"])
+        self.assertEqual(project["recording_coverage"], "unknown")
+        self.assertEqual(project["judgments"]["status"], "reported")
+        self.assertEqual(project["judgments"]["unlinked_notes"], 1)
+        self.assertNotIn("PRIVATE NOTE", out.getvalue())
         self.assertNotIn("PRIVATE NOTE", json.dumps(reply))
         children = []
         spawn = subprocess.Popen
@@ -272,6 +466,36 @@ class ManageStatusTests(unittest.TestCase):
         with self.assertRaises(Refusal):
             status.review_project(row)
         run("grant")
+
+        held = status.prepare_review(row, details=True)
+        # Simulate a failed write after the earlier reader durably reserved a
+        # gap. Only its own implementation creates or reads the private rows.
+        script = """
+from pathlib import Path
+from unittest.mock import patch
+from graphvon import feedback_store as store
+root = Path.cwd()
+store.observe(root, "apply", "ok", 3, id="a" * 32)
+store.note(root, "helpful", text="PRIVATE NOTE", event="a" * 32)
+store.note(root, "missed", text="PRIVATE NOTE", event="a" * 32)
+with patch.object(store, "_publish", side_effect=OSError):
+    store.observe(root, "apply", "ok", 7)
+assert store.read(root)["incomplete"]
+"""
+        subprocess.run([python, "-I", "-B", "-c", script], env=self.env, cwd=self.root,
+                       capture_output=True, check=True, timeout=30)
+        with self.assertRaises(Refusal), held:
+            self.fail("the earlier summary and later metadata cannot be combined")
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(manage.main(["feedback"]), 0)
+        changed, = json.loads(out.getvalue())["projects"]
+        self.assertEqual(changed["capacity"]["used"], project["capacity"]["used"] + 3)
+        self.assertEqual(changed["recording_coverage"], "incomplete")
+        self.assertIsNone(changed["judgments"]["mixed_events"])
+        self.assertIsNone(changed["judgments"]["events_with_notes"])
+        self.assertNotIn("PRIVATE NOTE", out.getvalue())
+        self.assertNotIn("a" * 32, out.getvalue())
         module, = (python.parent.parent / "lib").glob("python*/site-packages/graphvon/feedback.py")
         module.write_bytes(module.read_bytes() + b"\n")
         with self.assertRaises(Refusal):
@@ -303,7 +527,7 @@ class ManageStatusTests(unittest.TestCase):
 
         registrations = self.store.entries()
         original = status._REVIEW
-        delayed = f"Path(sys.argv[2]) == Path({str(self.other)!r})"
+        delayed = f"Path(sys.argv[3]) == Path({str(self.other)!r})"
         spawn = subprocess.Popen
         children = []
 

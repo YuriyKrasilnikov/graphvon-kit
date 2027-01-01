@@ -153,9 +153,10 @@ class MigrationTests(unittest.TestCase):
 
     def test_reviewed_editions_keep_one_state_and_change_the_exact_supply(self):
         t = self.module
-        versions = ("0.6.2a1", "0.6.2a2", "0.6.2a3", "0.6.2a4", "0.6.2b1", "0.6.2rc1", "0.6.2")
+        versions = ("0.6.2a1", "0.6.2a2", "0.6.2a3", "0.6.2a4", "0.6.2a5",
+                    "0.6.2b1", "0.6.2rc1", "0.6.2")
         for version, manifest in (("0.6.2a1", t.DIRECT_062A1), ("0.6.2a2", t.DIRECT_062A2),
-                                  ("0.6.2a3", t.DIRECT_062A3)):
+                                  ("0.6.2a3", t.DIRECT_062A3), ("0.6.2a4", t.DIRECT_062A4)):
             self.assertEqual(t._DIRECT[version].manifest, manifest)
             self.assertIs(t._DIRECT[version].preview, True)
             self.assertEqual(t._PREVIEW_STATE[version], "0.6.2")
@@ -180,8 +181,9 @@ class MigrationTests(unittest.TestCase):
                         self.assertEqual(t._migrate(path, self.entries, self.selection), self.entries)
         with self.assertRaises(t.Refusal):
             t._migration_path("0.6.2rc2", "0.6.2")
-        self.assertNotIn("0.6.2a4", t._DIRECT)
-        for previous, candidate in (("0.6.2a2", "0.6.2a3"), ("0.6.2a3", "0.6.2a4")):
+        self.assertNotIn("0.6.2a5", t._DIRECT)
+        for previous, candidate in (("0.6.2a2", "0.6.2a3"), ("0.6.2a3", "0.6.2a4"),
+                                    ("0.6.2a4", "0.6.2a5")):
             with self.subTest(previous=previous), patch.dict(t._DIRECT):
                 t._DIRECT[previous] = replace(t._DIRECT[previous], preview=False)
                 with self.assertRaises(t.Refusal):

@@ -18,15 +18,35 @@ from .issue_contracts import obj, text
 from .push_check import InvalidInput, Unsupported, check_push, git, identity, policy_from_bytes, profile, read_ordinary, updates_from_bytes
 
 
+PUSH_LAUNCHER_VERSION = 2
+
+
 def sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def launcher(binding: dict, *, python: str | None = None) -> bytes:
-    args = [python or sys.executable, "-m", "graphvon.push_installation", "--installed", binding["installation_id"],
-            binding["checkout"], binding["git_directory"], binding["common_directory"],
-            binding["binding_path"], binding["launcher_path"]]
+def _command(binding: dict, python: str, *, legacy: bool) -> bytes:
+    args = [python]
+    if not legacy:
+        args.append("-B")
+    args.extend(["-m", "graphvon.push_installation", "--installed", binding["installation_id"],
+                 binding["checkout"], binding["git_directory"], binding["common_directory"],
+                 binding["binding_path"], binding["launcher_path"]])
     return ("#!/bin/sh\nexec " + " ".join(shlex.quote(x) for x in args) + ' "$@"\n').encode()
+
+
+def launcher(binding: dict, *, python: str | None = None) -> bytes:
+    """Disable bytecode writes before the first import in the selected interpreter."""
+    return _command(binding, python or sys.executable, legacy=False)
+
+
+def _bound_launcher(binding: dict, python: str) -> bytes:
+    """Recognize only the exact command recorded for this installation."""
+    for legacy in (False, True):
+        command = _command(binding, python, legacy=legacy)
+        if sha(command) == binding["launcher_sha256"]:
+            return command
+    raise Refusal("Launcher identity differs.")
 
 
 def _path(value) -> Path:
@@ -76,14 +96,14 @@ def _load(path: Path) -> dict:
 
 
 def _owned(binding: dict, root: Path, gitdir: Path, common: Path, binding_path: Path, hook: Path,
-           expected: str, *, python: str | None = None) -> None:
+           expected: str, *, python: str | None = None) -> bytes:
     expected_values = {"installation_id": expected, "checkout": str(root), "git_directory": str(gitdir), "common_directory": str(common),
                        "binding_path": str(binding_path), "launcher_path": str(hook)}
     if any(binding[key] != value for key, value in expected_values.items()): raise Refusal("Installation identity differs.")
-    generated = launcher(binding, python=python)
-    if sha(generated) != binding["launcher_sha256"]: raise Refusal("Launcher identity differs.")
+    generated = _bound_launcher(binding, python or sys.executable)
     if not _absent(hook):
         if read_ordinary(hook) != generated or not (os.lstat(hook).st_mode & 0o111): raise Refusal("Foreign or modified hook.")
+    return generated
 
 
 def inspect_binding(root: Path, gitdir: Path, common: Path, hook: Path) -> dict:
@@ -105,7 +125,7 @@ def inspect_binding(root: Path, gitdir: Path, common: Path, hook: Path) -> dict:
 
 
 def plan_transfer(root: Path, gitdir: Path, common: Path, python: Path) -> dict:
-    """Keep the same installation ID, owner and policy. Change only the selected interpreter."""
+    """Bind the exact new command, including a format change at an unchanged interpreter path."""
     from .adoption_state import read, stamp
 
     hook = common / "hooks/pre-push"
@@ -125,6 +145,24 @@ def plan_transfer(root: Path, gitdir: Path, common: Path, python: Path) -> dict:
             "target_launcher": sha(launcher(binding, python=str(python)))}
 
 
+def _transfer_commands(plan: dict, binding: dict) -> tuple[bytes, bytes]:
+    previous = {**binding, "launcher_sha256": plan["launcher"]}
+    if (content_digest(previous) != plan["binding"]
+            or binding["launcher_sha256"] not in (plan["launcher"], plan["target_launcher"])):
+        raise Refusal("Restore the approved pre-push binding before resuming the transfer.")
+    original = _bound_launcher(previous, plan["python"])
+    command = launcher(binding, python=plan["target"])
+    if sha(command) != plan["target_launcher"]:
+        raise Refusal("The approved target command differs. Preserve both files and review the original transfer.")
+    return original, command
+
+
+def require_target_launcher(plan: dict) -> None:
+    """Check a retained command decision before starting any dependent work."""
+    binding = _load(Path(plan["git_directory"]) / "graphvon/push-binding.json")
+    _transfer_commands(plan, binding)
+
+
 def transfer(common: Path, plan: dict, *, recheck) -> None:
     """Reconcile an approved transfer under the common writer, including a lost publication reply."""
     from .adoption_state import File, _change, inspect_destination, read, same_file, stamp
@@ -137,14 +175,12 @@ def transfer(common: Path, plan: dict, *, recheck) -> None:
     binding = _load(path)
     previous = {**binding, "launcher_sha256": plan["launcher"]}
     updated = {**binding, "launcher_sha256": plan["target_launcher"]}
-    command = launcher(updated, python=plan["target"])
-    if (content_digest(previous) != plan["binding"] or binding not in (previous, updated)
-            or before is None or installed is None or not os.access(hook, os.X_OK)
+    original, command = _transfer_commands(plan, binding)
+    if (before is None or installed is None or not os.access(hook, os.X_OK)
             or before.mode != plan["binding_mode"] or installed.mode != plan["launcher_mode"]
-            or sha(command) != updated["launcher_sha256"]
             or (binding == previous and stamp(before) != plan["binding_instance"])
             or (installed.data != command and (binding != previous
-                or stamp(installed) != plan["launcher_instance"] or sha(installed.data) != plan["launcher"]))):
+                or stamp(installed) != plan["launcher_instance"] or installed.data != original))):
         raise Refusal("Pre-push transfer conflicts with the approved installation. Preserve both files.")
 
     def check():
@@ -249,11 +285,13 @@ def lifecycle(operation: str, request: dict) -> dict:
             return _partial(binding_path, binding["installation_id"])
         return {"status": "active", "installation_id": binding["installation_id"]}
     binding = _load(binding_path); expected = text(request["expected_installation_id"])
-    _owned(binding, root, gitdir, common, binding_path, hook, expected)
+    recorded = _owned(binding, root, gitdir, common, binding_path, hook, expected)
     state = binding["lifecycle"]
     if intent in {"verify", "update_policy"} and (state != "active" or _absent(hook)): raise Refusal("Installation is not active.")
     if intent == "finish_install":
         if state != "installing": raise Refusal("No interrupted installation.")
+        if recorded != launcher(binding):
+            raise Refusal("The pending installation has a legacy command. Review it with its original owner.")
         data = read_ordinary(_path(binding["policy_path"]))
         if sha(data) != binding["policy_sha256"]: raise Refusal("Policy changed.")
         policy_from_bytes(data, root)
@@ -280,7 +318,8 @@ def lifecycle(operation: str, request: dict) -> dict:
             if intent == "remove":
                 previous = deepcopy(binding); binding["lifecycle"] = "removing"; _save(binding_path, binding, expected=previous)
             if not _absent(hook):
-                _owned(binding, root, gitdir, common, binding_path, hook, expected); _unlink_owned(hook, launcher(binding))
+                command = _owned(binding, root, gitdir, common, binding_path, hook, expected)
+                _unlink_owned(hook, command)
             current = _load(binding_path); _owned(current, root, gitdir, common, binding_path, hook, expected)
             current_bytes = read_ordinary(binding_path)
             if parse_json(current_bytes.decode("utf-8")) != current: raise Refusal("Binding ownership changed.")

@@ -1,6 +1,6 @@
 # Prepare and reconcile an Issue
 
-Give the next contributor a task they can check against the original request. If a tracker adds no value and the project allows local work, keep the outcome, responsible people and observations in the [task record](../method/index.md#preserve-intent). For Stable 0.6.1 and previews through Alpha 3, use the supported textarea form without a labels field. The Alpha 4 candidate adds [label checks](#labels).
+Give the next contributor a task they can check against the original request. If a tracker adds no value and the project allows local work, keep the outcome, responsible people and observations in the [task record](../method/index.md#preserve-intent). For Stable 0.6.1 and previews through Alpha 3, use the supported textarea form without a labels field. Alpha 4 adds [label checks](#labels).
 
 ## Make the missing case visible
 
@@ -22,7 +22,7 @@ Read `structure`, `source_coverage`, `semantic_assessment` and the exact `public
 
 ## Keep Issue Form labels through creation
 
-The Alpha 4 candidate accepts a top-level `labels` entry on a supported textarea form. For example, a project with two existing labels can add this entry to the form.
+Alpha 4 accepts a top-level `labels` entry on a supported textarea form. For example, a project with two existing labels can add this entry to the form.
 
 ```yaml
 labels: [bug, needs review]

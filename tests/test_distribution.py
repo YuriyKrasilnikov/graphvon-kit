@@ -550,6 +550,19 @@ class DistributionTests(unittest.TestCase):
         run("remove", "--plan", run("plan")["removal_id"], "--coordinated")
         self.assertFalse((project / "guide.md").exists())
 
+    def test_installed_feedback_status_leaves_an_unenrolled_checkout_untouched(self):
+        project, environment = self.shadow_project()
+        before = self.snapshot()
+        result = subprocess.run(
+            [sys.executable, "-I", "-B", "-m", "graphvon.feedback", "status"],
+            cwd=project, env=environment, text=True, capture_output=True, timeout=20,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr or result.stdout)
+        status = json.loads(result.stdout)
+        self.assertIs(status["enabled"], False)
+        self.assertIs(status["review"], False)
+        self.assertEqual(self.snapshot(), before)
+
     def test_installed_manager_reads_an_empty_local_catalogue_through_both_interfaces(self):
         # Use a fresh account for the caller. No registration or real project is needed.
         self.environment.update(HOME=str(self.scratch), XDG_STATE_HOME=str(self.scratch / "state"))

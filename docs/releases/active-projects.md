@@ -1,9 +1,31 @@
-# Graphvon 0.6.2a4 release notes
+# Graphvon 0.6.2a5 release notes
 
-**Alpha 4 is a candidate. Stable remains 0.6.1.** Use the
-[Alpha 4 instructions](alpha-0.6.2a4.md) only once the exact preview
-record and matching files are available. Keep the previous kit for
-recovery. For the earlier feedback preview, see [Alpha 3](alpha-0.6.2a3.md).
+**Alpha 5 is a preview. Stable remains 0.6.1.** Follow the
+[trial and return guide](alpha-0.6.2a5.md) with the published prerelease
+record and all three verified files. For the previous preview, use the
+[Alpha 4 instructions](alpha-0.6.2a4.md).
+
+## What to verify in the Alpha 5 trial
+
+- After a permitted Git operation, check both the actual send policy
+  and [the installed environment](../integrate/git.md#send). An earlier
+  launcher can leave generated files behind. Preserve a changed installation
+  and [review the recovery boundary](../operate/interruption.md#managed-cache).
+- Compare the [manager's release evidence](../operate/manage.md) with the
+  project journal. Check each provider's actual execution separately.
+- If your project opted in, review [feedback capacity and coverage](../work/feedback.md#coverage).
+  A missed observation leaves the original operation's decision intact.
+  A coordinator can [investigate a material outcome](../work/feedback.md#useful-note)
+  even without an event to link.
+
+Keep an earlier kit and its recovery inputs. Review the [selected send handler](alpha-0.6.2a5.md#return-with-a-separately-installed-send-hook)
+before any return. A package switch alone cannot confirm either
+its next invocation or the availability of earlier feedback. Collection
+and review remain separate choices.
+
+## Graphvon 0.6.2a4 release notes
+
+**Alpha 4 is a published preview.** Follow the [Alpha 4 instructions](alpha-0.6.2a4.md) with its own verified files. Keep the previous kit for recovery. For the earlier feedback preview, see [Alpha 3](alpha-0.6.2a3.md).
 
 ## Choose which projects to manage
 

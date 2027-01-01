@@ -78,7 +78,7 @@ def _parser() -> argparse.ArgumentParser:
         group.add_argument("--here", action=_Once, nargs=0, help="Select the current registered Git root.")
 
     selection(command("status", "Inspect selected installations. Default is all registrations."))
-    feedback = command("feedback", "Read permitted live summaries only. Default is all registrations.")
+    feedback = command("feedback", "Read permitted live summaries, capacity and explicit judgments. Default is all registrations.")
     selection(feedback)
     feedback.epilog = ("GRAPHVON_FEEDBACK_WAIT_SECONDS limits each earlier reader response or exit "
                        "(0.001 to 2147483.647 seconds, default 15). Retry unavailable readers after "
@@ -156,7 +156,7 @@ def _overview(store: Store, operation: str, entries: list[dict], locks: ExitStac
             elif operation == "status":
                 row.update(manage_status.inspect_project(entry))
             else:
-                sessions.append((row, manage_status.prepare_review(entry)))
+                sessions.append((row, manage_status.prepare_review(entry, details=True)))
         except (Refusal, OSError, ValueError):
             row["status"] = "unavailable"
 
@@ -164,8 +164,8 @@ def _overview(store: Store, operation: str, entries: list[dict], locks: ExitStac
     # answering. A changed decision invalidates just that reader's result.
     for row, session in sessions:
         try:
-            summary, recheck = locks.enter_context(session)
-            row.update(status="available", summary=summary)
+            view, recheck = locks.enter_context(session)
+            row.update(status="available", **view)
             reviews.append((row, recheck))
         except (Refusal, OSError, ValueError):
             row["status"] = "unavailable"
@@ -233,8 +233,9 @@ def _encode(result: dict, reviews: _Reviews) -> str:
             try:
                 recheck()
             except (Refusal, OSError, ValueError):
-                del row["summary"]
-                row["status"] = "unavailable"
+                name = row["name"]
+                row.clear()
+                row.update(name=name, status="unavailable")
                 result["status"] = "partial"
                 changed = True
         if not changed:

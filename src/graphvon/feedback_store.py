@@ -26,6 +26,8 @@ TOPICS = frozenset(("general", "performance", "upgrade", "hooks", "scope", "prac
 MAX_TEXT = 1000
 MAX_ROWS = 4096
 MAX_VALUE = (1 << 63) - 1
+# Bound contention inside SQLite only. Consent changes never wait behind a reader.
+_BUSY_SECONDS = 2.0
 VERSION_PATTERN = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:(?:a|b|rc)(?:0|[1-9][0-9]*))?"
 _ID = re.compile(r"[0-9a-f]{32}")
 _SCHEMA = (
@@ -34,17 +36,41 @@ _SCHEMA = (
 )
 
 
+class CapacityError(ValueError):
+    """The retained observations leave no slot for a new ID."""
+
+
+class _Conflict(ValueError):
+    pass
+
+
+class _Disabled(PermissionError):
+    pass
+
+
+def _storage_error(error: sqlite3.Error) -> OSError | ValueError:
+    if (getattr(error, "sqlite_errorcode", 0) & 255) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+        return BlockingIOError("Feedback busy.")
+    return ValueError("Feedback unavailable.")
+
+
 class _View(dict):
     """Keep consent and local generation keys out of reports and serialized data."""
 
     revision: str | None = None
     generation: str | None = None
+    remaining: int = MAX_ROWS
     _verify = None
 
     def recheck(self) -> None:
         """Revalidate the source and authority before output, while still locked."""
         _require(self._verify is not None)
-        self._verify()
+        # A grouped response can recheck this view after the storage
+        # context has yielded. Keep a late failure local to this source.
+        try:
+            self._verify()
+        except sqlite3.Error as error:
+            raise _storage_error(error) from error
 
 
 def _require(condition):
@@ -194,8 +220,8 @@ def _database(path: Path) -> os.stat_result | None:
 
 
 @contextmanager
-def _store(root: Path, *, create=False, recording=False):
-    """Serialize the decision with its use. No wait behind another operation."""
+def _store(root: Path, *, create=False, recording=False, automatic=False, snapshot=False):
+    """Keep authority stable while SQLite serializes the shorter data operations."""
     try:
         scope, git = _checkout(root)
         folder = _folder(scope, create)
@@ -204,7 +230,10 @@ def _store(root: Path, *, create=False, recording=False):
             return
         fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            # Control changes, explicit notes and approved file publication
+            # still exclude every other operation, including earlier clients.
+            shared = automatic or snapshot
+            fcntl.flock(fd, (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | fcntl.LOCK_NB)
             _require(os.path.samestat(os.fstat(fd), _private(folder.lstat(), True)))
             path = folder / "local.db"
             info = _database(path)
@@ -217,12 +246,24 @@ def _store(root: Path, *, create=False, recording=False):
                 info = path.lstat()
             original = _private(info, False)
             _require(original.st_size <= 64 * 1024 * 1024)
-            with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, timeout=0,
+            version = _version()
+            active = _binding(git, version)
+            with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True,
+                                         timeout=_BUSY_SECONDS if shared else 0,
                                          isolation_level=None)) as db:
                 db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 16384)
                 db.execute("PRAGMA trusted_schema=OFF")
                 db.execute("PRAGMA synchronous=FULL")
                 db.execute("PRAGMA secure_delete=ON")
+                if automatic:
+                    # Acquire the writer first. Setting exclusive locking mode
+                    # earlier can leave competing readers trying to upgrade.
+                    # Keep this writer across the gap and publication commits.
+                    db.execute("BEGIN EXCLUSIVE")
+                    _require(db.execute("PRAGMA locking_mode=EXCLUSIVE").fetchone() == ("exclusive",))
+                    db.execute("PRAGMA busy_timeout=0")
+                elif snapshot:
+                    db.execute("BEGIN")
                 _require(db.execute("PRAGMA journal_mode").fetchone() == ("delete",))
                 if fresh:
                     db.execute("BEGIN IMMEDIATE")
@@ -244,8 +285,6 @@ def _store(root: Path, *, create=False, recording=False):
                 if recording and not enabled:
                     yield None
                     return
-                version = _version()
-                active = _binding(git, version)
                 allowed = bool(enabled and binding == active)
                 view = _View(enabled=allowed, review=bool(allowed and review),
                              events=[], notes=[], incomplete=bool(dirty))
@@ -273,7 +312,9 @@ def _store(root: Path, *, create=False, recording=False):
                     view.generation = None
         finally:
             os.close(fd)
-    except (Refusal, sqlite3.Error, TypeError, RecursionError) as error:
+    except sqlite3.Error as error:
+        raise _storage_error(error) from error
+    except (Refusal, TypeError, RecursionError) as error:
         raise ValueError("Feedback unavailable.") from error
 
 
@@ -321,9 +362,9 @@ def _read_rows(db, state) -> None:
 
 
 @contextmanager
-def locked(root: Path, *, shared=False, rows=True):
-    """Keep consent locked and permit a final recheck immediately before use."""
-    with _store(root) as current:
+def locked(root: Path, *, shared=False, rows=True, snapshot=False):
+    """Keep consent through use. Snapshots allow new events after the read."""
+    with _store(root, snapshot=shared or snapshot) as current:
         if shared and (not current or not current[1]["review"]):
             raise PermissionError("Review unavailable.")
         if not current:
@@ -332,6 +373,7 @@ def locked(root: Path, *, shared=False, rows=True):
                 _require(folder is None or _database(folder / "local.db") is None)
 
             state = _View(enabled=False, review=False, events=[], notes=[], incomplete=False)
+            state.remaining = MAX_ROWS
             state._verify = still_absent
             try:
                 yield state
@@ -339,14 +381,21 @@ def locked(root: Path, *, shared=False, rows=True):
                 state._verify = None
             return
         db, state, _, _, _ = current
+        used = db.execute("SELECT coalesce(max(number), 0) FROM observations").fetchone()[0]
+        _require(0 <= used <= MAX_ROWS)
+        state.remaining = MAX_ROWS - used
         if rows:
             _read_rows(db, state)
+        # The response represents one snapshot. Release its SQLite read
+        # transaction before serialization, retaining the consent lock.
+        db.commit()
+        if rows:
             state.recheck()
         yield state
 
 
 def read(root: Path, *, shared=False, rows=True) -> dict:
-    with locked(root, shared=shared, rows=rows) as state:
+    with locked(root, shared=shared, rows=rows, snapshot=True) as state:
         return state
 
 
@@ -377,9 +426,9 @@ def _publish(db, row) -> None:
 
 
 def _append(root, fields, identifier):
-    with _store(root, recording=True) as current:
+    with _store(root, recording=True, automatic="operation" in fields) as current:
         if not current or not current[1]["enabled"]:
-            raise PermissionError("Feedback disabled.")
+            raise _Disabled("Feedback disabled.")
         db, _, _, version, check = current
         key = secrets.token_hex(16) if identifier is None else identifier
         row = {**fields, "id": key, "version": version, "at": int(time.time())}
@@ -389,7 +438,12 @@ def _append(root, fields, identifier):
                  if identifier is not None else None)
         if prior:
             saved = _decode(key, prior[0])
-            _require(saved == {**row, "at": saved["at"]})
+            # An exact note retry after an upgrade acknowledges the original
+            # observation, including its original version and timestamp.
+            if "kind" in fields:
+                row["version"] = saved["version"]
+            if saved != {**row, "at": saved["at"]}:
+                raise _Conflict("Observation ID already has different content.")
             check()
             return saved
         if fields.get("event") is not None:
@@ -399,8 +453,10 @@ def _append(root, fields, identifier):
         # rows readable. Only this transaction can resolve this reservation.
         check()
         db.execute("UPDATE consent SET dirty=CASE WHEN dirty=0 THEN 1 ELSE 2 END")
+        db.commit()
         db.execute("BEGIN IMMEDIATE")
-        _require(db.execute("SELECT coalesce(max(number), 0) FROM observations").fetchone()[0] < MAX_ROWS)
+        if db.execute("SELECT coalesce(max(number), 0) FROM observations").fetchone()[0] >= MAX_ROWS:
+            raise CapacityError("The feedback store is full.")
         _publish(db, row)
         db.execute("UPDATE consent SET dirty=CASE WHEN dirty=1 THEN 0 ELSE 2 END")
         check()
@@ -412,11 +468,20 @@ def note(root: Path, kind: str, *, topic="general", event=None, text="", id=None
     return _append(root, {"kind": kind, "topic": topic, "event": event, "text": text}, id)
 
 
-def observe(root: Path, operation: str, outcome: str, elapsed_ms: int | None, *, id=None) -> None:
-    """Bounded best effort. Never retry or alter the operation being observed."""
+def observe(root: Path, operation: str, outcome: str, elapsed_ms: int | None, *, id=None) -> str | None:
+    """Return this recording outcome only. None means storage could not confirm it."""
     try:
         if _lstat(_location()) is None:
-            return
+            return "off"
         _append(root, {"operation": operation, "outcome": outcome, "elapsed_ms": elapsed_ms}, id)
+        return "accepted"
+    except _Disabled:
+        return "off"
+    except BlockingIOError:
+        return "busy"
+    except CapacityError:
+        return "full"
+    except _Conflict:
+        return "conflict"
     except Exception:
-        return
+        return None

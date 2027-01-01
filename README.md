@@ -2,13 +2,17 @@
 
 Graphvon helps a team turn a request into a task, choose checks and leave a result another contributor can verify. A new project can try the starter practices. An established project can fill one gap and keep its working checks.
 
-Graphvon 0.6.1 is the stable release. Choose `--stable 0.6.1` to install that exact version. A bare `--stable` can select a later stable release. Graphvon 0.6.2a3 remains available as an opt-in preview with its own kit. Graphvon 0.6.2a4 is a candidate. Once its release record and verified files are available, [try the alpha preview](#try-the-alpha-preview) from a pinned 0.6.1 project.
+Graphvon 0.6.1 is the stable release. Choose `--stable 0.6.1` to install that exact version. A bare `--stable` can select a later stable release.
+
+Graphvon 0.6.2a5 is an opt-in preview. Once its prerelease record and verified files are available, [try Alpha 5](#try-the-alpha-preview) from a pinned 0.6.1 project. For Alpha 4, use `--preview 0.6.2a4` with its own kit.
 
 Version 0.6.0 remains an earlier stable release. All seven previews through 0.5.2 retain their original tags and channels. Installing a new launcher leaves each project's release selection in place.
 
-**Manage local projects.** Alpha 4 adds `graphvon-obtain manage`. Each checkout grants its own permissions. Inspect a group and review one plan before changing any selection. Keep pending effects visible per project. See [Manage selected projects locally](release/README.md#manage-selected-projects-locally).
+**Manage local projects.** Since Alpha 4, `graphvon-obtain manage` lets you inspect a group and review one plan before changing any selection. Each checkout grants its own permissions. Keep pending effects visible per project. See [Manage selected projects locally](release/README.md#manage-selected-projects-locally).
 
 **Feedback is off by default.** Since Alpha 3, a team can keep observations for one checkout outside its working tree, see which operation took time and explain a missed outcome to a reviewer offline. Each handoff requires a preview and approval. A shared description is written separately from the private note. Read [Optional project feedback](release/README.md#optional-project-feedback) before enabling it. A normal install, update or check needs no participation.
+
+**Investigate a significant outcome.** Ask the coordinator or another investigator to compare the actual result with the original request. The coordinator verifies the finding. If local feedback is enabled and authorized, record a useful note even if no matching event was retained. Identify rehearsals separately. The [method guide](docs/method/README.md#investigate-a-significant-outcome-before-recording-feedback) explains when to revisit a practice.
 
 - **New project** — [Preview the installation](#installation) and see a Git check refuse an incomplete change.
 - **Existing installation** — [Switch a pinned checkout](#switch-a-pinned-checkout) or [review all selected providers](release/README.md#upgrade-the-selected-project).
@@ -55,16 +59,18 @@ Use the project's requirements, decisions and working checks. The [method starte
 
 ## Try the alpha preview
 
-Use the following Alpha 4 instructions only after publication. Keep Alpha 3 inputs separate.
+Use the following Alpha 5 instructions only after publication. Keep earlier inputs separate. If a managed installation changed after a Git operation, [inspect the send hook](release/README.md#protect-the-installation-used-for-git-checks) before switching.
+
+For a new project, [preview the Alpha 5 starter](release/README.md#try-alpha-062a5). A first installation has no earlier pin to restore.
 
 The Alpha supports a verified upgrade from 0.6.1 on supported Linux storage that lacks directory creation times. This example tests the switch and an offline return. Start with one worktree, a settled 0.6.1 pin and the supplied private Git pair. Keep the same project selection and base Python. For a shared executor or additional providers, first [review all selected providers](release/README.md#upgrade-the-selected-project).
 
-1. [Bootstrap an exact preview with standard tools](release/README.md#bootstrap-an-exact-preview-with-standard-tools). Require the published `v0.6.2a4` record with `draft: false` and `prerelease: true`. Verify `graphvon-0.6.2a4.tar`, `graphvon-0.6.2a4.tar.sha256` and `graphvon-0.6.2a4-py3-none-any.whl` against that release. Stop if any input is missing or differs.
-2. Set `alpha_python` to the absolute path of the Python interpreter in the verified 0.6.2a4 environment. Use this client in both directions. Keep separate absolute paths to each full REST record (`alpha_record`, `stable_record`) and each directory containing its archive, checksum and dependency wheels (`alpha_supply`, `stable_supply`). The `v0.6.1` record must have both `draft` and `prerelease` set to false.
+1. [Bootstrap an exact preview with standard tools](release/README.md#bootstrap-an-exact-preview-with-standard-tools). Require the published `v0.6.2a5` record with `draft: false` and `prerelease: true`. Verify `graphvon-0.6.2a5.tar`, `graphvon-0.6.2a5.tar.sha256` and `graphvon-0.6.2a5-py3-none-any.whl` against that release. Compare the two copies of the wheel byte for byte. Stop on any missing input or mismatch.
+2. Set `alpha_python` to the absolute path of the Python interpreter in the verified 0.6.2a5 environment. Use this client in both directions. Keep separate absolute paths to each full REST record (`alpha_record`, `stable_record`) and each directory containing its archive, checksum and dependency wheels (`alpha_supply`, `stable_supply`). The `v0.6.1` record must have both `draft` and `prerelease` set to false.
 3. [Check storage and coordinate writers](release/README.md#check-storage-and-coordinate-writers). From the original Git root, preview the switch.
 
 ```bash
-"$alpha_python" -I -B -m graphvon.obtain --switch --preview 0.6.2a4 \
+"$alpha_python" -I -B -m graphvon.obtain --switch --preview 0.6.2a5 \
   --record "$alpha_record" --offline "$alpha_supply"
 ```
 

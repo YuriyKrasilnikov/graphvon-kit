@@ -53,12 +53,15 @@ def _parser() -> argparse.ArgumentParser:
     def command(name, description):
         return commands.add_parser(name, help=description, description=description, allow_abbrev=False)
 
-    command("status", "Read flags only. Here incomplete indicates a known gap in recording.")
+    command("status", "Read flags and remaining slots for calls and notes. Recording coverage is "
+                      "incomplete for a known gap and unknown otherwise. Check expected calls separately.")
     for name, (_, description) in _CHANGES.items():
         command(name, description)
-    command("report", "Show local events, private notes and a summary. Top-level incomplete flags recording gaps. "
+    command("report", "Read a private snapshot of calls and notes, remaining slots and explicit judgments. "
+                      "A later call appears on the next read. Compare expected calls independently. "
                       "Summary incomplete also covers no events, missing timings or unknown outcomes.")
-    note = command("note", "Save a private note while collection is enabled. Reuse its ID only for an exact retry.")
+    note = command("note", "Save an optional judgment while collection is enabled. Link it to an event "
+                           "only when that call is known. Reuse its ID only for an exact retry.")
     note.add_argument("kind", choices=sorted(store.KINDS))
     note.add_argument("--topic", choices=sorted(store.TOPICS), action=_Once, help="Default is general.")
     note.add_argument("--event", metavar="ID", action=_Once, help="Existing local event, 32 lowercase hex digits.")
@@ -140,16 +143,18 @@ def _run(args: argparse.Namespace, locks: ExitStack, views: list[store._View]) -
             raise _InputError
         # Retain each grant under its lock, but keep only one project's
         # private rows in memory while computing the summaries.
-        projects = []
+        projects, judgments, coverage = [], [], []
         for root in roots:
             state = locks.enter_context(store.locked(root, shared=True))
             views.append(state)
             if state["enabled"] is not True or state["review"] is not True:
                 raise ValueError
             projects.append(reports.summary(state))
+            judgments.append(reports.judgments(len(state["events"]), state["notes"]))
+            coverage.append("incomplete" if state["incomplete"] else "unknown")
             state["events"].clear()
             state["notes"].clear()
-        return {"projects": projects}
+        return {"projects": projects, "judgments": judgments, "recording_coverage": coverage}
     if op == "combine":
         return reports.combine([_path(path) for path in args.files])
 
@@ -158,11 +163,15 @@ def _run(args: argparse.Namespace, locks: ExitStack, views: list[store._View]) -
         store.configure(root, op)
         return {"status": _CHANGES[op][0]}
     if op in ("status", "report"):
-        state = locks.enter_context(store.locked(root, rows=op == "report"))
+        state = locks.enter_context(store.locked(root, rows=op == "report", snapshot=True))
         views.append(state)
         result = {key: state[key] for key in ("enabled", "review", "incomplete")}
+        result["recording_coverage"] = "incomplete" if state["incomplete"] else "unknown"
+        result["capacity"] = {"limit": store.MAX_ROWS, "used": store.MAX_ROWS - state.remaining,
+                              "remaining": state.remaining, "full": state.remaining == 0}
         if op == "report":
-            result.update(events=state["events"], notes=state["notes"], summary=reports.summary(state))
+            result.update(events=state["events"], notes=state["notes"], summary=reports.summary(state),
+                          judgments=reports.judgments(len(state["events"]), state["notes"]))
         return result
     if op == "note":
         event, note_id = _hex(args.event, 32), _hex(args.id, 32)
@@ -207,6 +216,11 @@ def _unavailable(op: str | None, error: Exception | KeyboardInterrupt) -> dict:
                       "Ask each owner for a newly reviewed summary with observation handles.")
     elif op == "combine":
         result["next"] = "Check the selected files, their permissions and any conflicting observations."
+    elif op == "note" and isinstance(error, store.CapacityError):
+        result.update(code="capacity", next="Storage is full. The new note was not saved. "
+                      "Check report before retrying an existing ID. Never repeat the underlying action. "
+                      "Preserve any needed private report. Only clear if you intend to delete local history "
+                      "and end review access. Enable separately to start a new history.")
     elif isinstance(error, BlockingIOError):
         result.update(code="busy", next="Wait for the active operation to finish, then inspect the local result.")
     elif isinstance(error, OSError) and error.errno in (errno.ENOSPC, errno.EDQUOT, errno.EROFS):
