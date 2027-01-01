@@ -1,6 +1,6 @@
 # Check the staged change and message
 
-A guide can look correct in your editor while the next commit drops the form used to review saved reports. Check the index and the proposed message separately. Stable 0.6.1 and Alpha 0.6.2a2 support both Git events.
+A guide can look correct in your editor while the next commit drops the form used to review saved reports. Check the index and the proposed message separately. Stable 0.6.1, Alpha 0.6.2a2 and Alpha 0.6.2a3 support both Git events.
 
 ## Choose the checks to keep
 

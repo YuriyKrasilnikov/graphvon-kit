@@ -45,4 +45,4 @@ A local note may be enough. To [install Stable 0.6.1](../guide/installation.md),
 
 For one Git event, a local handler, materials alone or Codex without Git checks, use [direct adoption](../guide/installation.md#direct). [Verify the selected check](../guide/installation.md#first-check) with a valid case, a refusal and a corrected retry.
 
-[Alpha 0.6.2a2](../releases/alpha-0.6.2a2.md) requires `--preview 0.6.2a2`. A first installation has no earlier version to restore. For a trial on an existing project, keep your stable installation and its recovery files.
+[Alpha 0.6.2a3](../releases/alpha-0.6.2a3.md) requires `--preview 0.6.2a3`. Its [local feedback](../work/feedback.md) is optional. Keep the [earlier Alpha 2 instructions](../releases/alpha-0.6.2a2.md) for that edition. A first installation has no earlier version to restore. For a trial on an existing project, keep your stable installation and its recovery files.

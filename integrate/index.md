@@ -2,7 +2,7 @@
 
 An analyst needs EUR in the preview and export of an old report. A commit check can keep the test instructions in place. Only an application trial can show what the analyst receives. Start by deciding where each check can still prevent the wrong outcome.
 
-Stable 0.6.1 and Alpha 0.6.2a2 support the selections below. The project chooses which events to connect.
+Stable 0.6.1, Alpha 0.6.2a2 and Alpha 0.6.2a3 support the selections below. The project chooses which events to connect.
 
 <a id="roles"></a>
 

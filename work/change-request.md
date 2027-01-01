@@ -1,6 +1,6 @@
 # Prepare and reconcile an Issue
 
-Give the next contributor a task they can check against the original request. If a tracker adds no value and the project allows local work, keep the outcome, responsible people and observations in the [task record](../method/index.md#preserve-intent). The GitHub route below works with Stable 0.6.1 and Alpha 0.6.2a2.
+Give the next contributor a task they can check against the original request. If a tracker adds no value and the project allows local work, keep the outcome, responsible people and observations in the [task record](../method/index.md#preserve-intent). The GitHub route below works with Stable 0.6.1, Alpha 0.6.2a2 and Alpha 0.6.2a3.
 
 ## Make the missing case visible
 

@@ -1,4 +1,6 @@
-# Graphvon 0.6.2a2 preview
+# Graphvon 0.6.2a3 preview
+
+<a id="graphvon-062a2-preview"></a>
 
 <a id="graphvon-062a1-preview"></a>
 
@@ -6,7 +8,7 @@
 
 Graphvon is a working method and a toolkit for teams. It helps you turn a request into a result someone can check, even when the plan changes or another person takes over.
 
-[Try one task without installing anything](#try-one-task) · [Choose a check](#choose-a-check) · [Install stable 0.6.1](#start-a-new-project) · [Update a project](#update-an-existing-project) · [Read the Alpha 2 notes](releases/active-projects.md)
+[Try one task without installing anything](#try-one-task) · [Choose a check](#choose-a-check) · [Install stable 0.6.1](#start-a-new-project) · [Update a project](#update-an-existing-project) · [Read the Alpha 3 notes](releases/active-projects.md)
 
 ## Explore the guide
 
@@ -45,11 +47,15 @@ This is the first Graphvon practice you can use today. Recover the obligations f
 - **Connect a project.** Choose the methods, skills, templates and Git or Codex checks your team needs. [Observe a real event](guide/installation.md#did-the-hook-run) before relying on automatic enforcement.
 - **Improve a practice.** Keep the earlier report as a regression case. On the next change, record what the extra check catches, how much time it costs and whether it holds up unrelated work. [Review the project's choices](releases/active-projects.md#priorities-and-project-choices).
 
+## Optional project feedback
+
+In [Alpha 3](releases/alpha-0.6.2a3.md), a project can [review slow checks and report missed problems](work/feedback.md). Collection is off by default. Each project decides separately whether to record local events or make a summary available for review.
+
 ## Choose a release
 
 **Stable installation.** Choose `--stable 0.6.1` to stay on Graphvon 0.6.1. A bare `--stable` can select a later stable release. The seven versions through 0.5.2 remain previews.
 
-**Alpha trial.** Graphvon 0.6.2a2 is a prerelease for projects that opt in. Read the [release notes](releases/active-projects.md) before testing. Check the `v0.6.2a2` record for `draft: false` and `prerelease: true`. Use the verified 0.6.2a2 client to preview `--switch --preview 0.6.2a2` from a settled 0.6.1 pin. Keep both installations and each release's verified files. After the trial, use the same client to preview `--switch --stable 0.6.1`. Review each plan separately and verify the selected checks after each change.
+**Alpha trial.** Graphvon 0.6.2a3 is a prerelease for projects that opt in. Read the [release notes](releases/active-projects.md) before testing. Check the `v0.6.2a3` record for `draft: false` and `prerelease: true`. Use the verified 0.6.2a3 client to preview `--switch --preview 0.6.2a3` from a settled 0.6.1 pin. Keep both installations and each release's verified files. After the trial, use the same client to preview `--switch --stable 0.6.1`. Review each plan separately and verify the selected checks after each change.
 
 <a id="graphvon-061"></a>
 

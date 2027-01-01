@@ -1,6 +1,6 @@
 # Reconcile every obligation
 
-A closed Issue can still lack an export check. Compare the handoff with the analyst’s request, then verify the effect at the recipient. The commands below apply to Stable 0.6.1 and Alpha 0.6.2a2.
+A closed Issue can still lack an export check. Compare the handoff with the analyst’s request, then verify the effect at the recipient. The commands below apply to Stable 0.6.1, Alpha 0.6.2a2 and Alpha 0.6.2a3.
 
 <a id="verify-evidence"></a>
 

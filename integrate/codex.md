@@ -4,7 +4,7 @@ Can a contributor accidentally delete the guide form used to review exports? Try
 
 ## Select the check before editing
 
-Stable 0.6.1 and Alpha 0.6.2a2 supply a synchronous documentation check for the native `apply_patch` tool. Ask the client owner to inspect every active settings source. Keep a working equivalent and separate assignment checks. Resolve duplicate or uncertain registrations before adding another.
+Stable 0.6.1, Alpha 0.6.2a2 and Alpha 0.6.2a3 supply a synchronous documentation check for the native `apply_patch` tool. Ask the client owner to inspect every active settings source. Keep a working equivalent and separate assignment checks. Resolve duplicate or uncertain registrations before adding another.
 
 For [direct adoption](../guide/installation.md#direct), this example selects a client without Git events.
 

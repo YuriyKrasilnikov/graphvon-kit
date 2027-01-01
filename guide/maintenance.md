@@ -1,4 +1,6 @@
-# Maintain Graphvon 0.6.2a2
+# Maintain Graphvon 0.6.2a3
+
+<a id="maintain-graphvon-062a2"></a>
 
 <a id="maintain-graphvon-062a1"></a>
 
@@ -40,7 +42,7 @@ A fresh Alpha installation has no earlier stable pin by default. Keep
 any independent handlers, project materials and recovery records with
 their owners. Do not change a selection to fit this example.
 
-Use the [verified Alpha wheel and record](installation.md#try-graphvon-062a2)
+Use the [verified Alpha wheel and record](installation.md#try-graphvon-062a3)
 after the preview is available. Retain `alpha_wheel`, `alpha_record` and
 `alpha_supply` from that procedure. Use the same Linux base Python as
 the stable installation for `python_executable`. Keep both releases'
@@ -54,13 +56,13 @@ for this example and keep the same shell for the return.
 alpha=(uv tool run --offline --no-config --no-python-downloads
        --python "$python_executable" --from "$alpha_wheel")
 UV_FIND_LINKS="$alpha_supply" UV_NO_INDEX=1 "${alpha[@]}" \
-  graphvon-obtain --switch --preview 0.6.2a2 \
+  graphvon-obtain --switch --preview 0.6.2a3 \
   --record "$alpha_record" --offline "$alpha_supply"
 ```
 
 This previews the change. Compare `source`, `target`, `executors` and
 `plan.effects` with the approved inputs. Expect the target to be the
-exact preview `0.6.2a2`. The `0.6.2` entry in `plan.migration_path`
+exact preview `0.6.2a3`. The `0.6.2` entry in `plan.migration_path`
 identifies an installation state. It does not select a final 0.6.2
 package. Stop on any incompatible input or unexpected change.
 After approval repeat the command with `--coordinated` and type `switch`
@@ -70,7 +72,7 @@ selected interpreter and both decisions.
 
 ```bash
 UV_FIND_LINKS="$alpha_supply" UV_NO_INDEX=1 "${alpha[@]}" \
-  graphvon-obtain --check-git --preview 0.6.2a2 --message "$message"
+  graphvon-obtain --check-git --preview 0.6.2a3 --message "$message"
 ```
 
 To preview a return without a download, retain both installations and
@@ -104,6 +106,44 @@ is pending. Preserve an unconfirmed directory and consult its owner.
 For storage without directory creation time, keep the trusted target
 record available for a forward preparation from the original stable
 installation.
+
+After switching, run `"$alpha_python" -I -B -m graphvon.feedback status` using the absolute path of the verified 0.6.2a3 interpreter as `alpha_python`. See [the first observation](../work/feedback.md#observe). Review the selected checkout separately. Keep existing recovery files for each earlier edition.
+
+## Switch from a retained Alpha 2 pin and return
+
+For a settled 0.6.2a2 pin with the supplied Git pair, one worktree and
+an unchanged selection, retain the original Alpha 2 installation. Pause
+writers and use the verified 0.6.2a3 interpreter for both directions.
+Set `alpha_python` to its absolute path, `alpha_record` to the verified
+Alpha 3 REST record, `alpha_supply` to its offline supply directory and
+`message` to a reviewed message file. Use absolute paths at the Git root.
+
+```bash
+"$alpha_python" -I -B -m graphvon.obtain --switch --preview 0.6.2a3 \
+  --record "$alpha_record" --offline "$alpha_supply"
+```
+
+Check the original and proposed versions, both executors and the retained
+selection. The two packages can share the 0.6.2 installation state.
+After approval repeat with `--coordinated` and confirm `switch`. Verify
+the selected version and both Git decisions before trying the return.
+
+```bash
+"$alpha_python" -I -B -m graphvon.obtain --check-git --preview 0.6.2a3 --message "$message"
+"$alpha_python" -I -B -m graphvon.obtain --switch --preview 0.6.2a2
+```
+
+The second command previews a return to the retained Alpha 2 pin offline.
+Review this plan separately. After approval repeat the switch command with
+`--coordinated` and confirm `switch`. Verify the original pin and events.
+
+```bash
+"$alpha_python" -I -B -m graphvon.obtain --check-git --preview 0.6.2a2 --message "$message"
+```
+
+If either change is interrupted, keep both supplies and reconcile the
+existing selection before changing direction. A direct installation
+without a retained pin has a separate procedure.
 
 ## Recover a direct client switch to 0.6.2a1
 

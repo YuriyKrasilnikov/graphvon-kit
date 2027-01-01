@@ -10,7 +10,7 @@ A `switch waiting` notice reports the phase, target and process ID after 240 sec
 
 Keep both installations, the adoption journal, pins, `.versions` directory, `.switch` receipt and any `.upgrade` receipt. [Inspect the active provider](../guide/maintenance.md#active-provider) at the original root. Compare the recorded target with the actual files and registrations.
 
-For example, a manager may retain a 0.5.1 pin and a preparation for 0.6.0 while the project journal records a direct installation of 0.6.2a1. Following an old retry message could select the wrong destination. Alpha 2 keeps `--check-update` unavailable on this conflict. When it can verify both private Git launchers, it reports their configured interpreter. Check execution separately. Preserve the working version and reconcile the discrepancy with the installation owner.
+For example, a manager may retain a 0.5.1 pin and a preparation for 0.6.0 while the project journal records a direct installation of 0.6.2a1. Following an old retry message could select the wrong destination. Alpha 2 and Alpha 3 keep `--check-update` unavailable on this conflict. When the command can verify both private Git launchers, it reports their configured interpreter. Check execution separately. Preserve the working version and reconcile the discrepancy with the installation owner.
 
 If the operation still matches, [review the original switch](../guide/maintenance.md#resume-an-entry-switch-or-return) with its exact channel, record, selection and participants. For a full upgrade, keep the same ownership inputs. Check what remains before approving any work. Once settled, [verify the selection and return path](switch.md). For an [interrupted withdrawal](withdraw.md), preserve the remaining files.
 

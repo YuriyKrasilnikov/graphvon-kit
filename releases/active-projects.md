@@ -1,4 +1,33 @@
-# Graphvon 0.6.2a2 release notes
+# Graphvon 0.6.2a3 release notes
+
+**Feedback is off by default. Stable remains 0.6.1.** Select
+`--preview 0.6.2a3` explicitly once the verified files are available.
+Follow the [Alpha 3 installation and return instructions](alpha-0.6.2a3.md).
+
+## Review feedback from participating projects
+
+A project can see which operation took time, link a missed outcome to
+a successful check and prepare a separate explanation for the recipient.
+For example, an earlier file may lose its currency during export even
+when both Git checks pass.
+
+[Try the two-project example](../work/feedback.md). Local collection,
+live review and creating a file are separate choices. Preview the entire
+file and approve the exact content and destination. There is no automatic
+network transfer. Private notes stay local. Only a separately supplied
+description is included when you choose to share one.
+
+The recipient can recognize observations that appear in successive
+copies without treating two independent calls with the same measurements
+as one. Per-observation handles allow that matching. Keep each approved
+copy private. You can stop recording, withdraw live review and clear local
+data. Copies already delivered remain with the recipient.
+
+Keep each earlier Alpha's original files for return and recovery. An
+interrupted direct transfer to Alpha 1 still needs the verified Alpha 2
+recovery client. Alpha 3 is a separate choice.
+
+## Graphvon 0.6.2a2 release notes
 
 **0.6.2a2 is an opt-in Alpha. Stable remains 0.6.1.** Choose
 `--preview 0.6.2a2` for this preview or `--stable 0.6.1` for the stable
