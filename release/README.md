@@ -1,4 +1,6 @@
-# Graphvon 0.6.2a4 installation archive
+# Graphvon 0.6.2a5 installation archive
+
+<a id="graphvon-062a4-installation-archive"></a>
 
 <a id="graphvon-062a3-installation-archive"></a>
 
@@ -18,14 +20,15 @@
 
 <a id="graphvon-041-preview-archive"></a>
 
-**Alpha 4 is a candidate.** Wait for the published preview record and all
-three verified files before installing it. Keep the original Alpha 3
-kit and recovery inputs.
+**Alpha 5 is a preview.** Use the published prerelease record and
+verify all three files before installation. If the release or a file is
+unavailable, keep the current selection. Retain the earlier Alpha 4 kit
+and recovery inputs.
 
 Keep `--stable 0.6.1` for the stable release. To try the Alpha, follow
 [the explicit preview procedure](#bootstrap-an-exact-preview-with-standard-tools).
-Use a separate verified release record and a 0.6.2a4 launcher for
-`--preview 0.6.2a4`. Keep the current selection if the project has not
+Use a separate verified release record and a 0.6.2a5 launcher for
+`--preview 0.6.2a5`. Keep the current selection if the project has not
 chosen a change.
 
 `v0.6.1` is stable. The older `v0.5.1` and `v0.5.2` remain previews. Confirm the
@@ -103,7 +106,7 @@ Compare the saved JSON with the trusted publisher's record.
 
 | REST field | Required value for stable 0.6.1 or the selected Alpha |
 | --- | --- |
-| `tag_name` | Exactly `v0.6.1` for stable, `v0.6.2a4` for the candidate once published, or the original `v0.6.2a3`, `v0.6.2a2` or `v0.6.2a1` for an earlier preview. |
+| `tag_name` | Exactly `v0.6.1` for stable, `v0.6.2a5` for Alpha 5, or the original `v0.6.2a4`, `v0.6.2a3`, `v0.6.2a2` or `v0.6.2a1` for an earlier preview. |
 | `draft`, `prerelease` | Boolean `false`, `false` for stable or `false`, `true` for Alpha. |
 | `html_url` | The approved `YuriyKrasilnikov/graphvon-kit` repository and this exact release tag. |
 | `body` | One **Verified inputs** section with the full **Source revision**, **Archive SHA-256** and **Wheel SHA-256** for this release. |
@@ -877,14 +880,46 @@ preview and confirm the previous channel and version with its own inputs
 and wheel path. After either change, resolve the command in a fresh shell
 and check each project's independent pin, interpreter and active events.
 
+### Protect the installation used for Git checks
+
+An earlier `pre-push` launcher can write Python bytecode to its own
+managed installation. The next integrity check can then refuse even
+if the Git operation was permitted. Before a permitted push with a
+potentially affected launcher, make sure the actual process starting Git
+has `PYTHONDONTWRITEBYTECODE=1`. An environment setting in another
+terminal does not affect a running editor.
+
+If inspection already reports a changed installation, preserve the
+original release files, pins, registration, journal, policies and
+selected handlers. Removing a cache cannot recreate the original
+directory identity. Reconcile the affected installation before changing
+its selection. A successful pre-commit check does not establish that
+pre-push ran or left the installation usable.
+
+The message `The retained installation changed.` leaves the cause
+unconfirmed. Use **Checkout inspection** from a separate verified
+environment. Preserve the original consumer bindings. A fresh environment
+cannot validate an existing pin. A switch and an installation repair
+require separate evidence.
+
+After an authorized change or return, identify the exact interpreter
+and existing policy of the send hook. Verify a permitted operation and
+a required refusal in an authorized trial, then check the installation
+again. For a return to an earlier launcher, retain the corresponding
+protection before using Git. Full upgrade can refuse to transfer a send
+hook to a release without the required launcher protocol. Check the
+actual binding before choosing a return, even with the same Python path.
+If the send handler stays on another version, record it separately and
+verify it with its owner.
+
 ## Manage selected projects locally
 
-The Alpha 4 candidate can coordinate several explicit Git roots under
+Since Alpha 4, Graphvon can coordinate several explicit Git roots under
 one local account. Each owner chooses what the operator can inspect or
 update. Registration leaves project checks and feedback collection alone.
 Protect the account's plans and local paths.
 
-Once verified Alpha 4 files are available, set `alpha_python` to the
+For this example use the verified Alpha 5 kit. Set `alpha_python` to the
 absolute path of that environment's `bin/python`. From a settled checkout
 with its owner's approval, choose a name and register for inspection only.
 
@@ -896,6 +931,9 @@ manage=("$alpha_python" -I -B -m graphvon.manage)
 ```
 
 The same subcommands are available under `graphvon-obtain manage`.
+For read-only authority, use the permitted inspection commands and stop.
+The management plan itself needs the project's update grant and can write
+private preparation files. A status or feedback grant alone is insufficient.
 At the second root register a different name in the same group with
 its own approved options.
 Choose a group with no other members for this example. Inspect it with
@@ -903,8 +941,8 @@ Choose a group with no other members for this example. Inspect it with
 the Git hooks and the active client actually use. A summary needs both
 `--allow feedback` and a separate active review grant. An unavailable
 summary leaves the installation decision independent. To read a permitted
-Alpha 3 summary, register with `--feedback-python` pointing to the verified
-Alpha 3 environment's absolute `bin/python` path. Keep its matching
+Alpha 3 or Alpha 4 summary, register with `--feedback-python` pointing
+to the selected environment's absolute `bin/python` path. Keep its matching
 `bundle` next to that environment outside Git. Use the same base Python
 executable as the manager. Check `feedback --group trial` for each
 authorized result and any unavailable readers.
@@ -922,7 +960,7 @@ full REST record and offline supply. Start with two independent settled
 private inputs. Inspect the membership and exact target.
 
 ```bash
-"${manage[@]}" plan --group trial --preview 0.6.2a4 \
+"${manage[@]}" plan --group trial --preview 0.6.2a5 \
   --record "$alpha_record" --offline "$alpha_supply" --strict
 ```
 
@@ -997,7 +1035,7 @@ Collection and local review start off. Installing the preview and enabling
 its project checks leave feedback off. Ordinary work and project practice
 reviews can continue without it. Run these commands at the intended Git
 root. First set `alpha_python` to the absolute path of the verified
-0.6.2a4 environment’s `bin/python`. Only this local account should have
+0.6.2a5 environment’s `bin/python`. Only this local account should have
 access to the feedback directory under `~/.local/state/graphvon/feedback`.
 Keep the checkout available until you have cleared any unwanted records.
 
@@ -1014,7 +1052,17 @@ leaves the actual edit unconfirmed. Missing observations stay unknown.
 ```bash
 "$alpha_python" -I -B -m graphvon.feedback enable
 "$alpha_python" -I -B -m graphvon.feedback report
-"$alpha_python" -I -B -m graphvon.feedback note missed --topic scope
+```
+
+For a verified omission without a recorded event, follow **Decide which
+case matters** below. With permission, put the finding in `finding` and
+set `note_id` to a fresh 32-character lowercase hexadecimal value. Keep
+that ID available to check a lost reply before any exact retry.
+
+```bash
+printf '%s\n' "$finding" |
+  "$alpha_python" -I -B -m graphvon.feedback note missed --topic scope --id "$note_id" --stdin
+"$alpha_python" -I -B -m graphvon.feedback report
 ```
 
 Use `--event` with an ID from the local report to link a note to one
@@ -1029,7 +1077,7 @@ timing and decisions. Follow the note's event to see which check it
 describes. A handler duration measures one invocation. Concurrent
 handlers can overlap, so adding durations cannot measure wall time.
 
-For an offline handoff, set `out` to a new absolute filename in a directory
+Use a verified finding for an authorized handoff. Set `out` to a new absolute filename in a directory
 owned by your account with mode 0700 outside Git and the feedback store.
 The file includes observation handles, UTC days, versions, operations,
 decisions, durations and feedback categories. Handles let a recipient
@@ -1074,15 +1122,184 @@ Use `disable` to stop recording and end live review. Use `clear` to
 remove the local observations and notes and turn collection off. Copies
 already delivered remain with the recipient. Recheck `status` after
 a version or installation change. Retain this client to manage local
-feedback if returning to an earlier release.
+feedback if returning to an earlier release. Confirm the earlier reader can open the retained history with the expected links. Recheck collection and review permissions separately after changing versions.
+
+### Decide which case matters
+
+A coordinator or another investigator can follow a significant result
+back to the original request and verify its effect at the recipient.
+The coordinator checks the conclusion. For example, an accepted commit can
+still leave an old export without its currency. Verify the missing field
+before describing the impact. Keep controlled tests separate from reports
+of ordinary use. There is no minimum number of reports.
+
+With permission and local collection enabled, write one useful note about
+the finding. Include what was expected, the observed consequence and the
+next check. Link a verified event when it exists. With no matching event,
+omit `--event`. Record the result of the check and the assessment of its
+value separately. Sharing is a separate decision.
+
+Read `judgments` alongside the observations in an Alpha 5 `report`.
+`not_reported` leaves the outcome's value to the recipient unknown.
+`reported` means a note exists. The coordinator must still verify the
+consequence and distinguish a controlled exercise from everyday work.
+
+### Check capacity before a retry
+
+On Alpha 5, local `status` and `report` include `capacity`.
+Events and notes share a limit of 4,096 entries. Check `used`, `remaining`
+and `full`. A new note that cannot fit returns `unavailable` with
+`code=capacity`. Check any earlier attempt using its original ID. A
+matching retry can confirm the saved note without using another slot.
+
+Check `recording_coverage`. A known gap is `incomplete`. The value
+`unknown` allows for missing attempts even when no gap flag was recorded.
+Use an independent count to check coverage. Never rerun the underlying
+action to reproduce a missing observation. A private report can include
+sensitive text. It cannot serve as an imported history or an approved
+summary. Keep records unless their owner separately chooses deletion.
 
 ## Bootstrap an exact preview with standard tools
 
-Use these steps for Alpha 4 only after publication. If its record or any
-asset is unavailable, retain the current installation and follow its own
-guide.
+For Alpha 5 use the published prerelease record and all three matching
+files. Stop if the record, archive, checksum or wheel is unavailable.
+
+### Try Alpha 0.6.2a5
+
+Use a separate empty download directory. Keep stable files, settings and
+pins intact. If you need an offline return, start with the verified
+0.6.1 pin described below. A first installation of Alpha has no previous
+stable pin to restore.
+
+```bash
+version=0.6.2a5
+```
+
+Follow [Save the REST release record](#save-the-rest-release-record)
+through the download step with this value. Require `tag_name` equal to
+`v0.6.2a5`, `draft` false and `prerelease` true. Read **Verified inputs**
+for this exact tag. Stop if the record or any asset is unavailable.
+Check `graphvon-0.6.2a5.tar`, `graphvon-0.6.2a5.tar.sha256` and
+`graphvon-0.6.2a5-py3-none-any.whl` using
+[the delivery checks](#check-the-delivery-before-installation). Follow
+[Install and preview](#install-and-preview) through the module and version
+check in a separate `candidate_env`. Require version `0.6.2a5`.
+
+Set `supply` to the absolute directory with the checked Alpha downloads
+and approved dependency wheels. Keep `record` and `candidate_env` as
+absolute paths for this Alpha. Choose one procedure at the receiving Git root.
+
+**New project.** Preview the starter plan.
+
+```bash
+"$candidate_env/bin/python" -I -B -m graphvon.obtain --preview 0.6.2a5 --starter \
+  --record "$record" --offline "$supply"
+```
+
+After approval, run the next command and type `apply` to confirm the
+fresh plan. Follow [the first check](#review-and-run-the-first-check)
+for the selected files and Git index.
+
+```bash
+"$candidate_env/bin/python" -I -B -m graphvon.obtain --preview 0.6.2a5 --starter \
+  --record "$record" --offline "$supply" --apply
+```
+
+**Switch from a stable pin and return.** This example uses a settled
+0.6.1 pin and the supplied private Git pair in a single checkout. Use the
+same base Python for both releases. Retain the stable record, supply,
+environment and project selection. Pause competing writers and Git events.
+This example excludes a separate pre-push hook. Before a switch or
+return with that hook, read [the send hook procedure](#return-with-a-separately-installed-send-hook).
+For shared or client registrations, review all consumers before any change. See [interrupted preparation](#resume-interrupted-preparation-or-switching)
+if the version store lacks directory creation times.
+
+```bash
+"$candidate_env/bin/python" -I -B -m graphvon.obtain --switch --preview 0.6.2a5 \
+  --record "$record" --offline "$supply"
+```
+
+Review the exact source and target, interpreters, selection and effects.
+The installation state may be labelled `0.6.2`. The target package must
+still be `0.6.2a5` on the preview channel. After approval, run the next
+command and type `switch` for the reviewed plan.
+
+```bash
+"$candidate_env/bin/python" -I -B -m graphvon.obtain --switch --preview 0.6.2a5 \
+  --record "$record" --offline "$supply" --coordinated
+```
+
+After `switched`, review the actual index and set `message` to the absolute
+path of an approved commit message. Check both Git events. Resolve any
+pending operation before changing direction.
+
+```bash
+"$candidate_env/bin/python" -I -B -m graphvon.obtain --check-git --preview 0.6.2a5 --message "$message"
+```
+
+To return offline, keep using the verified Alpha launcher. Preview the
+retained stable pin. Run the second command and confirm `switch` only
+after reviewing and approving the return plan.
+
+```bash
+"$candidate_env/bin/python" -I -B -m graphvon.obtain --switch --stable 0.6.1
+"$candidate_env/bin/python" -I -B -m graphvon.obtain --switch --stable 0.6.1 --coordinated
+```
+
+Check the active version and both events again after the return.
+
+```bash
+"$candidate_env/bin/python" -I -B -m graphvon.obtain --check-git --stable 0.6.1 --message "$message"
+```
+
+### Switch from a retained Alpha 4 pin and return
+
+Keep the original Alpha 4 record, archive, checksum, matching wheel and
+original environment. For a trial from a settled 0.6.2a4 pin, follow the
+forward switch above with the verified Alpha 5 inputs. Use the same Alpha 5
+interpreter with `--preview 0.6.2a4` for the return instead of the stable
+selector. Review the project selection, actual interpreter for each event,
+send policy and earlier feedback reader before proceeding.
+
+An earlier send hook can still write bytecode inside its installation.
+Follow **Protect the installation used for Git checks**. If the earlier
+environment cannot retain the agreed policy and controls, stop and review
+the sender separately with its owner. Verify the selected installation
+again after the actual authorized operation.
+
+### Return with a separately installed send hook
+
+The simple return assumes an intact earlier pin and the supplied Git
+pair. If an Alpha 5 pre-push handler must stay active, keep the newer
+installation and review its send policy with the owner. A plain switch
+can refuse this configuration. The older release cannot take over the
+new launcher. Do not authorize that transfer.
+
+Use the separate verified Alpha 5 `candidate_env` at the original Git root.
+Set `a4_record` and `a4_supply` to the trusted Alpha 4 record and supply.
+Set `requirements` to the reviewed inventory including pre-push and all
+required cases. Use absolute paths. Preview the change.
+
+```bash
+"$candidate_env/bin/python" -I -B -m graphvon.obtain --full-upgrade --preview 0.6.2a4 \
+  --record "$a4_record" --offline "$a4_supply" --requirements "$requirements"
+```
+
+Proceed only for a reviewed plan that keeps the Alpha 5 sender and
+an owner decision permitting that split. Pause competing use, repeat
+with `--coordinated` and confirm `upgrade`. Omit `--push-owner`. Expect
+`upgrade pending` and exit 1 if the restored Alpha 4 pin still has
+the Alpha 5 sender with `matches_target: false`. Verify the actual pin,
+both Git decisions, the send policy and the integrity of both installations.
+Keep the pending role open. This route cannot repair a damaged pin.
+
+
 
 ### Try Alpha 0.6.2a4
+
+For this earlier trial use the Alpha 4 kit and its own verified inputs.
+Check [the send hook](#protect-the-installation-used-for-git-checks)
+before a Git operation. The examples below use just the private Git pair.
 
 Use a separate empty download directory. Keep stable files, settings and
 pins intact. If you need an offline return, start with the verified
@@ -1174,7 +1391,7 @@ Check the active version and both events again after the return.
 For the published Alpha 3, use its own `v0.6.2a3` record, verified
 archive, checksum, wheel and guide. Select `--preview 0.6.2a3` with that
 kit. To try Alpha 4 from an existing Alpha 3 pin, follow the procedure
-below once the Alpha 4 files are available.
+below with the verified Alpha 4 files.
 
 ### Switch from a retained Alpha 3 pin and return
 
@@ -1224,7 +1441,7 @@ access independently.
 Keep the original `v0.6.2a2` release record, archive, checksum, wheel and guide.
 Use its own `--preview 0.6.2a2` instructions with those files. Preserve the
 Alpha 2 environment for recovery of an earlier direct transfer to Alpha 1.
-Neither Alpha 3 nor Alpha 4 can act as that recovery client.
+Use the verified Alpha 2 client for that recovery even if a later package is installed.
 
 ### Try Alpha 0.6.2a1
 

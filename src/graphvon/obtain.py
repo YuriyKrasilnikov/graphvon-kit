@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import base64
 from collections.abc import Callable
 from contextlib import ExitStack
@@ -547,7 +548,7 @@ def _selection_proof(value: object) -> bool:
             and (value[1] is None or is_digest(value[1])))
 
 
-_PREPARATION_EDITIONS = ("0.6.2a1", "0.6.2a2", "0.6.2a3", "0.6.2a4", "0.6.2b1", "0.6.2rc1", "0.6.2")
+_PREPARATION_EDITIONS = ("0.6.2a1", "0.6.2a2", "0.6.2a3", "0.6.2a4", "0.6.2a5", "0.6.2b1", "0.6.2rc1", "0.6.2")
 
 
 def _live_preparation_release(origin: Release | None, release: Release, trusted: File | None) -> bool:
@@ -772,6 +773,25 @@ def _response(process: subprocess.Popen):
     return response
 
 
+def _bundle_archive_digest(bundle: Bundle) -> str:
+    """Reconstruct the release archive from checked members without running the installation."""
+    output = BytesIO()
+    with tarfile.open(fileobj=output, mode="w", format=tarfile.USTAR_FORMAT) as stream:
+        for name in sorted([*bundle.files, "manifest.json"]):
+            member = tarfile.TarInfo(name)
+            if name == "manifest.json":
+                data = _bytes(bundle.folder / name)
+                if digest(data) != bundle.sha:
+                    raise Refusal("The manifest changed while checking the selected release.")
+                member.mode = 0o644
+            else:
+                file = bundle.source(name)
+                data, member.mode = file.data, file.mode
+            member.size = len(data)
+            stream.addfile(member, BytesIO(data))
+    return digest(output.getvalue())
+
+
 def _published_supply(release: Release, bundle: Bundle) -> bool:
     """Bind the original channel and archive to the reviewed manifest."""
     if release.version not in _DIRECT or release.version != bundle.version:
@@ -779,25 +799,7 @@ def _published_supply(release: Release, bundle: Bundle) -> bool:
     published = _DIRECT[release.version]
     if bundle.sha != published.manifest or release.preview is not published.preview:
         return False
-    archive = published.archive
-    if archive is None:
-        # The verified manifest pins every member. Reproduce the release's
-        # deterministic USTAR stream from those checked bytes, even offline.
-        output = BytesIO()
-        with tarfile.open(fileobj=output, mode="w", format=tarfile.USTAR_FORMAT) as stream:
-            for name in sorted([*bundle.files, "manifest.json"]):
-                member = tarfile.TarInfo(name)
-                if name == "manifest.json":
-                    data = _bytes(bundle.folder / name)
-                    if digest(data) != published.manifest:
-                        return False
-                    member.mode = 0o644
-                else:
-                    file = bundle.source(name)
-                    data, member.mode = file.data, file.mode
-                member.size = len(data)
-                stream.addfile(member, BytesIO(data))
-        archive = digest(output.getvalue())
+    archive = published.archive if published.archive is not None else _bundle_archive_digest(bundle)
     return archive == release.archive_sha256
 
 
@@ -851,6 +853,11 @@ class Installation:
 
     def check(self) -> None:
         if not is_digest(self.seal) or self.observation() != self.seal:
+            if not self.manual and self.release.version == "0.6.2a4":
+                raise Refusal("The retained installation changed. Preserve the environment, bundle, selection, "
+                              "pins, switch receipts, adoption journal and hook policy. An earlier pre-push "
+                              "may have added bytecode. Inspect the project with a separate verified client. "
+                              "Deleting caches or replacing the pin cannot verify the original installation.")
             raise Refusal("The retained installation changed. Preserve it and reconcile before use.")
 
     def inspect(self, execution: ExitStack, operation: str, *, codex_settings: Path | None = None,
@@ -2674,6 +2681,19 @@ class _FullUpgrade:
                     or self.plan["shared"] and (str(args.target_shared_python) != self.plan["shared"]["target"]
                                                 or args.coordinated and not args.shared_owner)):
                 raise Refusal("Repeat the original full upgrade with the recorded target, roles and owners.")
+            if self.plan["push"]:
+                # A previous updater may have recorded an incompatible command.
+                # Reject it before changing either the local or the shared roles.
+                from graphvon.push_installation import require_target_launcher
+
+                push = self.plan["push"]
+                if (not isinstance(push, dict) or push.get("target") != str(self.target.python)
+                        or push.get("git_directory") not in {str(tree.git_dir) for tree in self.trees.values()}):
+                    raise Refusal("The retained pre-push plan no longer matches this installation.")
+                if not self._supports_push_provider():
+                    raise Refusal("The recorded pre-push target cannot accept the approved launcher. "
+                                  "Keep both installations and the original receipt for recovery.")
+                require_target_launcher(push)
         else:
             self.plan = {"scope": self.scope, "shared": self._shared(), "push": self._push()}
         self.before = self._inspect(pending_notice=True) if self.pending_notice else self._inspect()
@@ -2870,12 +2890,40 @@ class _FullUpgrade:
                                 self.requirements, self.args.observations, _entry_identity())
         if report["binding"] is None:
             raise Refusal("Project inputs changed during inspection. Repeat with settled inputs.")
+        # The generic inspector cannot know whether this requested transfer
+        # is compatible. Keep its evidence, but give one actionable next step.
+        role = report["roles"].get("pre-push")
+        if role and "pre-push" in self.holds and "pre-push" in report["pending"] and not role["matches_target"]:
+            role["next"] = report["pending"]["pre-push"] = self.holds["pre-push"]
         if self.exclusion:
             state = report.get("notice", {}).get("state")
             if not (pending_notice and state == "unknown"):
                 if (state != "not selected" or "license" in report["roles"] or "license" in report["pending"]):
                     raise Refusal("The notice evidence disagrees with the selected Plan. Review the original inventory.")
         return report
+
+    def _supports_push_provider(self) -> bool:
+        """Check the target's launcher protocol without running the selected provider."""
+        from graphvon.push_installation import PUSH_LAUNCHER_VERSION
+
+        runtime = self.target.direct().runtime
+        providers = Bundle(self.target.bundle).providers(runtime)
+        required = {"push_check.py", "push_installation.py"} | GIT_MODULES
+        if not required <= providers.keys():
+            return False
+        module = runtime.package / "push_installation.py"
+        data = module.read_bytes()
+        if content_digest([digest(data), module.stat().st_mode]) != providers[module.name]:
+            raise Refusal("The selected pre-push provider changed. Review the release again.")
+        try:
+            declarations = [node.value for node in ast.parse(data).body
+                            if isinstance(node, ast.Assign) and len(node.targets) == 1
+                            and isinstance(node.targets[0], ast.Name)
+                            and node.targets[0].id == "PUSH_LAUNCHER_VERSION"]
+        except (SyntaxError, ValueError) as error:
+            raise Refusal("Cannot read the selected pre-push launcher protocol.") from error
+        return (len(declarations) == 1 and isinstance(declarations[0], ast.Constant)
+                and type(declarations[0].value) is int and declarations[0].value == PUSH_LAUNCHER_VERSION)
 
     def _push(self):
         from graphvon.push_installation import plan_transfer
@@ -2892,14 +2940,18 @@ class _FullUpgrade:
         except Refusal:
             self.holds["pre-push"] = "Restore the active owned pre-push launcher, binding and reviewed policy."
             return None
-        if plan["python"] == plan["target"]:
+        if plan["python"] == plan["target"] and plan["launcher"] == plan["target_launcher"]:
+            return None
+        if not self._supports_push_provider():
+            if self.args.push_owner:
+                raise Refusal("This release cannot accept the pre-push launcher. To retain a separate sender, "
+                              "verify its installation and repeat --full-upgrade with the same requirements "
+                              "but omit --push-owner. Keep the sender available after the switch.")
+            self.holds["pre-push"] = ("The target cannot accept this launcher. Keep the independent sender "
+                                      "installed and verify its policy and both outcomes after switching.")
             return None
         if not self.args.push_owner:
             self.holds["pre-push"] = "Coordinate every worktree and repeat with --push-owner and --coordinated."
-            return None
-        required = {"push_check.py", "push_installation.py"} | GIT_MODULES
-        if not required <= Bundle(self.target.bundle).providers(self.target.direct().runtime).keys():
-            self.holds["pre-push"] = "Select a verified release supplying the pre-push provider."
             return None
         return plan
 

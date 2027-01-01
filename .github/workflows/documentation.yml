@@ -77,7 +77,7 @@ jobs:
               "integrate": ("index", "git", "codex", "dispatch", "service-review"),
               "operate": ("interruption", "manage", "switch", "troubleshoot", "withdraw"),
               "reference": ("index", "clients", "compatibility", "evidence", "method"),
-              "releases": ("index", "alpha-0.6.2a2", "alpha-0.6.2a3", "alpha-0.6.2a4"),
+              "releases": ("index", "alpha-0.6.2a2", "alpha-0.6.2a3", "alpha-0.6.2a4", "alpha-0.6.2a5"),
           }
           expected = {f"{group}/{name}.md" for group, names in pages.items() for name in names}
           expected.update({"index.md", "_layouts/default.html"})
@@ -181,7 +181,7 @@ jobs:
           navigation[root / "work/index.md"].add(root / "work/feedback.md")
           navigation[maintenance].add(root / "operate/manage.md")
           selected = re.findall(r"""where:\s*["']path["']\s*,\s*["'](releases/alpha-[^"']+\.md)["']""", frame)
-          if selected != ["releases/alpha-0.6.2a4.md"] or root / selected[0] not in previews:
+          if selected != ["releases/alpha-0.6.2a5.md"] or root / selected[0] not in previews:
               raise SystemExit("Point the Preview shortcut at the reviewed Alpha guide.")
           pages = {path: path.read_text(encoding="utf-8") for path in navigation}
           if not pages[current].startswith(f"# Graphvon {version} release notes\n"):

@@ -109,6 +109,27 @@ def summary(state: dict) -> dict:
     return _summary(list(_rows(state, lambda key: key)), state["incomplete"])
 
 
+def judgments(event_count: int, notes: list[dict]) -> dict:
+    """Separate explicit feedback from call outcomes without changing the exported format."""
+    linked = defaultdict(set)
+    unlinked = 0
+    for note in notes:
+        if note["event"] is None:
+            unlinked += 1
+        else:
+            linked[note["event"]].add(note["kind"])
+    mixed = sum("helpful" in kinds and bool(kinds & {"obstructed", "missed"})
+                for kinds in linked.values())
+    return {
+        "status": "reported" if notes else "not_reported",
+        "notes": len(notes), "unlinked_notes": unlinked,
+        "events_with_notes": len(linked), "events_without_notes": event_count - len(linked),
+        "mixed_events": mixed,
+        "limits": "Mixed events have both helpful and obstructed or missed notes. "
+                  "Silence and call outcomes alone leave usefulness unknown.",
+    }
+
+
 def _snapshot(rows, incomplete, note_handle=None, description=None):
     """Generate all displayed fields from the same bounded set of observations."""
     _require(type(incomplete) is bool and isinstance(rows, list) and len(rows) <= store.MAX_ROWS)
@@ -256,5 +277,7 @@ def combine(files: list[Path]) -> dict:
             descriptions[entry["handle"], entry["description"]] = entry
     result = _summary(list(observations.values()), incomplete)
     result["descriptions"] = [descriptions[k] for k in sorted(descriptions)]
+    notes = [row for row in observations.values() if "kind" in row]
     return dict(status="combined", reports=len(reports), duplicates=len(files) - len(reports),
-                repeated_observations=repeated, summary=result, limits=_LIMITS)
+                repeated_observations=repeated, summary=result, limits=_LIMITS,
+                judgments=judgments(result["events"], notes), recording_coverage="unknown")

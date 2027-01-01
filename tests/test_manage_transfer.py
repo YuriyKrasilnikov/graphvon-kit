@@ -12,11 +12,11 @@ import unittest
 import test_obtain as entry
 
 
-PREVIOUS = "0.6.2a3"
-TARGET = "0.6.2a4"
+PREVIOUS = "0.6.2a4"
+TARGET = "0.6.2a5"
 
 
-@unittest.skipUnless(os.environ.get("GRAPHVON_TEST_062A3_ARCHIVE"), "Supply the published third Alpha")
+@unittest.skipUnless(os.environ.get("GRAPHVON_TEST_062A4_ARCHIVE"), "Supply the published fourth Alpha")
 class ManagedTransferTests(unittest.TestCase):
     git = entry.ObtainTests.git
     supply_release = entry.ObtainTests.supply_release
@@ -72,17 +72,20 @@ class ManagedTransferTests(unittest.TestCase):
         self.manifests[version] = bundle.sha
         return python.with_name("graphvon-obtain"), record
 
-    def original_entry(self):
-        metadata, files, archive = entry.original_fixture(PREVIOUS)
-        published = json.loads(entry.original_record(PREVIOUS).read_bytes())
-        self.assertEqual(entry.obtain.Release.select(published, PREVIOUS, True),
-                         entry.obtain.Release.select(metadata, PREVIOUS, True))
-        tool, record = self.install_entry(PREVIOUS, (published, files, archive))
-        self.assertEqual(self.manifests[PREVIOUS], entry.ALPHA3_MANIFEST)
+    def original_entry(self, version=PREVIOUS):
+        metadata, files, archive = entry.original_fixture(version)
+        published = json.loads(entry.original_record(version).read_bytes())
+        self.assertEqual(entry.obtain.Release.select(published, version, True),
+                         entry.obtain.Release.select(metadata, version, True))
+        tool, record = self.install_entry(version, (published, files, archive))
+        manifests = {"0.6.2a3": entry.ALPHA3_MANIFEST, "0.6.2a4": entry.ALPHA4_MANIFEST}
+        self.assertEqual(self.manifests[version], manifests[version])
         return tool, record
 
-    def prepare_projects(self):
-        tool, record = self.original_entry()
+    def prepare_projects(self, origin=PREVIOUS, destination=TARGET):
+        self.origin = origin
+        self.destination = destination
+        tool, record = self.original_entry(origin)
         for name, root in self.roots.items():
             self.git(self.base, "init", "-q", "--template=", str(root))
             marker = root / "keep.txt"
@@ -93,7 +96,7 @@ class ManagedTransferTests(unittest.TestCase):
                 "message": {"subject_required": True, "required_sections": [self.policies[name]]},
             }))
             prior = set(self.storage.iterdir()) if self.storage.exists() else set()
-            first = self.command(root, tool, "--preview", PREVIOUS, "--profile", selection,
+            first = self.command(root, tool, "--preview", origin, "--profile", selection,
                                  "--record", record, "--offline", self.supply, "--apply", reply="apply\n", status=1)
             self.assertIn("Missing from the staged tree", first.stderr)
             initial, = set(self.storage.iterdir()) - prior
@@ -105,14 +108,14 @@ class ManagedTransferTests(unittest.TestCase):
             self.assertEqual((initial / "selection.json").read_bytes(), selection.read_bytes())
             self.original[name] = entry.snapshot(initial)
         self.assertEqual(len(set(self.initial.values())), len(self.roots))
-        self.verify_projects(PREVIOUS)
+        self.verify_projects(origin)
 
     def verify_projects(self, version):
         for name, root in self.roots.items():
             with self.subTest(project=name, version=version):
                 initial = self.initial[name]
                 choice = entry.obtain._Choice.load(initial)
-                self.assertEqual(choice.active, "initial" if version == PREVIOUS else TARGET)
+                self.assertEqual(choice.active, "initial" if version == self.origin else self.destination)
                 self.assertIsNone(choice.pending)
                 self.assertIsNone(choice.preparing)
                 self.assertIsNone(choice.staging)
@@ -180,7 +183,7 @@ class ManagedTransferTests(unittest.TestCase):
         self.verify_projects(version)
         for initial in self.initial.values():
             choice = entry.obtain._Choice.load(initial)
-            self.assertEqual(choice.pins.keys(), {"initial", TARGET})
+            self.assertEqual(choice.pins.keys(), {"initial", self.destination})
             for key in choice.pins:
                 choice.check_pin(key)
         return plan["plan_id"]
@@ -188,15 +191,24 @@ class ManagedTransferTests(unittest.TestCase):
     def test_group_round_trip_uses_each_checkout_pin_and_policy(self):
         self.prepare_projects()
         self.operator, target = self.install_entry(TARGET, entry.fixture(TARGET, True))
+        self.group_round_trip(target)
+
+    @unittest.skipUnless(os.environ.get("GRAPHVON_TEST_062A3_ARCHIVE"), "Supply the published third Alpha")
+    def test_published_alpha4_manager_returns_each_checkout_to_its_original_alpha3(self):
+        self.prepare_projects("0.6.2a3", "0.6.2a4")
+        self.operator, target = self.original_entry(self.destination)
+        self.group_round_trip(target)
+
+    def group_round_trip(self, target):
         for name, root in self.roots.items():
             self.manage("register", name, "--group", "demo", "--allow", "status",
                         "--allow", "update", "--channel", "preview", root=root)
-        forward = self.transfer(TARGET, "--record", target, "--offline", self.supply)
-        retained = [initial.with_suffix(".versions") / TARGET for initial in self.initial.values()]
+        forward = self.transfer(self.destination, "--record", target, "--offline", self.supply)
+        retained = [initial.with_suffix(".versions") / self.destination for initial in self.initial.values()]
         saved = [entry.snapshot(home) for home in retained]
         self.supply.rename(self.base / "unavailable")
         self.env["UV_CACHE_DIR"] = str(self.base / "unused-cache")
-        back = self.transfer(PREVIOUS)
+        back = self.transfer(self.origin)
         self.assertNotEqual(back, forward)
         self.assertEqual([entry.snapshot(home) for home in retained], saved)
         self.assertFalse((self.base / "unused-cache").exists())

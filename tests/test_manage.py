@@ -104,6 +104,35 @@ class ManageTests(unittest.TestCase):
                          [{"name": "A", "status": "unavailable"}])
         self.assertFalse(feedback_store._location().exists())
 
+    def test_feedback_preserves_one_snapshot_of_capacity_coverage_and_explicit_judgments(self):
+        self.register_two()
+        for root in (self.a, self.b):
+            feedback_store.configure(root, "enable")
+            feedback_store.configure(root, "grant")
+        key = "a" * 32
+        feedback_store.observe(self.a, "apply", "ok", 7, id=key)
+        feedback_store.note(self.a, "helpful", event=key, text=PRIVATE)
+        feedback_store.note(self.a, "missed", event=key, text=PRIVATE)
+        with patch.object(feedback_store, "_publish", side_effect=OSError):
+            self.assertIsNone(feedback_store.observe(self.a, "apply", "ok", 4))
+        feedback_store.observe(self.b, "apply", "ok", 8)
+        current = feedback_store.locked
+        with patch.object(feedback_store, "locked", wraps=current) as read:
+            first, other = self.invoke("feedback")["projects"]
+        self.assertEqual(read.call_count, 2)
+        self.assertEqual(first["recording_coverage"], "incomplete")
+        self.assertEqual(first["capacity"], {"limit": feedback_store.MAX_ROWS, "used": 3,
+                                             "remaining": feedback_store.MAX_ROWS - 3, "full": False})
+        self.assertEqual((first["summary"]["events"], first["summary"]["notes"]), (1, 2))
+        self.assertEqual(first["judgments"]["events_with_notes"], 1)
+        self.assertEqual(first["judgments"]["mixed_events"], 1)
+        self.assertEqual(first["judgments"]["status"], "reported")
+        self.assertNotIn(key, json.dumps(first))
+        self.assertEqual(other["recording_coverage"], "unknown")
+        self.assertEqual(other["capacity"]["used"], 1)
+        self.assertEqual(other["judgments"]["status"], "not_reported")
+        self.assertEqual(other["judgments"]["events_without_notes"], 1)
+
     def test_feedback_rechecks_after_encoding_and_holds_grants_through_output(self):
         self.register_two()
         for root in (self.a, self.b):

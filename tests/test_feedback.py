@@ -1,11 +1,12 @@
 """Offline opt-in, observation and explicit handoff in two disposable Git roots."""
 
-from contextlib import chdir, redirect_stderr, redirect_stdout
+from contextlib import chdir, closing, redirect_stderr, redirect_stdout
 import errno
 import io
 import json
 import os
 from pathlib import Path
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -19,7 +20,9 @@ sys.path.insert(0, str(SOURCE))
 try:
     from graphvon import ai_docs, feedback, feedback_store as store, hook
     from graphvon import feedback_report as reports
+    from graphvon import manage
     from graphvon.contracts import Grant
+    from graphvon.manage_store import Store
 finally:
     del sys.path[0]
 
@@ -372,9 +375,19 @@ class FeedbackTests(unittest.TestCase):
         self.assertEqual(event["version"], store._version())
         self.assertNotEqual(event["version"], "9.8.7a1")
         self.assertGreaterEqual(event["elapsed_ms"], 0)
+        # An exact file handoff excludes new observations, unlike a live
+        # report. Neither case may change the primary operation's verdict.
         with store.locked(self.a):
             self.assertEqual(check(), baseline)
         self.assertEqual(store.read(self.a)["events"], [event])
+        with store.locked(self.a, snapshot=True) as snapshot:
+            self.assertEqual(check(), baseline)
+            snapshot.recheck()
+            self.assertEqual(snapshot["events"], [event])
+            self.assertEqual(snapshot.remaining, store.MAX_ROWS - 1)
+        refreshed = store.read(self.a)
+        self.assertEqual([e["outcome"] for e in refreshed["events"]], ["held", "held"])
+        self.assertEqual(refreshed.remaining, store.MAX_ROWS - 2)
         store.configure(self.a, "clear")
         self.assertEqual(check(), baseline)
         self.assertEqual(store.read(self.a)["events"], [])
@@ -515,11 +528,50 @@ class FeedbackTests(unittest.TestCase):
         self.cli(self.base, "review", self.a, refused=True)
         self.assertEqual(store.read(self.a), dict(original, review=False))
 
+    def test_writer_during_final_recheck_withholds_only_its_own_summary(self):
+        for root in (self.a, self.b):
+            Store().register(root, root.name, grants=["feedback"], groups=[])
+            store.configure(root, "enable")
+            store.note(root, "missed", text=PRIVATE, id=NOTE)
+            store.configure(root, "grant")
+        source = store._location() / store._checkout(self.a)[0] / "local.db"
+        output, errors = io.StringIO(), io.StringIO()
+
+        def encode(value, **kwargs):
+            line = json.dumps(value, **kwargs)
+            if "projects" in value and not writer.in_transaction:
+                writer.execute("BEGIN EXCLUSIVE")
+            return line
+
+        def emit(line, **kwargs):
+            with self.assertRaises(BlockingIOError):
+                store.configure(self.b, "revoke")
+            print(line, **kwargs)
+
+        with (closing(sqlite3.connect(source, isolation_level=None, timeout=0)) as writer,
+              patch.object(store, "_BUSY_SECONDS", 0), patch.object(manage, "json", SimpleNamespace(dumps=encode)),
+              patch.object(manage, "print", emit, create=True), redirect_stdout(output), redirect_stderr(errors)):
+            self.assertEqual(manage.main(["feedback"]), 1)
+            self.assertTrue(writer.in_transaction)
+        self.assertEqual(errors.getvalue(), "")
+        report = json.loads(output.getvalue())
+        self.assert_redacted(report)
+        self.assertEqual(report["status"], "partial")
+        held, live = report["projects"]
+        self.assertEqual(held, {"name": self.a.name, "status": "unavailable"})
+        self.assertEqual((live["name"], live["status"], live["summary"]["notes"]), (self.b.name, "available", 1))
+        store.configure(self.b, "revoke")
+        with self.assertRaises(PermissionError):
+            store.read(self.b, shared=True)
+        self.assertEqual(len(store.read(self.a, shared=True)["notes"]), 1)
+
     def test_capacity_does_not_evict_or_overwrite_the_first_observation(self):
         store.configure(self.a, "enable")
         with patch.object(store, "MAX_ROWS", 1):
-            store.observe(self.a, "apply", "ok", 1, id=EVENT)
-            store.observe(self.a, "apply", "denied", 5)
+            self.assertEqual(store.observe(self.a, "apply", "ok", 1, id=EVENT), "accepted")
+            self.assertEqual(store.observe(self.a, "apply", "denied", 5), "full")
+            self.assertEqual(store.observe(self.a, "apply", "ok", 1, id=EVENT), "accepted")
+            self.assertEqual(store.observe(self.a, "apply", "denied", 1, id=EVENT), "conflict")
         result = store.read(self.a)
         self.assertTrue(result["incomplete"])
         self.assertEqual([(e["id"], e["outcome"]) for e in result["events"]], [(EVENT, "ok")])

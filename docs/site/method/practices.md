@@ -25,6 +25,8 @@ Invalid TOML raises `MethodError` during parsing. A valid method with insufficie
 
 ## Improve one project practice
 
+Before changing a practice, check what actually happened to the recipient. The coordinator can request a separate investigation and must verify its conclusion. If local feedback is permitted, [record the useful finding once](../work/feedback.md#useful-note), including a missing observation when relevant. A test run cannot establish the frequency or impact of failures in everyday work.
+
 In the [missing step exercise](../work/index.md#missing-action), removing `open` from the plan produces `missing_action`. [Investigate the signal](../work/learning.md). Check whether the contributor omitted the earlier sample or could not access it. Try the failing case and a valid current report.
 
 If the owner adopts a sample check, add `fixture` to the goal and review, and make it a prerequisite of `open`. Match the accepted decision in `order.guards` and `state.lessons`. Reversing the direction in the lessons alone should fail with exit code 2. To withdraw it, keep the reason in the project decision record. On the new revision set `decision` to `retired` in `state.lessons`, omit the rule from `order.guards` and reassess the obligation.

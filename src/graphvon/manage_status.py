@@ -15,7 +15,7 @@ from zipfile import BadZipFile
 
 from . import feedback_report, feedback_store, inspection, obtain, transition
 from .adopt import Bundle, Checkout, Runtime, SKILLS, TEMPLATES
-from .adoption_state import EVENTS, Journal, checkout_identity, is_digest, same_file, read
+from .adoption_state import EVENTS, Journal, checkout_identity, digest, is_digest, read, same_file, stamp
 from .contracts import Refusal, content_digest, parse_json
 from .manage_store import Store
 
@@ -87,7 +87,7 @@ def _roles(report, result):
     for key in report["pending"]:
         item = labels.get(key, key if key in {"requirements", "observations", "worktrees", "selection",
                                                "inventory", "license"} else "controls")
-        pending[item] = components.get(item, {}).get("state", "unconfirmed")
+        pending.setdefault(item, components.get(item, {}).get("state", "unconfirmed"))
     result["coverage_gaps"] = len(report["coverage_gaps"])
     if report["git_scope"]["conflicts"]:
         pending["git_slots"] = "conflict"
@@ -122,6 +122,62 @@ def _unresolved(root, entry, result):
         result["pending"].setdefault("installation", "unconfirmed")
 
 
+@contextmanager
+def _input(pending, name):
+    """Identify the missing or conflicting source without disclosing any locator."""
+    try:
+        yield
+    except _UNAVAILABLE:
+        pending.setdefault(name, "unconfirmed")
+        raise
+
+
+def _publication(release, bundle, pending):
+    if release.version in transition._DIRECT:
+        _require(obtain._published_supply(release, bundle))
+        return "reviewed"
+    # The current edition may be newer than the last independently reviewed
+    # manifest. Check its actual contents against the operator's record.
+    _require(obtain._bundle_archive_digest(bundle) == release.archive_sha256)
+    pending["publication"] = "unconfirmed"
+    return "unconfirmed"
+
+
+def _direct(paths, pending, journal):
+    """Verify the original inputs as data, without invoking the selected Python."""
+    with _input(pending, "from_record"):
+        record = obtain._required_file(paths["from_record"])
+        data = parse_json(record.data.decode())
+        release = obtain.Release.select(data, *obtain._identity(data))
+    with _input(pending, "profile"):
+        profile = obtain._required_file(paths["profile"])
+        selected = obtain._git_selection(paths["profile"])
+        obtain._check_selection_reader(selected, release.version)
+    with _input(pending, "from_bundle"):
+        folder = paths["from_bundle"]
+        manifest = obtain._required_file(folder / "manifest.json")
+        bundle = Bundle(folder)
+        _require(bundle.sha == digest(manifest.data))
+        for name in bundle.files:
+            bundle.source(name)
+    with _input(pending, "from_record"):
+        if ((bundle.version, bundle.revision, bundle.wheel) != (release.version, release.revision, release.wheel)
+                or bundle.files[bundle.wheel]["sha256"] != release.wheel_sha256):
+            pending["from_record"] = "conflict"
+            raise Refusal("Release and supplied files disagree.")
+        publication = _publication(release, bundle, pending)
+    with _input(pending, "from_python"):
+        runtime = _runtime(paths["from_python"], release.version)
+        observed = transition.Installation(folder, runtime).observe(False, materials=True)
+        _require(observed["manifest"] == bundle.sha)
+    try:
+        transition._v2(journal.entries, selected)
+    except Refusal:
+        pending["selection"] = "different"
+    identity = (record, stamp(record), stamp(manifest), profile, stamp(profile), observed)
+    return release, bundle, runtime, publication, identity
+
+
 def _inspect(entry, checkout, result, stack):
     root = checkout.root
     pending = result["pending"]
@@ -129,7 +185,8 @@ def _inspect(entry, checkout, result, stack):
     _require(all(not initial.is_relative_to(p) and not p.is_relative_to(initial)
                  for p in (checkout.root, checkout.git_dir, checkout.common)))
     result["assignment"] = inspection._assignment(root)["state"]
-    journal = Journal(root, checkout.git_dir, recover_release=True)
+    with _input(pending, "journal"):
+        journal = Journal(root, checkout.git_dir, recover_release=True)
     method = journal.entries.get("method")
     result["recorded_version"] = _version(method.version) if method else None
     if journal.release_change is not None or any(row.phase != "installed" for row in journal.entries.values()):
@@ -137,7 +194,8 @@ def _inspect(entry, checkout, result, stack):
     receipt = read(initial.with_suffix(".upgrade"))
     if receipt is not None:
         pending["providers"] = "interrupted"
-    choice = obtain._Choice.load(initial)
+    with _input(pending, "pin"):
+        choice = obtain._Choice.load(initial)
     for field in ("pending", "preparing", "staging", "retiring"):
         value = getattr(choice, field)
         if value is not None:
@@ -147,71 +205,83 @@ def _inspect(entry, checkout, result, stack):
 
     installed = None
     if _present(initial):
-        fd = obtain._hold(initial, stack, exclusive=False)
-        choice.check_pin("initial")
-        if obtain.PREPARATION in os.listxattr(fd):
-            pending["reference"] = "unconfirmed"
-        home = choice.home(choice.active)
-        if home != initial:
-            fd = obtain._hold(home, stack, exclusive=False)
-        choice.check_pin(choice.active)
-        installed, bundle, pin = obtain._supply(home, fd)
-        profile = home / "selection.json"
-        release = installed.release
-        result.update(installation="pinned", version=release.version, preview=release.preview)
-        runtime = installed.direct().runtime
-        if release.version in transition._DIRECT:
-            _require(obtain._published_supply(release, bundle))
-        if (not method or (method.version, method.revision, method.release)
-                != (release.version, release.revision, bundle.sha)):
-            pending["journal"] = "different"
+        with _input(pending, "pin"):
+            fd = obtain._hold(initial, stack, exclusive=False)
+            choice.check_pin("initial")
+            if obtain.PREPARATION in os.listxattr(fd):
+                pending["reference"] = "unconfirmed"
+            home = choice.home(choice.active)
+            if home != initial:
+                fd = obtain._hold(home, stack, exclusive=False)
+            choice.check_pin(choice.active)
+            installed, bundle, pin = obtain._supply(home, fd)
+            profile = home / "selection.json"
+            release = installed.release
+            publication = _publication(release, bundle, pending)
+            runtime = installed.direct().runtime
     else:
         _require(choice.active == "initial" and not choice.pins)
-        supplied = _option(entry, "from_bundle")
-        python = _option(entry, "from_python")
-        profile = _option(entry, "profile")
-        if not (supplied and python and profile and method):
+        paths = {key: _option(entry, key) for key in ("from_bundle", "from_record", "from_python", "profile")}
+        if not method or not all(paths.values()):
             _unresolved(root, entry, result)
+            if result["status"] != "missing":
+                pending.update({key: "missing" for key, path in paths.items() if path is None})
+                if not method:
+                    pending.setdefault("journal", "missing")
             journal.check_current()
             choice.check()
             return
-        bundle = Bundle(supplied)
-        runtime = _runtime(python, bundle.version)
-        result["installation"] = "direct"
-        if (method.version, method.revision, method.release) != (bundle.version, bundle.revision, bundle.sha):
-            pending["journal"] = "different"
+        missing = {name: "missing" for name, path in paths.items() if not _present(path)}
+        if missing:
+            pending.update(missing)
+            journal.check_current()
+            choice.check()
+            return
+        profile = paths["profile"]
+        release, bundle, runtime, publication, before = _direct(paths, pending, journal)
 
+    if (not method or (method.version, method.revision, method.release)
+            != (release.version, release.revision, bundle.sha)):
+        pending.setdefault("journal", "different")
     config = _option(entry, "requirements")
     expected = inspection.upgrade_requirements(config)
     report = inspection.upgrade_report(root, runtime, bundle.folder, profile, _option(entry, "codex_settings"),
                                        expected, _option(entry, "observations"), obtain._entry_identity())
+    _require(expected == inspection.upgrade_requirements(config))
+    if installed:
+        with _input(pending, "pin"):
+            installed.check()
+            _require(same_file(pin, read(home / "pin.json")))
+            choice.check_pin(choice.active)
+    else:
+        with _input(pending, "direct"):
+            _require(before == _direct(paths, pending, journal)[-1])
+    with _input(pending, "journal"):
+        journal.check_current()
+    choice.check()
+    _require(same_file(receipt, read(initial.with_suffix(".upgrade"))))
     if not report["binding"]:
         result["status"] = "unsettled"
         pending["inspection"] = "changed"
         return
+    result.update(installation="pinned" if installed else "direct", version=release.version,
+                  preview=release.preview, publication=publication)
     _roles(report, result)
-    _require(expected == inspection.upgrade_requirements(config))
-    journal.check_current()
-    choice.check()
-    _require(same_file(receipt, read(initial.with_suffix(".upgrade"))))
-    if installed:
-        _require(same_file(pin, read(home / "pin.json")))
-        choice.check_pin(choice.active)
 
 
 def inspect_project(entry: dict) -> dict:
     """Observe native facts without changing the caller's directory or evaluating hook commands."""
     Store().verify(entry, "status")
     result = dict(status="degraded", version=None, preview=None, recorded_version=None, installation="unknown",
-                  assignment="unknown", pending={}, components={}, coverage_gaps=None)
+                  publication=None, assignment="unknown", pending={}, components={}, coverage_gaps=None)
     try:
         checkout, identity = _checkout(entry)
         with ExitStack() as stack:
             _inspect(entry, checkout, result, stack)
             _require(_checkout(entry) == (checkout, identity))
     except _UNAVAILABLE:
-        result.update(status="degraded", installation="unknown", version=None, preview=None, components={},
-                      coverage_gaps=None)
+        result.update(status="degraded", installation="unknown", version=None, preview=None, publication=None,
+                      components={}, coverage_gaps=None)
         result["pending"]["inspection"] = "unavailable"
     Store().verify(entry, "status")
     return result
@@ -231,8 +301,8 @@ sys.path.append(sys.argv[1])
 from graphvon import feedback_report, feedback_store
 from graphvon.contracts import content_digest
 
-with feedback_store.locked(Path(sys.argv[2]), shared=True) as state:
-    if not state.revision or feedback_store._version() != "0.6.2a3" or not state["enabled"] or not state["review"]:
+with feedback_store.locked(Path(sys.argv[3]), shared=True) as state:
+    if not state.revision or feedback_store._version() != sys.argv[2] or not state["enabled"] or not state["review"]:
         raise SystemExit(1)
     output = json.dumps([content_digest(state.revision), feedback_report.summary(state)],
                         allow_nan=False, separators=(",", ":"))
@@ -258,7 +328,7 @@ def _reader(python, root, entry):
     _require(folder and folder.resolve(strict=True) == folder and not folder.is_relative_to(root))
     kit = Bundle(folder)
     verified = transition._DIRECT.get(kit.version)
-    _require(verified and verified.manifest == kit.sha and kit.version == "0.6.2a3")
+    _require(verified and verified.manifest == kit.sha and kit.version in ("0.6.2a3", "0.6.2a4"))
     runtime = _runtime(python, kit.version)
     observed = transition.Installation(folder, runtime).observe(False, materials=True)
     _require(observed["manifest"] == verified.manifest and "feedback.py" in kit.providers(runtime))
@@ -321,7 +391,7 @@ def _earlier_session(stack, entry, root, python):
     # Neither the project nor a site startup file may choose the reader.
     reader = subprocess.Popen(
         [python, "-I", "-B", "-S", "-X", "pycache_prefix=/dev/null", "-c", _REVIEW,
-         runtime.package.parent, root],
+         runtime.package.parent, runtime.version, root],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0,
         cwd=python.parent.parent, env={"HOME": str(Path.home()), "PATH": os.defpath, "LC_ALL": "C"})
     stack.callback(_finish_reader, reader, seconds)
@@ -340,20 +410,41 @@ def _earlier_session(stack, entry, root, python):
     return summary, confirm, revision, (runtime, observed), reader
 
 
-def _source(root):
+def _source(root, version):
     scope, git = feedback_store._checkout(root)
     folder = feedback_store._location() / scope
     directory = folder.lstat()
     db = (folder / "local.db").lstat()
-    return (scope, feedback_store._binding(git, "0.6.2a3"), directory.st_dev, directory.st_ino,
+    return (scope, feedback_store._binding(git, version), directory.st_dev, directory.st_ino,
             db.st_dev, db.st_ino, db.st_size, db.st_ctime_ns, db.st_mtime_ns)
 
 
-def prepare_review(entry: dict):
+def _feedback_view(summary, state, *, earlier=False):
+    """Keep each aggregate beside its original summary under the same consent."""
+    if earlier:
+        # A prior reader discloses counts, never the individual links. Notes
+        # can refer to the same call, even when their judgments disagree.
+        judgments = feedback_report.judgments(summary["events"], [])
+        if summary["notes"]:
+            judgments.update(status="reported", notes=summary["notes"], unlinked_notes=summary["unlinked"])
+            if summary["notes"] != summary["unlinked"]:
+                judgments.update(events_with_notes=None, events_without_notes=None, mixed_events=None)
+    else:
+        judgments = feedback_report.judgments(summary["events"], state["notes"])
+    # The summary can also be incomplete because a timing is missing.
+    coverage = "incomplete" if state["incomplete"] else "unknown"
+    # The metadata view for an earlier reader is usable only while its
+    # revision, database instance and grant still match the prior snapshot.
+    limit = feedback_store.MAX_ROWS
+    capacity = dict(limit=limit, used=limit - state.remaining, remaining=state.remaining, full=state.remaining == 0)
+    return dict(summary=summary, capacity=capacity, recording_coverage=coverage, judgments=judgments)
+
+
+def prepare_review(entry: dict, *, details=False):
     """Finish any earlier interpreter work before taking *any* group output lock."""
     python = _option(entry, "feedback_python")
     if python is None:
-        return review_session(entry)
+        return _session(entry, None, details=details)
     root = Path(entry["root"])
     try:
         Store().verify(entry, "feedback")
@@ -362,14 +453,14 @@ def prepare_review(entry: dict):
             # Bracket the source identity with the old reader's own live
             # consent checks, under its uninterrupted native lock.
             confirm()
-            source = _source(root)
+            source = _source(root, provider[0].version)
             confirm()
         # A failed shutdown invalidates this handoff. Check only on normal
         # return so cancellation never becomes a per-project refusal.
         _require(reader.returncode == 0)
     except _UNAVAILABLE:
         raise Refusal("No current feedback review is available for this project.") from None
-    return _session(entry, (summary, revision, provider, source))
+    return _session(entry, (summary, revision, provider, source), details=details)
 
 
 def review_session(entry: dict):
@@ -378,7 +469,7 @@ def review_session(entry: dict):
 
 
 @contextmanager
-def _session(entry, previous):
+def _session(entry, previous, *, details=False):
     """Hold this reader's live grant through output. Recheck just before disclosure."""
     unavailable = "No current feedback review is available for this project."
     locks = ExitStack()
@@ -394,14 +485,18 @@ def _session(entry, previous):
                 # earlier installation's observations in this interpreter.
                 # Only the exact grant checked by that reader is applicable.
                 state = locks.enter_context(feedback_store.locked(root, rows=False))
+                if details:
+                    summary = _feedback_view(summary, state, earlier=True)
 
                 def confirm():
-                    _require(_reader(python, root, entry) == provider and _source(root) == source
+                    _require(_reader(python, root, entry) == provider and _source(root, provider[0].version) == source
                              and state.revision and content_digest(state.revision) == revision)
                     state.recheck()
             elif python is None:
                 state = locks.enter_context(feedback_store.locked(root, shared=True))
                 summary = feedback_report.summary(state)
+                if details:
+                    summary = _feedback_view(summary, state)
                 state["events"].clear()
                 state["notes"].clear()
                 confirm = state.recheck

@@ -54,12 +54,14 @@ FIRST_PREVIEW = ("0.6.2a1", "preview")
 SECOND_PREVIEW = ("0.6.2a2", "preview")
 THIRD_PREVIEW = ("0.6.2a3", "preview")
 FOURTH_PREVIEW = ("0.6.2a4", "preview")
-REVIEWED_RELEASE = FOURTH_PREVIEW
+FIFTH_PREVIEW = ("0.6.2a5", "preview")
+REVIEWED_RELEASE = FIFTH_PREVIEW
 STAGE_CASES = (
     (FIRST_PREVIEW[0], "0.6.2"),
     (SECOND_PREVIEW[0], FIRST_PREVIEW[0]),
     (THIRD_PREVIEW[0], SECOND_PREVIEW[0]),
     (FOURTH_PREVIEW[0], THIRD_PREVIEW[0]),
+    (FIFTH_PREVIEW[0], FOURTH_PREVIEW[0]),
     ("0.6.2b1", "0.6.2a1"),
     ("0.6.2rc1", "0.6.2b1"),
     ("0.6.2", "0.6.2rc1"),
@@ -86,7 +88,7 @@ def check_recipient_examples(case, text, reviewed):
         case.assertRegex(commands, rf"(?<!\S)--{channel}[ \t]+{re.escape(version)}(?=\s|$)")
     # Numeric previews have their own recorded channel. An old example is
     # optional, and its presence says nothing about current availability.
-    previews = {FIRST_PREVIEW, SECOND_PREVIEW, THIRD_PREVIEW, FOURTH_PREVIEW,
+    previews = {FIRST_PREVIEW, SECOND_PREVIEW, THIRD_PREVIEW, FOURTH_PREVIEW, FIFTH_PREVIEW,
                 ("0.5.1", "preview"), ("0.5.2", "preview")}
     for version, channel in sorted(required | previews):
         other = {"stable": "preview", "preview": "stable"}[channel]
@@ -244,7 +246,8 @@ class DocumentationTests(unittest.TestCase):
     def test_candidate_and_historical_pages_need_no_unpublished_tag_link(self):
         for page in (self.current, self.pages / "releases/index.md",
                      self.pages / f"releases/alpha-{THIRD_PREVIEW[0]}.md",
-                     self.pages / f"releases/alpha-{FOURTH_PREVIEW[0]}.md"):
+                     self.pages / f"releases/alpha-{FOURTH_PREVIEW[0]}.md",
+                     self.pages / f"releases/alpha-{FIFTH_PREVIEW[0]}.md"):
             self.assertFalse(references_tag(page.read_text(), self.version), page)
         self.check()
 
@@ -253,13 +256,16 @@ class DocumentationTests(unittest.TestCase):
         second = f"alpha-{SECOND_PREVIEW[0]}.md"
         third = f"alpha-{THIRD_PREVIEW[0]}.md"
         fourth = f"alpha-{FOURTH_PREVIEW[0]}.md"
+        fifth = f"alpha-{FIFTH_PREVIEW[0]}.md"
         for page, old, replacement, failure in (
+                (releases / "index.md", fifth, fourth, "Check required internal navigation"),
                 (releases / "index.md", fourth, third, "Check required internal navigation"),
                 (releases / "index.md", third, second, "Check required internal navigation"),
                 (releases / "index.md", second, third, "Check required internal navigation"),
                 (releases / third, THIRD_PREVIEW[0], SECOND_PREVIEW[0], "Alpha heading and destination"),
                 (releases / fourth, FOURTH_PREVIEW[0], THIRD_PREVIEW[0], "Alpha heading and destination"),
-                (self.pages / "_layouts/default.html", fourth, third, "Preview shortcut"),
+                (releases / fifth, FIFTH_PREVIEW[0], FOURTH_PREVIEW[0], "Alpha heading and destination"),
+                (self.pages / "_layouts/default.html", fifth, fourth, "Preview shortcut"),
                 (self.pages / "guide/maintenance.md", "../operate/manage.md", "../operate/switch.md",
                  "Check required internal navigation"),
                 (self.pages / "work/index.md", "feedback.md", "learning.md", "Check required internal navigation")):
@@ -316,6 +322,13 @@ class DocumentationTests(unittest.TestCase):
                         (fourth, stable, "--stable 0.6.2a3"), (fourth, stable, "--preview=0.6.1")):
             with self.subTest(invalid=invalid), self.assertRaises(AssertionError):
                 check_recipient_examples(self, examples(*invalid), FOURTH_PREVIEW)
+
+        fifth = "--preview 0.6.2a5"
+        check_recipient_examples(self, examples(fifth, stable, fourth, third, second, alpha), FIFTH_PREVIEW)
+        for invalid in ((fourth, stable), (fifth, fourth), (fifth, stable, "--stable=0.6.2a5"),
+                        (fifth, stable, "--stable 0.6.2a4"), (fifth, stable, "--preview=0.6.1")):
+            with self.subTest(invalid=invalid), self.assertRaises(AssertionError):
+                check_recipient_examples(self, examples(*invalid), FIFTH_PREVIEW)
 
     def test_workflow_preserves_the_complete_stage_in_headings_and_release_links(self):
         config = self.root / "pyproject.toml"

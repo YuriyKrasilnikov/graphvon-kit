@@ -15,12 +15,14 @@ import test_obtain as entry
 
 FIRST = "0.6.2a1"
 RECOVERY = "0.6.2a2"
-PREVIOUS = "0.6.2a3"
-CANDIDATE = "0.6.2a4"
+THIRD = "0.6.2a3"
+PREVIOUS = "0.6.2a4"
+CANDIDATE = "0.6.2a5"
 STABLE_INPUT = os.environ.get("GRAPHVON_TEST_060_ARCHIVE")
 FIRST_INPUT = os.environ.get("GRAPHVON_TEST_062A1_ARCHIVE")
 RECOVERY_INPUT = os.environ.get("GRAPHVON_TEST_062A2_ARCHIVE")
-PREVIOUS_INPUT = os.environ.get("GRAPHVON_TEST_062A3_ARCHIVE")
+THIRD_INPUT = os.environ.get("GRAPHVON_TEST_062A3_ARCHIVE")
+PREVIOUS_INPUT = os.environ.get("GRAPHVON_TEST_062A4_ARCHIVE")
 
 
 @cache
@@ -166,19 +168,27 @@ class ClientTransitionTests(unittest.TestCase):
         self.start("0.6.0")
         self.move(self.source, self.install(CANDIDATE))
 
-    @unittest.skipUnless(RECOVERY_INPUT and PREVIOUS_INPUT, "Supply the published second and third Alphas")
+    @unittest.skipUnless(RECOVERY_INPUT and THIRD_INPUT, "Supply the published second and third Alphas")
     def test_published_second_alpha_uses_a_fresh_plan_to_reach_the_third_alpha(self):
         self.start(RECOVERY)
-        target = self.install(PREVIOUS)
+        target = self.install(THIRD)
         self.assertEqual(self.source[0].sha, entry.ALPHA2_MANIFEST)
         self.assertEqual(target[0].sha, entry.ALPHA3_MANIFEST)
         self.move(self.source, target)
 
-    @unittest.skipUnless(PREVIOUS_INPUT, "Supply the published third Alpha")
+    @unittest.skipUnless(THIRD_INPUT and PREVIOUS_INPUT, "Supply the published third and fourth Alphas")
     def test_published_third_alpha_uses_a_fresh_plan_to_reach_the_fourth_alpha(self):
+        self.start(THIRD)
+        target = self.install(PREVIOUS)
+        self.assertEqual(self.source[0].sha, entry.ALPHA3_MANIFEST)
+        self.assertEqual(target[0].sha, entry.ALPHA4_MANIFEST)
+        self.move(self.source, target)
+
+    @unittest.skipUnless(PREVIOUS_INPUT, "Supply the published fourth Alpha")
+    def test_published_fourth_alpha_uses_a_fresh_plan_to_reach_the_fifth_alpha(self):
         self.start(PREVIOUS)
         candidate = self.install(CANDIDATE)
-        self.assertEqual(self.source[0].sha, entry.ALPHA3_MANIFEST)
+        self.assertEqual(self.source[0].sha, entry.ALPHA4_MANIFEST)
         self.assertEqual(candidate[0].version, CANDIDATE)
         self.move(self.source, candidate)
 

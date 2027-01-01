@@ -2,6 +2,38 @@
 
 Both Git checks passed, but an analyst found that the export lost the currency. Keep the successful check and the missed outcome together. [Alpha 3](../releases/alpha-0.6.2a3.md) offers optional local feedback. Collection starts disabled on a new installation or upgrade. The [service review](../integrate/service-review.md) has its own requirements.
 
+<a id="useful-note"></a>
+
+## Decide what is worth reporting
+
+Ask what the recipient needed and what actually changed. The coordinator can investigate or assign the case to another person or agent. Give them the original request and the evidence they may use. The coordinator checks the finding against the source and the result at the recipient before anyone records it.
+
+For example, the old report showed EUR in preview. The exported file had no currency. Ask whether the analyst had to check amounts against the original file. A commit check can have passed correctly. Keep its outcome and describe the consequence separately. Check a current-format report too. If the effect on the analyst is unknown, leave that detail out.
+
+With permission and collection enabled, record one useful finding. Choose `helpful` for a demonstrated benefit, `obstructed` for a barrier, `missed` for an overlooked problem or `suggestion` for a proposed improvement. Link only a matching event. A missing event need not prevent a note. Investigate [whether to change a practice](learning.md) independently of any decision to share. No regular quota applies.
+
+### Record a case with no matching event
+
+Use this route only for an actual finding you have verified. At the intended Git root, set `python` to the verified interpreter and `note_id` to a fresh 32-character lowercase hexadecimal ID. Keep the ID for a retry. Check `status` first. Leave recording off if consent is missing.
+
+```bash
+"$python" -I -B -m graphvon.feedback status
+```
+
+When authorized, put a concise, non-sensitive account in `finding`. A useful note can say what was expected, what the recipient got and how to check it. For a confirmed omission, run
+
+```bash
+printf '%s\n' "$finding" |
+  "$python" -I -B -m graphvon.feedback note missed --topic scope --id "$note_id" --stdin
+"$python" -I -B -m graphvon.feedback report
+```
+
+Check that the private report contains one matching note and its `event` is null. On a lost reply, inspect the report before retrying. Reuse the same ID and content. Never repeat the original operation to recreate an observation.
+
+## Rehearse the commands separately
+
+The following Alpha 3 exercise creates local test records. Use only projects authorized for that purpose. Keep this rehearsal out of ordinary project feedback. It illustrates event links and sharing. It cannot establish that a recipient encountered the example defect.
+
 Use a new Bash shell and two authorized checkouts with settled Alpha 3 pins, the supplied local Git checks and no prior feedback. Set `first` and `second` to their absolute roots, `python` to the verified 0.6.2a3 interpreter and `message` to an approved commit message file. Use absolute paths without `..`. Keep roots and report paths free of symbolic links. Use the same local account. Run each step separately and stop on an unexpected result.
 
 <a id="observe"></a>
@@ -26,10 +58,10 @@ With the first owner's permission, continue.
 "${feedback[@]}" report
 ```
 
-Expect the same decisions. Only the second invocation should have a `check_git` event. Inspect its executing version, outcome and elapsed time. An `ok` result describes the expected Git decisions. Inspect the export separately. Set `event` to that successful event's ID. For the example, report the missed case and a separate suggestion without an event.
+Expect the same decisions. Only the second invocation should have a `check_git` event. Inspect its executing version, outcome and elapsed time. An `ok` result describes the expected Git decisions. Inspect the export separately. Set `event` to that successful event's ID. In this rehearsal only, record the example omission and a separate suggestion without an event.
 
 ```bash
-printf '%s\n' 'The saved report lost EUR on export.' |
+printf '%s\n' 'Rehearsal only. The example export omitted EUR.' |
   "${feedback[@]}" note missed --topic scope --event "$event" --stdin
 "${feedback[@]}" note suggestion --topic practice
 "${feedback[@]}" report
@@ -49,7 +81,7 @@ Check the whole retained summary before the first owner grants review. Earlier r
 "${feedback[@]}" review "$first"
 ```
 
-`grant` allows the same account to review the selected root from elsewhere. The second checkout remains off. Requesting both now withholds the combined view. With the second owner's separate consent, record a benefit and grant review there.
+`grant` allows the same account to review the selected root from elsewhere. The second checkout remains off. Requesting both now withholds the combined view. With the second owner's separate consent, add an illustrative positive note and grant review there.
 
 ```bash
 (cd "$second" && "${feedback[@]}" enable &&
@@ -63,6 +95,24 @@ In a fresh session restore the paths and `feedback` array. Repeat the last comma
 In the first summary find `operations.check_git`. Read its outcomes, executing versions and measured milliseconds. In `feedback`, find the `missed` entry for topic `scope` linked to `check_git` with outcome `ok`. Compare `version` for the note with `event_version` for the check. The suggestion has no linked operation.
 
 The UTC day range and top-level `versions` include calls and notes. Unknown results and missing calls cannot count as passes. An interrupted write can leave a gap even with `incomplete` false. An empty report cannot establish zero activity. The original check keeps its own decision.
+
+## Interpret what is missing
+
+For a controlled comparison, independently establish the expected calls under the same consent and scope. Suppose both expected checks are observed in one run and only one is recorded in the next. Report **2 of 2** and **1 of 2** separately. The latter has a recording gap. Give a separate reviewer the original requirement and ask what actually reached the recipient. Inspect the other call's result with its owner. Neither exercise estimates loss in normal use.
+
+In [Alpha 5](../releases/alpha-0.6.2a5.md), local `report` and `combine` include `judgments`. A status of `reported` means someone left feedback. `not_reported` leaves its usefulness unknown. For live `review`, read the entries in `judgments` and `recording_coverage` in the same order as `projects`. A count of `mixed_events` points to calls with both helpful and adverse notes. Check those cases before drawing a conclusion. Combined copies cannot establish original coverage.
+
+<a id="coverage"></a>
+
+### Check the recording boundary
+
+With Alpha 5, inspect `capacity.used`, `capacity.remaining`, `capacity.limit` and `capacity.full` in local `status` or `report`. Events and notes share 4,096 slots. A new note at capacity returns `unavailable` with `code=capacity`. At 4,095 entries a linked note can fill the last slot. A further new note cannot displace the original event or its link. With active permission, an exact retry of an existing note under the same ID can confirm its earlier entry, even after an upgrade. Changed text, category, topic or event is a conflict.
+
+If a reply is lost, inspect the saved note and its link before retrying. For `busy`, wait for the active writer or reader to finish. Do not repeat the original Git or client operation to replace a missing observation. Check the active version, checkout and current consent before a retry.
+
+A local `recording_coverage` of `incomplete` reports a known gap. `unknown` leaves completeness open even when `incomplete` is false. A failed first write can leave no durable trace. To check coverage, compare an independent list of expected calls for the same period with the recorded operations. A controlled test establishes only its own conditions.
+
+At capacity, review retention with the project owner. Keep any permitted private history separately before considering `clear`. A private report may contain sensitive text. It is unsuitable for transfer or import. A separately approved [offline summary](#share) leaves out those private details. Clearing ends collection and review. Check the empty state before asking the owner whether to enable collection again. A new history has no link to the old events. Live review needs its own decision.
 
 <a id="share"></a>
 
