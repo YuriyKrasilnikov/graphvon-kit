@@ -16,6 +16,12 @@ their newer verified release.
 Supply --codex-settings for an existing client and --shared-python for a common
 executor. Add --shared-bundle DIR for an existing pair on a third release.
 Keep these dependencies available for every selected consumer.
+
+For an interrupted direct 0.6.0 or 0.6.1 client-only transfer to 0.6.2a1
+in linked worktrees, run the verified 0.6.2a2 interpreter with the original
+inputs, --to-python FILE pointing to 0.6.2a1 and --recovery-bundle DIR
+pointing to the separately verified 0.6.2a2 bundle. Review a fresh preview.
+Only resume can confirm the completed publications. Verify with 0.6.2a1.
 """
 
 from __future__ import annotations
@@ -98,6 +104,7 @@ DIRECT_051 = "558e8c39b9da6484814d85526e1785c9c4a7d72d855155ff06bc546fe27e543b"
 DIRECT_052 = "e0536d76034e53a5ed9f79068a3bf2ba3479c2fd0195f60a2816b6ae5fbefc40"
 DIRECT_060 = "0b0cc67a0e2b4e322386b9a6c69eab3ac7a88f028a5c78565d2ef419af2d58bc"
 DIRECT_061 = "6f198c9f23ab9fa9c71430368e0109ecd2042adca45af36693dd3565d7f9925e"
+DIRECT_062A1 = "2977a517b42146124a033483da6926b29d6e7bbf1dd7f4711a3aaa39f717c763"
 _PREVIEWS_FOR_060 = {DIRECT_051: "0.5.1", DIRECT_052: "0.5.2"}
 
 
@@ -119,6 +126,7 @@ _DIRECT = {
     "0.5.2": _Published(DIRECT_052, True, "6b153347a0ccba34abba8dc2f8e3897c20d29ca68ab43fbaa23c9fc5332dd440"),
     "0.6.0": _Published(DIRECT_060, False),
     "0.6.1": _Published(DIRECT_061, False, "21aa16804bbe5daf8ceaba5b15a9fa9823b74df3dfd0b30e41a6808b9077657f"),
+    "0.6.2a1": _Published(DIRECT_062A1, True, "5bd6c11bb43e38470e3d2a6fc75aa7c52329cebf3a014993940fc70b4c74c5af"),
 }
 
 
@@ -174,6 +182,7 @@ _CONTRACTS = (
 # Published origins, including earlier previews, still need their own _DIRECT entry.
 _PREVIEW_STATE = {
     "0.6.2a1": "0.6.2",
+    "0.6.2a2": "0.6.2",
     "0.6.2b1": "0.6.2",
     "0.6.2rc1": "0.6.2",
 }
@@ -499,11 +508,39 @@ def _material_launcher(client: Installation, expected: dict, proof: object) -> s
     return content_digest([observed, providers, {k: _node(package / k) for k in providers}])
 
 
+def _direct_recovery_reader(recovery: Installation, source: Installation, target: Installation) -> str:
+    """Bind the independent reader to its own verified kit, keeping both endpoints intact."""
+    runtime = Runtime.selected()
+    package = runtime.package
+    if (runtime != recovery.runtime or runtime.version != "0.6.2a2"
+            or Path(__file__).resolve(strict=True) != package / "transition.py"
+            or package in (source.runtime.package, target.runtime.package)):
+        raise Refusal("Use the separate verified 0.6.2a2 recovery client.")
+    observed = recovery.observe(True, materials=True)
+    providers = Bundle(recovery.folder).providers(runtime)
+    for key, module in tuple(sys.modules.items()):
+        if key == "graphvon" or key.startswith("graphvon."):
+            name = "__init__.py" if key == "graphvon" else key.removeprefix("graphvon.") + ".py"
+            if (name not in providers or not getattr(module, "__file__", None)
+                    or Path(module.__file__).resolve(strict=True) != package / name):
+                raise Refusal("Restore the verified recovery client and its original readers.")
+    for name in sorted((_COMMON - {"transition.py"}) | {"git_docs.py"}):
+        expected = (package / name).read_bytes()
+        if any((side.runtime.package / name).read_bytes() != expected for side in (source, target)):
+            raise Refusal(f"Recovery requires matching graphvon/{name} readers in all three installations.")
+    return content_digest([observed, providers])
+
+
 def _check_readers(source: Installation, target: Installation, before: dict, after: dict,
                    selection: Selection, *, entry: Path | None = None,
-                   material_switch: object | None = None) -> str | None:
+                   material_switch: object | None = None, recovery: Installation | None = None) -> str | None:
     """Check both actual releases even when both projections render the destination."""
     receipt = None
+    if recovery is not None and (entry is not None or material_switch is not None
+            or not selection.codex or selection.handlers
+            or (before["version"], before["manifest"]) not in {("0.6.0", DIRECT_060), ("0.6.1", DIRECT_061)}
+            or (after["version"], after["manifest"]) != ("0.6.2a1", DIRECT_062A1)):
+        raise Refusal("Recovery requires the original direct client transfer to the published 0.6.2a1.")
     if entry is not None and {before["manifest"], after["manifest"]} != {DIRECT_050, DIRECT_051}:
         raise Refusal("An independent entry client requires the published 0.5.0 and 0.5.1 kits.")
     if (selection.project_roles or (selection.needs_profile and selection.handlers.keys() != set(EVENTS))):
@@ -514,6 +551,8 @@ def _check_readers(source: Installation, target: Installation, before: dict, aft
     original, destination = before["manifest"], after["manifest"]
     reverse = _reverse_transition(original, destination)
     path = _migration_path(before.get("version"), after.get("version"))
+    if recovery is not None and not path:
+        raise Refusal("Restore the complete original migration path before recovery.")
     if material_switch is not None and (
             entry is not None or not path or _MATERIAL_MANIFEST in (original, destination)
             or selection.needs_profile or selection.templates or selection.skills):
@@ -530,7 +569,9 @@ def _check_readers(source: Installation, target: Installation, before: dict, aft
                 or previous.runtime.version != prior["version"]
                 or client.runtime.version != latest["version"]):
             raise Refusal("Use the verified original kit and the selected migration client in both directions.")
-        if material_switch is not None:
+        if recovery is not None:
+            receipt = _direct_recovery_reader(recovery, source, target)
+        elif material_switch is not None:
             receipt = _material_launcher(client, before if reverse else after, material_switch)
         elif (client.runtime != Runtime.selected()
               or Path(__file__).resolve() != client.runtime.package / "transition.py"):
@@ -1658,10 +1699,64 @@ if profile is not None:
             if (installed != data["installed_profile"] or "shared_git" in installed
                     or provider._setup(root, installed, None)):
                 raise Refusal("The original private Git inputs changed.")
+        elif data["client_change"] is not None:
+            # The ordinary setup reader must reject a pending journal. Only
+            # the writer checks these live inputs before publishing its result.
+            from graphvon.adopt import Checkout
+            from graphvon.adoption_state import EVENTS, Journal, SharedPair, read, stamp
+
+            change = data["client_change"]
+            tree = Checkout.discover(root)
+            if (str(tree.git_dir) != change["git_dir"] or len(tree.roots) < 2
+                    or root not in tree.roots or list(map(str, tree.roots)) != change["roots"]):
+                raise Refusal("The client checkout or its registered worktrees changed.")
+            local = Journal(root, tree.git_dir, recover_release=True)
+            pair = SharedPair(tree.common)
+            claim = local.entries.get("profile")
+            if (not local.release_change or local.release_change != change["intent"]
+                    or local.binding != change["binding"] or "codex" not in local.entries
+                    or not claim or claim.owner != "graphvon" or claim.phase != "installed"
+                    or claim.target != str(tree.profile.relative_to(tree.git_dir))
+                    or "shared_git" in claim.dependencies or local.has_local_launcher()
+                    or local.entries.keys() & set(EVENTS) or pair.selected(local)):
+                raise Refusal("The pending client transfer or its Git bindings changed.")
+            installed = provider.read_profile(root)
+            if (installed != change["profile"] or installed["handlers"]
+                    or "shared_git" in installed or "shared_executor" in installed
+                    or provider._setup(root, installed, None)
+                    or stamp(read(tree.profile)) != change["profile_stamp"]):
+                raise Refusal("The installed client profile or its required inputs changed.")
+            pair.check_current()
+            local.check_current()
         elif provider.check_setup(root):
             raise Refusal("Effective Git inputs are incomplete.")
 print("validated")
 """
+
+
+def _direct_recovery_scope(checkout: Checkout, source: Installation, target: Installation, profile: Path) -> str:
+    """Never use direct recovery to complete a pin, shared membership or Git launcher."""
+    from .obtain import _Choice, _scope
+
+    if (checkout.configured or len(checkout.roots) < 2 or checkout.root not in checkout.roots
+            or read(checkout.common / SharedPair.state) is not None
+            or _git(checkout.root, "config", "--get-regexp", r"^hook\.", optional=True)
+            or any(path != checkout.common / "hooks" / event
+                   or read(path) is not None and os.access(path, os.X_OK)
+                   for event, path in checkout.slots.items())):
+        raise Refusal("Restore the original linked client checkout without active Git handlers.")
+    home = Path.home() / ".local/share/graphvon/releases" / _scope(checkout)
+    choice = _Choice(home, "initial", None, {}, None)
+    for path in (home, choice.folder, choice.receipt_path, home.with_suffix(".upgrade"),
+                 source.folder.parent / "pin.json", target.folder.parent / "pin.json", profile.parent / "pin.json"):
+        if missing_parents(path):
+            continue
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            continue
+        raise Refusal("Resolve the retained release selection with its original owner before direct recovery.")
+    return content_digest([str(home), str(checkout.common), [str(root) for root in checkout.roots]])
 
 
 class Transition:
@@ -1670,7 +1765,9 @@ class Transition:
     def __init__(self, root: Path, source: Installation, target: Installation, profile: Path,
                  *, codex_settings: Path | None = None, shared_python: Path | None = None,
                  shared_bundle: Path | None = None, entry: Path | None = None,
-                 requirements: Path | None = None, material_switch: object | None = None):
+                 requirements: Path | None = None, material_switch: object | None = None,
+                 recovery: Installation | None = None):
+        self.recovery = recovery
         self.entry = entry
         self.requirements = requirements
         self.material_switch = material_switch
@@ -1685,6 +1782,10 @@ class Transition:
         self.selection = s = Selection.load(profile, None)
         entries = initial.entries
         self.entries = entries
+        if recovery is not None and (not initial.release_change or initial.has_local_launcher()
+                or entries.keys() & set(EVENTS) or not s.codex or s.handlers or not codex_settings
+                or shared_python or shared_bundle or entry or requirements or material_switch):
+            raise Refusal("Require the pending direct client journal with its original profile and settings.")
         if "method" not in entries or any(entry.phase != "installed" for entry in entries.values()):
             raise Refusal("Require a settled version 2 selection with its method.")
         # A reference to an external decision can never convert a supplied
@@ -1812,6 +1913,14 @@ class Transition:
         # satisfy the original profile's two handler digests.
         self.order = sorted((k for k in new.items if k in entries), key=lambda k: k == "profile")
         self.effects = [self._effect(key) for key in self.order]
+        if recovery is not None:
+            # A failed final check has published all its files. No new or
+            # partial publication may acquire authority through this route.
+            confirmed = {row["item"] for row in self.effects if row["action"] == "confirm"}
+            if ("codex" not in confirmed or confirmed != journal.release_change["files"].keys()
+                    or any(row["action"] not in ("confirm", "reuse") for row in self.effects)
+                    or any(self.proofs[key][1] != stamp(self.new.items[key].local) for key in confirmed)):
+                raise Refusal("Restore the complete original publications and their exact file evidence.")
         if self.local_without_notice:
             if any(row["action"] != ("reuse" if row["item"] == "profile" else "retain project")
                    or row["owner"] != row["next_owner"] for row in self.effects):
@@ -1837,6 +1946,12 @@ class Transition:
             "retained": retained,
             "coordination": "Pause other writers and Git events through verification.",
         }
+        if recovery is not None:
+            reader = Bundle(recovery.folder)
+            self.snapshot["recovery_client"] = {
+                "version": reader.version, "revision": reader.revision, "manifest": reader.sha,
+                "wheel": reader.files[reader.wheel]["sha256"], "python": recovery.runtime.python,
+            }
         if self.shared_transfer:
             self.snapshot["shared_pair"] = self.shared_transfer.describe()
         self.snapshot["held"] = {
@@ -1983,8 +2098,12 @@ class Transition:
             if (earlier["manifest"] != _MATERIAL_MANIFEST
                     or source["material_contract"] != target["material_contract"]):
                 raise Refusal("The earlier release or material reader contract differs.")
+        if self.recovery is not None:
+            # The original intent never depended on a third kit. Bind it and
+            # the live registration list only to the fresh approval and guards.
+            instances["direct_recovery"] = _direct_recovery_scope(checkout, self.source, self.target, self.profile)
         client = _check_readers(self.source, self.target, source, target, self.selection, entry=self.entry,
-                                material_switch=self.material_switch)
+                                material_switch=self.material_switch, recovery=self.recovery)
         path = _migration_path(source["version"], target["version"])
         held = False
         if self.material_switch is not None:
@@ -2166,7 +2285,7 @@ class Transition:
                 "client_release": ({"version": client.version, "revision": client.revision,
                                     "manifest": client.sha} if client else None)}
 
-    def _verify_providers(self, *, live: bool) -> None:
+    def _verify_providers(self, *, live: bool, client_change: dict | None = None) -> None:
         # During a partial activation the two slots can legitimately
         # disagree with the old profile. Check the projected inputs then
         # require the effective pair again before settling the journal.
@@ -2188,6 +2307,7 @@ class Transition:
                 "templates": {key: plan.items["template:" + key].proposed.data.decode()
                               for key in self.selection.templates if self.selection.needs_profile},
                 "live": live,
+                "client_change": client_change,
                 "inherited": inherited,
                 "installed_profile": _json(self.old.items["profile"].local) if inherited else None,
             }
@@ -2306,17 +2426,42 @@ class Transition:
             if self.repeat:
                 return self.preview()
             self._check_pair_staging()
-            journal.release_change = {"basis": self._recovery_basis(), "order": self.order,
-                                      "plan": plan_id, "files": self.proofs}
-            if self.shared_transfer:
-                shared = self.shared_transfer
-                journal.release_change["shared"] = {"members": shared.previous, "inherited": shared.inherited}
-            journal.save(recheck=self._guard)
-            for effect in self.effects:
-                if effect["action"] == "replace":
-                    self._publish(self.new.items[effect["item"]])
+            intent = {"basis": self._recovery_basis(), "order": self.order,
+                      "plan": plan_id, "files": self.proofs}
+            if self.recovery is not None:
+                # Keep the original approval and publication evidence intact
+                # until both installed readers have verified the live result.
+                intent["plan"] = self.snapshot["previous_plan"]
+                if operation != "resume" or journal.release_change != intent:
+                    raise Refusal("Restore the original pending release and preview its exact publications.")
+            else:
+                journal.release_change = intent
+                if self.shared_transfer:
+                    shared = self.shared_transfer
+                    journal.release_change["shared"] = {"members": shared.previous, "inherited": shared.inherited}
+                journal.save(recheck=self._guard)
+                for effect in self.effects:
+                    if effect["action"] == "replace":
+                        self._publish(self.new.items[effect["item"]])
             self._guard()
-            self._verify_providers(live=self.shared_transfer is None)
+            client_change = None
+            if (self.shared_transfer is None and len(self.checkout.roots) > 1
+                    and self.selection.codex and not self.selection.handlers):
+                # Both release readers see the target profile while the
+                # journal still records the source and this writer's intent.
+                profile = self.new.items["profile"]
+                client_change = {
+                    "git_dir": str(self.checkout.git_dir),
+                    "roots": list(map(str, self.checkout.roots)),
+                    "binding": journal.binding,
+                    "intent": {"basis": self._recovery_basis(), "order": self.order,
+                               "plan": intent["plan"], "files": self.proofs},
+                    "profile": _json(profile.proposed),
+                    "profile_stamp": stamp(profile.local),
+                }
+            self._verify_providers(live=self.shared_transfer is None, client_change=client_change)
+            if client_change is not None:
+                self._guard()
             results = {key: self._result(key) for key in self.order}
             journal.entries = {key: value for key, value in results.items()
                                if not self.shared_transfer or key not in EVENTS}
@@ -2355,6 +2500,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--from-python", type=Path, required=True)
     parser.add_argument("--from-bundle", type=Path, required=True)
     parser.add_argument("--bundle", type=Path, required=True, help="destination release directory")
+    parser.add_argument("--to-python", type=Path, help="original 0.6.2a1 interpreter for direct client recovery")
+    parser.add_argument("--recovery-bundle", type=Path, help="separately verified 0.6.2a2 recovery bundle")
     parser.add_argument("--profile", type=Path, required=True)
     parser.add_argument("--requirements", type=Path,
                         help="existing decision references for retaining reviewed local project hooks")
@@ -2369,6 +2516,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--reverse", action="store_true",
                         help="return to the checked original --from-bundle using this client")
     args = parser.parse_args(argv)
+    if (args.to_python or args.recovery_bundle) and (
+            not args.to_python or not args.to_python.is_absolute() or not args.recovery_bundle
+            or args.operation not in ("preview", "resume") or args.reverse or not args.codex_settings
+            or args.requirements or args.shared_python or args.shared_bundle):
+        parser.error("Use --to-python and --recovery-bundle only to preview or resume the original direct client.")
     if args.operation == "preview" and (args.plan or args.coordinated):
         parser.error("Preview takes neither --plan nor --coordinated.")
     try:
@@ -2381,6 +2533,11 @@ def main(argv: list[str] | None = None) -> int:
         package = args.from_python.parent.parent / runtime.package.relative_to(Path(sys.prefix).resolve())
         previous = Runtime(source.version, package, str(args.from_python))
         before = Installation(source.folder, previous)
+        recovery = None
+        if args.to_python is not None:
+            recovery = Installation(args.recovery_bundle.absolute(), runtime)
+            package = args.to_python.parent.parent / runtime.package.relative_to(Path(sys.prefix).resolve())
+            runtime = Runtime(Bundle(args.bundle.absolute()).version, package, str(args.to_python))
         after = Installation(args.bundle.absolute(), runtime)
         if args.reverse:
             if source.sha not in {kit.manifest for kit in _DIRECT.values()}:
@@ -2398,7 +2555,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             change = Transition(Path.cwd(), before, after, args.profile.absolute(),
                                 requirements=args.requirements.absolute() if args.requirements else None,
-                                **options)
+                                recovery=recovery, **options)
             result = (change.preview() if args.operation == "preview" else
                       change.change(args.operation, args.plan, coordinated=args.coordinated))
         print(canonical_json(result))

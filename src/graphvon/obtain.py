@@ -547,7 +547,7 @@ def _selection_proof(value: object) -> bool:
             and (value[1] is None or is_digest(value[1])))
 
 
-_PREPARATION_EDITIONS = ("0.6.2a1", "0.6.2b1", "0.6.2rc1", "0.6.2")
+_PREPARATION_EDITIONS = ("0.6.2a1", "0.6.2a2", "0.6.2b1", "0.6.2rc1", "0.6.2")
 
 
 def _live_preparation_release(origin: Release | None, release: Release, trusted: File | None) -> bool:
@@ -3097,6 +3097,10 @@ def _check_migration(checkout: Checkout, source: Installation, target: Release, 
     return None if reverse else source.release
 
 
+class _ProjectHookConflict(Refusal):
+    """A full upgrade cannot retain a project hook on the selected Git route."""
+
+
 def _handler_requirements(args, checkout: Checkout, selected: Selection) -> Path | None:
     """A narrow switch cannot promote a local handler to a verified project alternative."""
     if _method_only(selected):
@@ -3116,9 +3120,14 @@ def _handler_requirements(args, checkout: Checkout, selected: Selection) -> Path
             return args.requirements
     if not any(selected.handlers.values()):
         return None
-    if (not getattr(args, "full_upgrade", False) or not args.requirements
-            or checkout.configured or checkout.shared or getattr(args, "shared_python", None)):
+    if not getattr(args, "full_upgrade", False) or not args.requirements:
         raise Refusal("Retain project handlers. Use a reviewed local --full-upgrade with --requirements.")
+    if checkout.configured:
+        raise _ProjectHookConflict("Cannot retain project handlers with core.hooksPath configured.")
+    if checkout.shared:
+        raise _ProjectHookConflict("Cannot retain project handlers in Git slots shared across worktrees.")
+    if getattr(args, "shared_python", None):
+        raise _ProjectHookConflict("Project handlers cannot use the shared executor selected by --shared-python.")
     return args.requirements
 
 
@@ -4361,6 +4370,118 @@ def _withdraw(args, checkout, installed, bundle, plan, pin, selection, record, e
                    codex_settings=settings)
 
 
+def _recorded_git_pair(checkout: Checkout, bundle: Bundle) -> tuple[str, str, str, str]:
+    """Read a private pair as data. Never run its command or import its environment."""
+    journal = Journal(checkout.root, checkout.git_dir)
+    journal.check_current()
+    journal.check_profile()
+    profile = parse_json(_bytes(checkout.profile).decode())
+    if (checkout.configured or checkout.shared or checkout.roots != (checkout.root,)
+            or "shared_executor" in profile or "shared_git" in profile or profile["root"] != str(checkout.root)
+            or "method" not in journal.entries or set(profile["handlers"]) != set(EVENTS)
+            or _git(checkout.root, "config", "--get-regexp", r"^hook\.", optional=True)
+            or read(checkout.common / SharedPair.state) is not None):
+        raise Refusal("Unconfirmed private Git pair.")
+    release, = {(e.version, e.revision, e.release) for e in journal.entries.values()}
+    _version("v" + release[0], True)
+    if any(e.phase != "installed" for e in journal.entries.values()):
+        raise Refusal("Unsettled adoption.")
+    commands = {}
+    for event in EVENTS:
+        slot = checkout.slots[event]
+        entry = journal.entries[event]
+        if (slot != checkout.git_dir / "hooks" / event or entry.target != "hooks/" + event
+                or entry.owner != "graphvon" or not os.access(slot, os.X_OK)):
+            raise Refusal("Unconfirmed Git slot.")
+        file = _required_file(slot)
+        if (entry.outcome(file) != "installed" or profile["handlers"][event] != {
+                "path": str(slot), "sha256": digest(file.data)}):
+            raise Refusal("Git slot differs from the journal or profile.")
+        commands[event] = file
+    # Only recognize the identical supplied templates used by these two releases.
+    command = commands["pre-commit"].data.decode().splitlines()
+    words = shlex.split(command[1]) if len(command) == 2 else []
+    if len(words) != 7 or not Path(words[1]).is_absolute():
+        raise Refusal("Unconfirmed Git interpreter.")
+    python = words[1]
+    for event, file in commands.items():
+        template = bundle.source("integrations/git/" + event)
+        if (journal.entries[event].supplied != template.identity()
+                or file != _git_hook(event, template, python)):
+            raise Refusal("Unconfirmed Git interpreter.")
+    journal.check_current()
+    return (*release, python)
+
+
+def _interrupted_comparison(args, checkout: Checkout, choice: _Choice, fd: int | None, target: str) -> str:
+    """Keep comparison unavailable. A preparation alone cannot identify today's installation."""
+    prefix = f"Interrupted release preparation for {target}."
+    retain = (" Preserve the working installation, pins, preparation and journal. Reconcile the "
+              "recorded selection and actual Git handlers with their owner before any change.")
+    unknown = " Current project release and Git interpreter unconfirmed." + retain
+    if fd is None:
+        return prefix + " Retained pin unconfirmed." + unknown
+    home = choice.home(choice.active)
+    with ExitStack() as handles:
+        try:
+            if home != choice.initial:
+                fd = _hold(home, handles, exclusive=False)
+            choice.check_pin(choice.active)
+            pin = _pin_identity(home)
+            installed = _pinned(home, fd)
+            installed.release.check_channel()
+            prefix += f" Retained pin {installed.release.version}."
+            if (choice.pending or read(choice.initial.with_suffix(".upgrade")) is not None
+                    or choice.staging and (choice.staging["source"] != pin
+                                           or choice.staging["release"]["version"] != target)):
+                return prefix + unknown
+            source, bundle, _ = _supply(home, fd)
+            if source != installed:
+                return prefix + unknown
+            journal = Journal(checkout.root, checkout.git_dir)
+            method = journal.entries["method"]
+            if (method.version, method.revision, method.release) != (bundle.version, bundle.revision, bundle.sha):
+                pair = _recorded_git_pair(checkout, bundle)
+                _current(checkout, choice.initial.name)
+                if pair != _recorded_git_pair(checkout, bundle):
+                    return prefix + unknown
+                journal.check_current()
+                choice.check()
+                if pin != _pin_identity(home) or read(choice.initial.with_suffix(".upgrade")) is not None:
+                    return prefix + unknown
+                return (prefix + f" The project journal records {pair[0]} at {pair[1]}, different from the pin. "
+                        f"Installed pre-commit and commit-msg select {pair[3]!r}. Runtime not verified." + retain)
+            settings = getattr(args, "codex_settings", None)
+            binding = _settled(checkout, installed, codex_settings=settings)
+            if choice.staging and not choice.preparing:
+                if "discard" in choice.staging:
+                    return prefix + unknown
+                release = Release(**choice.staging["release"])
+                selection = _git_selection(home / "selection.json")
+                origin = _check_migration(checkout, installed, release, selection)
+                record = _required_file(args.record) if args.record else None
+                if record and Release.select(parse_json(record.data.decode()), target, release.preview) != release:
+                    return prefix + unknown
+                destination = choice.home(target)
+                _preparation_storage(destination, live_release=_live_preparation_release(origin, release, record))
+                if not missing_parents(destination / "pin.json"):
+                    held = _hold(destination, handles, exclusive=False)
+                    if choice.staging["directory"] is None:
+                        if os.listdir(held) or os.listxattr(held):
+                            return prefix + unknown
+                    elif list(_directory(destination)) != choice.staging["directory"]:
+                        return prefix + unknown
+            if (binding != _settled(checkout, installed, codex_settings=settings)
+                    or pin != _pin_identity(home) or read(choice.initial.with_suffix(".upgrade")) is not None):
+                return prefix + unknown
+            choice.check()
+        except (Refusal, OSError, ValueError, TypeError, AttributeError, KeyError,
+                RuntimeError, BadZipFile, subprocess.SubprocessError):
+            return prefix + unknown
+    return (prefix + " Preserve both installations. If the owner confirms the original target, inputs "
+            "and consumers are unchanged, review the original --switch preview before proceeding.")
+
+
 def _run(args) -> int:
     if getattr(args, "global_tool", False):
         return _global_tool(args)
@@ -4407,6 +4528,8 @@ def _run(args) -> int:
             return _switch(args, checkout, choice, fd)
         if choice.preparing or choice.staging:
             requested = choice.preparing or choice.staging["release"]["version"]
+            if getattr(args, "check_update", False):
+                raise Refusal(_interrupted_comparison(args, checkout, choice, fd, requested))
             raise Refusal(f"Interrupted release preparation. Keep both installations and repeat --switch "
                           f"with the original {requested} record.")
         if choice.pending is not None:
@@ -5252,6 +5375,12 @@ def main(argv: list[str] | None = None) -> int:
     except EmptyChannel as error:
         print(canonical_json({"status": "no stable release", "reason": str(error)}), file=sys.stderr)
         return 1
+    except _ProjectHookConflict as error:
+        print(canonical_json({"status": "full upgrade unconfirmed", "reason": str(error),
+                              "next": "Keep the installation, hooks and journals intact. Review the effective "
+                                      "Git paths and consumers with the hook owner before a local upgrade."}),
+              file=sys.stderr)
+        return 2
     except Refusal as error:
         reason = str(error)
     except (KeyboardInterrupt, EOFError):

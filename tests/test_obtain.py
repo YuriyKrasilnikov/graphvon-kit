@@ -43,6 +43,9 @@ finally:
 SYNTHETIC_STABLE = "0.4.2"
 
 
+# These published previews have their own archive digests and channel.
+# Keep the Alpha's expected identity independent of the migration registry.
+ALPHA_MANIFEST = "2977a517b42146124a033483da6926b29d6e7bbf1dd7f4711a3aaa39f717c763"
 PUBLISHED_ARCHIVES = {
     "0.3.0": "7ef9caccc9c3114a0ead64c335ccd43cf8c1ef5d5baa5169008c2aa6d2752876",
     "0.4.0": "fe63c529b7d90540cfe1713ec066c09be4e6cc8299ca3d090e4288a4b7bf4c6f",
@@ -50,6 +53,7 @@ PUBLISHED_ARCHIVES = {
     "0.5.0": "ebed3b5f44ee390a65adaef9970789134cd62aa83e24a9291fe2ee6c6953cf83",
     "0.5.1": "3915e44923d3eee6a6d5fc67cfd0ea64e6e42399a1b58116ca192c2c657eacee",
     "0.5.2": "6b153347a0ccba34abba8dc2f8e3897c20d29ca68ab43fbaa23c9fc5332dd440",
+    "0.6.2a1": "5bd6c11bb43e38470e3d2a6fc75aa7c52329cebf3a014993940fc70b4c74c5af",
 }
 
 
@@ -94,7 +98,8 @@ class DirectObservationTests(unittest.TestCase):
 
         self.kit.version = version
         self.kit.sha = {"0.3.0": obtain._MATERIAL_MANIFEST, "0.4.0": DIRECT_040, "0.4.1": DIRECT_041,
-                        "0.5.0": DIRECT_050, "0.5.1": DIRECT_051, "0.5.2": DIRECT_052}[version]
+                        "0.5.0": DIRECT_050, "0.5.1": DIRECT_051, "0.5.2": DIRECT_052,
+                        "0.6.2a1": ALPHA_MANIFEST}[version]
         archive = PUBLISHED_ARCHIVES[version]
         release = replace(obtain.Release.select(record(version), version, True),
                           archive_sha256=archive, wheel_sha256=obtain.digest(b"wheel"))
@@ -108,7 +113,7 @@ class DirectObservationTests(unittest.TestCase):
                             direct={str(self.root): {"record": str(publication), "profile": str(self.profile),
                                                      "bundle": str(self.bundle),
                                                      "python": str(self.root / "venv/bin/python")}})
-        for version, preview in (("0.4.0", True), ("0.6.0", False)):
+        for version, preview in (("0.4.0", True), ("0.6.0", False), ("0.6.2a1", True)):
             with self.subTest(version=version), patch.object(obtain.Installation, "observation",
                                                            autospec=True, return_value="verified") as verify:
                 publication.write_text(json.dumps(record(version, preview)))
@@ -126,15 +131,16 @@ class DirectObservationTests(unittest.TestCase):
                 installed = self.installation(version)
                 self.assertTrue(installed.observation())
                 self.observer.reset_mock()
-                changed = replace(installed, release=replace(installed.release, archive_sha256="0" * 64))
                 before = snapshot(self.root)
-                with self.assertRaisesRegex(Refusal, "matching published"):
-                    changed.observation()
-                self.observer.assert_not_called()
-                self.assertEqual(snapshot(self.root), before)
+                for changed in (replace(installed.release, archive_sha256="0" * 64),
+                                replace(installed.release, preview=False)):
+                    with self.subTest(release=changed), self.assertRaisesRegex(Refusal, "matching published"):
+                        replace(installed, release=changed).observation()
+                    self.observer.assert_not_called()
+                    self.assertEqual(snapshot(self.root), before)
 
     def test_rejects_unpublished_manifest_before_provider_use(self):
-        for version in ("0.5.0", "0.5.1", "0.5.2"):
+        for version in ("0.5.0", "0.5.1", "0.5.2", "0.6.2a1"):
             with self.subTest(version=version):
                 installed = self.installation(version)
                 self.kit.sha = "0" * 64
@@ -447,6 +453,42 @@ class SelectionTests(unittest.TestCase):
                     obtain.main(["--stable", "1.2.3", *flags])
                 run.assert_not_called()
 
+    def test_full_upgrade_reports_the_project_hook_conflict_instead_of_repeating_the_request(self):
+        selected = Namespace(needs_profile=True, handlers={"pre-commit": {"sha256": "a" * 64}})
+        for configured, shared, extra, cause in (
+                (True, False, [], "core.hooksPath"),
+                (False, True, [], "shared across worktrees"),
+                (False, False, ["--shared-python", "env/bin/python"], "--shared-python")):
+            checkout = Namespace(configured=configured, shared=shared)
+            error = io.StringIO()
+
+            def check(args):
+                return obtain._handler_requirements(args, checkout, selected)
+
+            with (self.subTest(cause=cause), patch.object(obtain, "_run", side_effect=check),
+                  redirect_stderr(error)):
+                status = obtain.main(["--full-upgrade", "--stable", "1.2.3", "--requirements", "roles.json", *extra])
+                self.assertEqual(status, 2)
+                report = json.loads(error.getvalue())
+                self.assertEqual(report["status"], "full upgrade unconfirmed")
+                self.assertIn(cause, report["reason"])
+                self.assertNotIn("--requirements", report["reason"])
+                self.assertIn("hook owner", report["next"])
+                self.assertNotIn("repeat --full-upgrade", report["next"])
+
+    def test_project_hook_still_requires_the_full_local_request(self):
+        selected = Namespace(needs_profile=True, handlers={"commit-msg": {"sha256": "b" * 64}})
+        checkout = Namespace(configured=False, shared=False)
+        roles = Path("roles.json")
+        for full, requirements in ((False, None), (True, None)):
+            with self.subTest(full=full), self.assertRaisesRegex(Refusal, "--full-upgrade.*--requirements"):
+                args = Namespace(full_upgrade=full, requirements=requirements)
+                obtain._handler_requirements(args, checkout, selected)
+        args = Namespace(full_upgrade=True, requirements=roles)
+        self.assertEqual(obtain._handler_requirements(args, checkout, selected), roles)
+        pair = Namespace(needs_profile=True, handlers=dict.fromkeys(obtain.EVENTS))
+        self.assertIsNone(obtain._handler_requirements(args, Namespace(shared=True), pair))
+
     def test_adoption_revalidation_keeps_the_old_api_fallback_and_fresh_verification(self):
         for supported, changed in ((False, False), (True, False), (True, True), (True, "refused")):
             constructions, calls = [], []
@@ -710,22 +752,24 @@ class SelectionTests(unittest.TestCase):
     def test_stable_ignores_each_preview_and_keeps_the_pinned_observation(self):
         prior = record("0.6.1", False, 1)
         alpha = record("0.6.2a1", True, 2)
+        alpha2 = record("0.6.2a2", True, 7)
         beta = record("0.6.2b1", True, 3)
         rc = record("0.6.2rc1", True, 4)
         final = record("0.6.2", False, 5)
         old = record("0.5.2", True, 6)
         for offer, expected in (([], prior), ([{**final, "draft": True}], prior), ([final], final)):
-            for pages in (([prior, alpha], [beta, rc, old, *offer]), ([old, rc, beta, *offer], [alpha, prior])):
+            for pages in (([prior, alpha], [alpha2, beta, rc, old, *offer]),
+                          ([old, rc, beta, alpha2, *offer], [alpha, prior])):
                 response = "\n".join(map(json.dumps, pages)).encode()
                 with patch.object(obtain, "_github", return_value=response):
                     self.assertEqual(obtain._stable("0.6.1"), (expected, prior))
                     self.assertEqual(obtain._stable("0.5.2"), (expected, old))
-        for metadata in (alpha, beta, rc, old):
+        for metadata in (alpha, alpha2, beta, rc, old):
             version = metadata["tag_name"][1:]
             self.assertEqual(obtain.Release.select(metadata, version, True).version, version)
             with self.assertRaises(Refusal):
                 obtain.Release.select(metadata, version, False)
-        for metadata in (alpha, beta, rc):
+        for metadata in (alpha, alpha2, beta, rc):
             with self.assertRaises(Refusal):
                 obtain._identity({**metadata, "prerelease": False})
         for label in ("0.6.1", "0.6.2"):
@@ -737,7 +781,7 @@ class SelectionTests(unittest.TestCase):
             preview = label != "0.6.2"
             return obtain.Release.select(record(label, preview), label, preview)
 
-        labels = ("0.6.2a1", "0.6.2a10", "0.6.2b1", "0.6.2rc1", "0.6.2")
+        labels = ("0.6.2a1", "0.6.2a2", "0.6.2a10", "0.6.2b1", "0.6.2rc1", "0.6.2")
         for left, right in zip(labels, labels[1:]):
             offered = obtain._comparison(release(left), release(right))
             self.assertEqual(offered["direction"], "newer")
@@ -982,7 +1026,8 @@ def fixture(version, preview, *, materials=None, transition_source=None):
 
 
 def original_fixture(version="0.3.0"):
-    variable = "GRAPHVON_TEST_" + version.replace(".", "") + "_ARCHIVE"
+    # GRAPHVON_TEST_062A1_ARCHIVE names the original tar. Keep the actual tag lowercase.
+    variable = "GRAPHVON_TEST_" + version.replace(".", "").upper() + "_ARCHIVE"
     data = Path(os.environ[variable]).read_bytes()
     stable = version in ("0.6.0", "0.6.1")
     if version == "0.6.1" and build.sha256(data) != (
@@ -997,14 +1042,22 @@ def original_fixture(version="0.3.0"):
                               or build.sha256(files[manifest["wheel"]]) !=
                               "8fbc650770a145962879113127424405c81d15b8075d764bd371f33764d2694c"):
         raise ValueError("Expected the published 0.6.1 revision and wheel.")
-    verified_stable = {
+    if version == "0.6.2a1" and (
+            manifest["revision"] != "227ca29d0a9a14209d33be39762f327b7585ace9"
+            or manifest["wheel"] != "graphvon-0.6.2a1-py3-none-any.whl"
+            or build.sha256(files[manifest["wheel"]]) !=
+            "cbccdacb89a45586d973bf0cc1ef5b59b1f50b8bb80cae568ecf637c6420e4b8"):
+        raise ValueError("Expected the published 0.6.2a1 revision and wheel.")
+    verified_manifests = {
         "0.6.0": "0b0cc67a0e2b4e322386b9a6c69eab3ac7a88f028a5c78565d2ef419af2d58bc",
         "0.6.1": "6f198c9f23ab9fa9c71430368e0109ecd2042adca45af36693dd3565d7f9925e",
+        "0.6.2a1": ALPHA_MANIFEST,
     }
-    if stable and (build.sha256(files["manifest.json"]) != verified_stable[version]
-                   or build.pack(files) != data
-                   or any(build.sha256(files[row["path"]]) != row["sha256"] for row in manifest["files"])):
-        raise ValueError(f"Expected the original stable {version} archive and manifest.")
+    if version in verified_manifests and (
+            manifest["version"] != version or build.sha256(files["manifest.json"]) != verified_manifests[version]
+            or build.pack(files) != data
+            or any(build.sha256(files[row["path"]]) != row["sha256"] for row in manifest["files"])):
+        raise ValueError(f"Expected the original {version} archive and manifest.")
     metadata = record(version, not stable)
     metadata["body"] = (metadata["body"].replace("a" * 40, manifest["revision"])
                         .replace("b" * 64, build.sha256(data))
