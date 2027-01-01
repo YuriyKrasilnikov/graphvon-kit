@@ -1,6 +1,6 @@
 # Method and selection formats
 
-A new report may keep EUR in `caption` while an older one still uses `subtitle`. When the export drops EUR, first locate the promise that covers older files. Then find the practice selected to check it, the files the installation actually uses and the observations from the exporter. Stable 0.6.1 and Alpha 0.6.2a2 use the following version 1 formats.
+A new report may keep EUR in `caption` while an older one still uses `subtitle`. When the export drops EUR, first locate the promise that covers older files. Then find the practice selected to check it, the files the installation actually uses and the observations from the exporter. Stable 0.6.1, Alpha 0.6.2a2 and Alpha 0.6.2a3 use the following version 1 formats.
 
 ## Method TOML
 

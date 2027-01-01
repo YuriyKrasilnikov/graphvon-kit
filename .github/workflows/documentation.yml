@@ -73,11 +73,11 @@ jobs:
           pages = {
               "start": ("index",),
               "method": ("index", "practices", "readers", "releases"),
-              "work": ("index", "change-request", "completion", "learning"),
+              "work": ("index", "change-request", "completion", "learning", "feedback"),
               "integrate": ("index", "git", "codex", "dispatch", "service-review"),
               "operate": ("interruption", "switch", "troubleshoot", "withdraw"),
               "reference": ("index", "clients", "compatibility", "evidence", "method"),
-              "releases": ("index", "alpha-0.6.2a2"),
+              "releases": ("index", "alpha-0.6.2a2", "alpha-0.6.2a3"),
           }
           expected = {f"{group}/{name}.md" for group, names in pages.items() for name in names}
           expected.update({"index.md", "_layouts/default.html"})
@@ -143,12 +143,17 @@ jobs:
           entries = ("start/index.md", "method/index.md", "work/index.md", "integrate/index.md",
                      "guide/maintenance.md", "reference/index.md", "releases/index.md")
           markdown = set(root.rglob("*.md"))
-          members = {path for path in root.rglob("*") if not path.is_dir()}
-          if len(markdown) != 31 or members != markdown | {layout}:
-              raise SystemExit("Expected 31 Markdown pages and only the default layout.")
+          # Compare the assembled names with the reviewed inputs, including older editions.
+          site = Path(sys.argv[2]) if len(sys.argv) == 3 else Path("docs/site")
+          chapters = {root / page.relative_to(site) for page in site.rglob("*.md")}
+          existing = {index, install, maintenance, notes, current, historical_preview}
+          members = {path for path in root.rglob("*") if path.is_symlink() or not path.is_dir()}
+          if (markdown != chapters | existing or members != markdown | {layout}
+                  or any(path.is_symlink() for path in members)):
+              raise SystemExit("Expected the selected Markdown pages and only the default layout.")
           frame = layout.read_text(encoding="utf-8")
           roots = entries
-          topics = markdown - {index, install, maintenance, notes, current, historical_preview}
+          topics = markdown - existing
           def menu_items(field):
               match = re.findall(rf'\bassign\s+{field}\s*=\s*"([^"]+)"\s*\|\s*split:\s*"\|"', frame)
               return tuple(match[0].split("|")) if len(match) == 1 else ()
@@ -169,6 +174,14 @@ jobs:
           versioned = set(navigation) - {readme}
           for path in sorted(markdown):
               navigation.setdefault(path, set())
+          # An older Alpha remains a working destination. Its presence must
+          # neither hide the next preview nor direct readers to the wrong kit.
+          previews = {page for page in topics if page.parent == root / "releases" and page.name.startswith("alpha-")}
+          navigation[root / "releases/index.md"].update(previews)
+          navigation[root / "work/index.md"].add(root / "work/feedback.md")
+          selected = re.findall(r"""where:\s*["']path["']\s*,\s*["'](releases/alpha-[^"']+\.md)["']""", frame)
+          if selected != ["releases/alpha-0.6.2a3.md"] or root / selected[0] not in previews:
+              raise SystemExit("Point the Preview shortcut at the reviewed Alpha guide.")
           pages = {path: path.read_text(encoding="utf-8") for path in navigation}
           if not pages[current].startswith(f"# Graphvon {version} release notes\n"):
               raise SystemExit("Expected release notes for the package version.")
@@ -241,6 +254,8 @@ jobs:
           for path, text in pages.items():
               name = readme if path == readme else path.relative_to(root)
               mentioned = set(named.findall(text))
+              if path in previews and path.stem.removeprefix("alpha-") not in named.findall(text.splitlines()[0]):
+                  raise SystemExit(f"Alpha heading and destination disagree in {name}.")
               if path in (readme, index, current) and version not in mentioned:
                   raise SystemExit(f"{name} must identify Graphvon {version}.")
 

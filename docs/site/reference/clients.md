@@ -2,7 +2,7 @@
 
 A client can lose a reply after the exporter has already written a file. Use the recipient's observation to decide whether another attempt would duplicate work. Choose the interface your host actually loads.
 
-[Stable 0.6.1](#stable-client) · [Alpha 0.6.2a2](#alpha-client)
+[Stable 0.6.1](#stable-client) · [Alpha 0.6.2a2 and 0.6.2a3](#alpha-client)
 
 <a id="stable-client"></a>
 
@@ -21,7 +21,9 @@ Use [the direct assignment procedure](../integrate/dispatch.md) with `binding(or
 
 <a id="alpha-client"></a>
 
-## Alpha 0.6.2a2 adds three reads
+<a id="alpha-062a2-adds-three-reads"></a>
+
+## Three more reads on Alpha 2 and Alpha 3
 
 Keep the four methods above and add the [service review](../integrate/service-review.md) contract.
 

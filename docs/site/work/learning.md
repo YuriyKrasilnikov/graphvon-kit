@@ -1,6 +1,8 @@
 # Learn from a missed case
 
-Decide whether a missing check calls for a change in practice. Follow the earlier report from the [planning exercise](index.md#missing-action). Stable 0.6.1 and Alpha 0.6.2a2 use the same coordination and measurement interfaces here.
+Decide whether a missing check calls for a change in practice. Follow the earlier report from the [planning exercise](index.md#missing-action). Stable 0.6.1, Alpha 0.6.2a2 and Alpha 0.6.2a3 use the same coordination and measurement interfaces here.
+
+An [optional Alpha 3 feedback note](feedback.md) can prompt an investigation. Check the original case and the proposed remedy before changing a project rule. Coordination works without feedback collection.
 
 ## Find the first avoidable failure
 

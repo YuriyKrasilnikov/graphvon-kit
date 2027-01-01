@@ -1,6 +1,6 @@
 # Choose release stages by risk
 
-A corrected help link and a change to a shared file format need different evidence. Choose each stage for a question whose answer could change your release decision. This guidance comes with Alpha 0.6.2a2. Your project decides which stages to use and who may publish.
+A corrected help link and a change to a shared file format need different evidence. Choose each stage for a question whose answer could change your release decision. This guidance comes with Alphas 0.6.2a2 and 0.6.2a3. Your project decides which stages to use and who may publish.
 
 ## Start with the cost of a mistake
 

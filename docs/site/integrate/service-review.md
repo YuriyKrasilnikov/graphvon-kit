@@ -2,9 +2,11 @@
 
 An export service checks only newly saved reports. A review can be accurate for that service’s former duties and miss the old report that now loses EUR. Before sending work, establish which review applies today. After delivery, verify which decision the worker actually used.
 
+[Optional feedback](../work/feedback.md) in Alpha 3 is separate. Enabling it cannot satisfy this review. Leaving it off keeps the service requirements in force.
+
 ## Connect the three Alpha readers
 
-The opt-in Alpha 0.6.2a2 adds three read-only methods to the [four client methods in Stable 0.6.1](../reference/clients.md). This example concerns direct assignments through `graphvon.dispatch`. Your application supplies the readers and connects its own authorized operation.
+Alpha 0.6.2a2 and 0.6.2a3 add three read-only methods to the [four client methods in Stable 0.6.1](../reference/clients.md). This example concerns direct assignments through `graphvon.dispatch`. Your application supplies the readers and connects its own authorized operation.
 
 1. `practice_requirement(project, action)` reads the service owner’s current inventory. Return a `PracticeRequirement` naming the service, scope, operation, required review, applicability revision and independently selected expected method. Check the inventory against the original request. If both the inventory and plan omit the old format, their agreement can hide the gap.
 2. `practice(project, action, subject)` returns a current `PracticeReview`. Use `practice_subject(rule)` with the owner’s requirement. Check the working method, facts and independent assessments. Confirm who assessed the evidence and who supplied it. Reuse an adequate review while its scope and inputs still apply.

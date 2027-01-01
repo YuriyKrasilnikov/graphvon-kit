@@ -1,6 +1,6 @@
 # Switch a project or return
 
-Choose the release that should run in this checkout. Stable is 0.6.1. Alpha 2 requires the explicit selector `--preview 0.6.2a2`. Keep the original installation available until every consumer has a verified route back.
+Choose the release that should run in this checkout. Stable is 0.6.1. For the optional feedback trial choose `--preview 0.6.2a3` explicitly. Keep the original installation available until every consumer has a verified route back.
 
 ## Identify the starting point
 
@@ -20,7 +20,7 @@ A preview can prepare private files. Check both endpoints, executors, `plan.effe
 
 After approval repeat the request with `--coordinated` and confirm `switch`. After `switched`, verify the active release and [exercise both Git events](../guide/installation.md#first-check). To preview a return to the retained pin, use the same launcher with `graphvon-obtain --switch --stable 0.6.0`. Review and approve the reverse plan separately, then repeat both checks.
 
-A first Alpha installation has no automatic Stable fallback. For an [Alpha 2 trial and return](../releases/alpha-0.6.2a2.md#return), start with a retained Stable 0.6.1 pin. Use the verified Alpha 2 launcher in both directions. Both Alphas can report state `0.6.2`. The [earlier Alpha 1](../releases/active-projects.md#graphvon-062a1-release-notes) has its own wheel and record.
+A first Alpha installation has no automatic Stable fallback. For an [Alpha 3 trial](../releases/alpha-0.6.2a3.md#return) or the [earlier Alpha 2 trial](../releases/alpha-0.6.2a2.md#return), start with a retained Stable 0.6.1 pin. Use the verified launcher for the chosen preview in both directions. The three Alphas can report state `0.6.2`. The [earlier Alpha 1](../releases/active-projects.md#graphvon-062a1-release-notes) has its own wheel and record.
 
 <a id="full-upgrade"></a>
 
@@ -28,4 +28,4 @@ A first Alpha installation has no automatic Stable fallback. For an [Alpha 2 tri
 
 Changing the user command with `--global-tool` leaves the project pin alone. For the [full 0.6.1 upgrade](../guide/maintenance.md#upgrade-all-selected-project-providers), supply `--full-upgrade`, `--requirements` with the project's independent role list and `--codex-settings` with the reviewed client inventory. Account for the CLI, method, skills, templates, [shared Git pair](withdraw.md#shared-pair), `pre-push`, both `PreToolUse` handlers, SessionStart and Stop as selected. Check each local alternative against its current binding and the owner's decision.
 
-A successful preview can still leave roles pending. On Alpha 2 a project-owned Git hook can conflict with `core.hooksPath` or a shared executor. Preserve the hooks and have their owner resolve the conflict. After activation match each required example to the actual decision and effect in both existing and fresh processes. For decision handlers require both a permitted effect and a refusal before any change. Check `complete` with current `--observations` and review exceptions. An old Graphvon provider cannot qualify as a project-owned substitute. If a required call is missing, [trace that event](troubleshoot.md).
+A successful preview can still leave roles pending. On Alpha 2 and Alpha 3 a project-owned Git hook can conflict with `core.hooksPath` or a shared executor. Preserve the hooks and have their owner resolve the conflict. After activation match each required example to the actual decision and effect in both existing and fresh processes. For decision handlers require both a permitted effect and a refusal before any change. Check `complete` with current `--observations` and review exceptions. An old Graphvon provider cannot qualify as a project-owned substitute. If a required call is missing, [trace that event](troubleshoot.md).

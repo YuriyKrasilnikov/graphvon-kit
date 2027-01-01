@@ -1,6 +1,6 @@
 # Find a failed or missing check
 
-If a change went through despite a required check, find out which handler ran and what happened to the change. Start in the affected checkout. These steps apply to Stable 0.6.1 and both 0.6.2 Alphas.
+If a change went through despite a required check, find out which handler ran and what happened to the change. Start in the affected checkout. These steps apply to Stable 0.6.1 and the first three 0.6.2 Alphas.
 
 ## Prepared, but no event
 

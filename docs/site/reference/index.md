@@ -6,11 +6,11 @@ To identify the interpreter a check uses, [inspect its binding](../guide/mainten
 
 ## Six console commands
 
-Stable 0.6.1 and Alpha 0.6.2a2 supply these commands. Run the entry from the verified environment for the selected release. Use absolute paths for private input files. Keep reports containing project details with their authorized readers.
+Stable 0.6.1, Alpha 0.6.2a2 and Alpha 0.6.2a3 supply these commands. Run the entry from the verified environment for the selected release. Use absolute paths for private input files. Keep reports containing project details with their authorized readers.
 
 | Command | Inputs and useful output | Possible effects |
 | --- | --- | --- |
-| `graphvon-obtain` | Select `--stable 0.6.1` or `--preview 0.6.2a2`. Supply the trusted release JSON with `--record` and an asset directory with `--offline`. Inspect the release, interpreter and plan. | An [installation preview](../guide/installation.md) can prepare a private environment. `--apply` can install files and register checks. See the other modes below. |
+| `graphvon-obtain` | Select `--stable 0.6.1` or `--preview 0.6.2a3`. Supply the trusted release JSON with `--record` and an asset directory with `--offline`. Inspect the release, interpreter and plan. | An [installation preview](../guide/installation.md) can prepare a private environment. `--apply` can install files and register checks. See the other modes below. |
 | `graphvon-issue` | `check` reads a version 1 JSON request on stdin naming `project_basis`, `proposal` and `mode`. Inspect structure and source coverage even at exit zero. | `check` reads sources. An authorized `create` can record an attempt and publish an Issue. `reconcile` can update that record from a native observation. [Resolve an uncertain result](../work/change-request.md) before another submission. |
 | `graphvon-draft` | `check` reads version 1 JSON on stdin with `project_basis`, `issue_contract`, `draft` and `mode`. Examine `composition` and `next_action`. | Can read remote sources. Leaves the [Draft](../work/change-request.md#draft), assignments and files unchanged. |
 | `graphvon-preflight` | Read a native patch event on stdin. Inspect the JSON decision. `snapshot` reads the basis for `--repository`, `--issue` and `--pull`. `session-start` reads a startup event. | Reads assignments and sources. No subcommand grants edit authority or applies a patch. |
@@ -28,6 +28,39 @@ At the Git root, set `python` to the absolute path of the selected environment's
 ```
 
 `graphvon.adopt` also offers `plan` and `verify`. Approved `apply` and `remove` change selected files and bindings. For direct installations, `graphvon.transition compare` and `preview` report differences and planned effects. `apply` and `resume` can publish files and journal entries. [Choose the correct route](../operate/switch.md).
+
+<a id="feedback-files"></a>
+
+### Feedback and offline copies
+
+Alpha 3 provides [optional feedback](../work/feedback.md) through the verified interpreter. Run checkout commands at the exact Git root. Use explicit paths for review and combination.
+
+```bash
+"$python" -I -B -m graphvon.feedback status
+```
+
+| Operation | What the selected account can do |
+| --- | --- |
+| `status`, `report` | Use `status` for the current consent and recording flags. Use `report` for the private events, notes, text and summary. Keep raw output local. |
+| `enable`, `disable`, `clear` | Start or stop collection for this checkout. Clearing deletes its saved feedback and ends collection and review. |
+| `note` | Record `helpful`, `obstructed`, `missed` or `suggestion`. Supply an existing event ID only when the note belongs to that event. |
+| `grant`, `revoke`, `review ROOT_A ROOT_B` | Permit or withdraw live review by the same account. Each selected root must allow review now. Live summaries omit observation handles, stored text and outgoing descriptions. |
+| `share --to FILE` | Preview a file for one enabled checkout. Each file needs its own decision. Only `--approve PLAN_ID` on the matching request can write that new file. |
+| `combine FILE_A FILE_B` | Combine explicitly supplied copies offline. Verify each source and its approval separately. |
+
+**Operation results.** In a summary, `operations` groups calls by operation. Each entry has `events`, `by_outcome`, `versions` and `timing`. For a mean duration divide `timing.total_ms` by `timing.measured` when the measured count is positive. Keep `timing.missing` visible. Two checkouts can each report 100 ms while one spent 90 ms in `preflight` and the other spent 90 ms in `ai_docs`. The `feedback` rows group notes by kind, topic and recording version, with the linked operation, event version and outcome where available. One call can have several notes.
+
+**What a file reveals.** The preview’s `summary` is the exact JSON for the recipient. The file contains `format` 2, the `observations` list, counts, coverage limits and any separately approved `descriptions`. It includes individual observations and their links by opaque handle. A reader can associate the same retained entry across files. Automatic fields exclude source IDs, paths, exact timestamps, user and project names and stored note text. Inspect even a small group for identifying details.
+
+**Optional words for the reader.** To describe one existing note, add `--describe NOTE_ID --stdin` on both preview and approval. Supply the same newly written line of 1–500 printable characters, with no leading or trailing spaces. An optional final line ending is removed. The stored note text stays private. Review the description itself for sensitive details. Changed consent, wording, selection or destination requires a fresh preview and approval. Follow the [two-file example](../work/feedback.md#share).
+
+**Reading totals.** `reports` counts distinct reports. `duplicates` counts repeat copies. Across distinct reports `repeated_observations` counts repeated entries already included. Independent entries with equal values still count separately. The reader sees approved descriptions in `summary.descriptions`. A repeated description of the same note appears once. Different descriptions can refer to one observation. Conflicting observations under one handle stop combination. For `legacy_summary`, request a newly authorized export with distinguishable observations. Adding anonymous totals could count the same work twice.
+
+**Coverage in Alpha 3.** The supported callers can record selected native patch checks, release comparisons, Git checks, installation previews, changes, recovery and transitions. Each event describes one observed call, including the running version and outcome. The elapsed time may be missing. Other commands, missed calls and recipient behavior lie outside that count.
+
+**Storage and limits.** The local store is under `~/.local/state/graphvon/feedback`, outside the checkout, with separate records per checkout and local account. After a change to the running version, adoption journal or profile, check `status` again. If collection is off, review retained records before choosing whether to enable it and grant review again.
+
+Keep note text within 1,000 characters. Storage holds up to 4,096 events and notes together. A full or busy store can leave observations missing. Review up to 64 distinct roots or combine up to 64 private reports per call. On `unavailable` (exit 2), read `next` and confirm the previous effect before retrying.
 
 Use [method formats](method.md) for project selections and [client APIs](clients.md) for reserving and sending work.
 
@@ -53,8 +86,8 @@ Find a task by the question you need to answer.
 
 - **Start here.** [What Graphvon does](../index.md#what-is-graphvon) · [First exercise](../start/index.md#first-task) · [Installation](../guide/installation.md)
 - **Plan and decide.** [Original request](../method/index.md#preserve-intent) · [Project practices](../method/practices.md) · [Handoff](../method/readers.md#handoff) · [Release risk](../method/releases.md)
-- **Run and verify.** [Priorities](../work/index.md#priorities) · [Missing action](../work/index.md#missing-action) · [Lessons and cost](../work/learning.md) · [Completion](../work/completion.md) · [Issue and Draft](../work/change-request.md)
+- **Run and verify.** [Priorities](../work/index.md#priorities) · [Missing action](../work/index.md#missing-action) · [Lessons and cost](../work/learning.md) · [Project feedback](../work/feedback.md) · [Completion](../work/completion.md) · [Issue and Draft](../work/change-request.md)
 - **Connect.** [Skills and forms](../integrate/index.md#roles) · [Git](../integrate/git.md) · [Codex](../integrate/codex.md) · [Reservations](../integrate/dispatch.md) · [Service review](../integrate/service-review.md)
 - **Maintain.** [Active provider](../guide/maintenance.md#active-provider) · [Missing event](../operate/troubleshoot.md) · [Switch or return](../operate/switch.md) · [Interrupted transfer](../operate/interruption.md) · [Withdrawal](../operate/withdraw.md)
 - **Look up a format.** [Commands](#commands) · [Method](method.md) · [Evidence](evidence.md) · [Client interfaces](clients.md) · [Version compatibility](compatibility.md)
-- **Find a release.** [Stable and archive](../releases/index.md) · [Alpha 2](../releases/alpha-0.6.2a2.md) · [Release notes](../releases/active-projects.md) · [0.3.0](../releases/installation-preview.md) · [0.2.0](../releases/first-release.md)
+- **Find a release.** [Stable and archive](../releases/index.md) · [Alpha 3](../releases/alpha-0.6.2a3.md) · [Alpha 2](../releases/alpha-0.6.2a2.md) · [Release notes](../releases/active-projects.md) · [0.3.0](../releases/installation-preview.md) · [0.2.0](../releases/first-release.md)

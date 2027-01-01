@@ -45,6 +45,7 @@ import re
 import stat
 import subprocess
 import sys
+from time import perf_counter_ns
 from zipfile import BadZipFile, ZipFile
 
 from . import adoption_state
@@ -105,6 +106,7 @@ DIRECT_052 = "e0536d76034e53a5ed9f79068a3bf2ba3479c2fd0195f60a2816b6ae5fbefc40"
 DIRECT_060 = "0b0cc67a0e2b4e322386b9a6c69eab3ac7a88f028a5c78565d2ef419af2d58bc"
 DIRECT_061 = "6f198c9f23ab9fa9c71430368e0109ecd2042adca45af36693dd3565d7f9925e"
 DIRECT_062A1 = "2977a517b42146124a033483da6926b29d6e7bbf1dd7f4711a3aaa39f717c763"
+DIRECT_062A2 = "23474c3e06216fe19ca0400d5130910f06ba0fa7a5a51f4deed72e5d12436122"
 _PREVIEWS_FOR_060 = {DIRECT_051: "0.5.1", DIRECT_052: "0.5.2"}
 
 
@@ -127,6 +129,7 @@ _DIRECT = {
     "0.6.0": _Published(DIRECT_060, False),
     "0.6.1": _Published(DIRECT_061, False, "21aa16804bbe5daf8ceaba5b15a9fa9823b74df3dfd0b30e41a6808b9077657f"),
     "0.6.2a1": _Published(DIRECT_062A1, True, "5bd6c11bb43e38470e3d2a6fc75aa7c52329cebf3a014993940fc70b4c74c5af"),
+    "0.6.2a2": _Published(DIRECT_062A2, True, "01c7ea74f7155f896e52234e76e81ac0ada256158ff272362dc72f88b44b0b70"),
 }
 
 
@@ -183,6 +186,7 @@ _CONTRACTS = (
 _PREVIEW_STATE = {
     "0.6.2a1": "0.6.2",
     "0.6.2a2": "0.6.2",
+    "0.6.2a3": "0.6.2",
     "0.6.2b1": "0.6.2",
     "0.6.2rc1": "0.6.2",
 }
@@ -1766,12 +1770,14 @@ class Transition:
                  *, codex_settings: Path | None = None, shared_python: Path | None = None,
                  shared_bundle: Path | None = None, entry: Path | None = None,
                  requirements: Path | None = None, material_switch: object | None = None,
-                 recovery: Installation | None = None):
+                 recovery: Installation | None = None, _observed: list[Path] | None = None):
         self.recovery = recovery
         self.entry = entry
         self.requirements = requirements
         self.material_switch = material_switch
         self.checkout = checkout = Checkout.discover(root)
+        if _observed is not None:
+            _observed.append(checkout.root)
         self.profile = profile
         self.codex_settings = codex_settings
         self.shared_python = shared_python
@@ -2493,6 +2499,19 @@ class Transition:
                     "next": "Verify the selected materials and observe real events before resuming work."}
 
 
+def _observe_transition(checked: list[Path], operation: str, outcome: str, started: int) -> None:
+    try:
+        if not checked or os.environ.get("_GRAPHVON_OBTAIN_CHILD") == "1":
+            return
+        root, = checked
+        elapsed = (perf_counter_ns() - started) // 1_000_000
+        from .feedback_store import observe
+
+        observe(root, "transition_" + operation, outcome, elapsed)
+    except Exception:
+        pass
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -I -B -m graphvon.transition", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -2523,6 +2542,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("Use --to-python and --recovery-bundle only to preview or resume the original direct client.")
     if args.operation == "preview" and (args.plan or args.coordinated):
         parser.error("Preview takes neither --plan nor --coordinated.")
+    started = perf_counter_ns()
+    checked = []
     try:
         if args.operation == "compare" and (args.plan is not None or args.coordinated):
             raise Refusal("Comparison takes neither --plan nor --coordinated.")
@@ -2555,17 +2576,22 @@ def main(argv: list[str] | None = None) -> int:
         else:
             change = Transition(Path.cwd(), before, after, args.profile.absolute(),
                                 requirements=args.requirements.absolute() if args.requirements else None,
-                                recovery=recovery, **options)
+                                recovery=recovery, _observed=checked, **options)
             result = (change.preview() if args.operation == "preview" else
                       change.change(args.operation, args.plan, coordinated=args.coordinated))
         print(canonical_json(result))
-        return 0
     except Refusal as error:
         reason = str(error)
+        outcome = "held"
     except (OSError, ValueError, ImportError, metadata.PackageNotFoundError, BadZipFile,
             subprocess.SubprocessError, RecursionError):
         reason = "Check both environments, archives, Git access and the recovery record before retrying."
+        outcome = "error"
+    else:
+        _observe_transition(checked, args.operation, "ok", started)
+        return 0
     print(canonical_json({"status": "held", "reason": reason}), file=sys.stderr)
+    _observe_transition(checked, args.operation, outcome, started)
     return 2
 
 

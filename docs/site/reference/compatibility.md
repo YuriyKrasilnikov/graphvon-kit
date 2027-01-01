@@ -7,8 +7,9 @@ When a command reports one release and a Git hook runs another, [check the relea
 | Where to look | What it identifies |
 | --- | --- |
 | `--stable 0.6.1` | That exact stable release. A bare `--stable` can select a later stable release. |
+| `--preview 0.6.2a3` | [Alpha 3](../releases/alpha-0.6.2a3.md) includes optional local feedback. It starts disabled. Use this release's own interpreter, record and supply. |
 | `--preview 0.6.2a2` | The opt-in Alpha 2 package. Use a launcher that understands this channel. Keep the [earlier Alpha](../releases/active-projects.md#graphvon-062a1-release-notes) with its own records. |
-| `plan.migration_path` | Ordered data states. A switch between the two Alphas can show only `["0.6.2"]`. The package changes even with zero data conversions. |
+| `plan.migration_path` | Ordered data states. A switch between these Alphas can show only `["0.6.2"]`. The package changes even with zero data conversions. |
 | `pin.json` and the saved choice | The retained installation and the choice of active or pending supply. A surviving pin alone leaves the active result uncertain. |
 | Adoption journal | File ownership, recorded publication and pending `release_change`. Checkout pin comparison with a version 1 journal supports only the supplied Git pair. A version 1 selection JSON can legitimately accompany a version 2 journal. |
 
@@ -26,7 +27,7 @@ Check any configured hook path and shared membership. Compare the command's inte
 
 ## Environment and storage
 
-Both releases require Python 3.11 or later and `PyYAML>=6.0.3,<7`. For a direct transition, use isolated environments with absolute `bin/python` paths pointing to the same Linux interpreter. Supply ordinary owner-readable Python sources without executable bits or group or other write access. Each installation must match its own wheel. The transition also compares required reader bytes across versions.
+These releases require Python 3.11 or later and `PyYAML>=6.0.3,<7`. For a direct transition, use isolated environments with absolute `bin/python` paths pointing to the same Linux interpreter. Supply ordinary owner-readable Python sources without executable bits or group or other write access. Each installation must match its own wheel. The transition also compares required reader bytes across versions.
 
 Check both the checkout and Git directory for reliable file identity, exclusive hard links, directory locking, sync and replacement. A [shared pair](../operate/withdraw.md#shared-pair) can also need a rename between two private directories on one filesystem. A successful read cannot establish that publication will work.
 

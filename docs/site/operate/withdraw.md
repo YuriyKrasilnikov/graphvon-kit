@@ -1,6 +1,8 @@
 # Disconnect and retire a setup
 
-Before disconnecting Graphvon, decide which checks must keep working, which files the project will retain and who still needs each interpreter. Stable 0.6.1, Alpha 1 and Alpha 2 can have separate project, shared and user installations. Keep each release's original inputs and guide.
+Before disconnecting Graphvon, decide which checks must keep working, which files the project will retain and who still needs each interpreter. Stable 0.6.1, Alpha 1, Alpha 2 and Alpha 3 can have separate project, shared and user installations. Keep each release's original inputs and guide.
+
+If you enabled [Alpha 3 feedback](../work/feedback.md#stop), decide whether to disable it or clear the local records before retiring the interpreter. A copy already handed to a reader stays with that reader.
 
 ## Review the proposed effects
 
