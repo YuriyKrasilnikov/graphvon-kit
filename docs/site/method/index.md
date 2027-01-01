@@ -6,7 +6,7 @@ You can [try the method on one task](../start/index.md#first-task) with an exist
 
 ## Ask seven questions
 
-The starter method in Stable 0.6.1 and Alpha 0.6.2a2 gives each question a name. Its suggested practices start as `proposed`. Your project decides [which practices to use](practices.md).
+The starter method in Stable 0.6.1, Alpha 0.6.2a2 and Alpha 0.6.2a3 gives each question a name. Its suggested practices start as `proposed`. Your project decides [which practices to use](practices.md).
 
 - **Task.** What must the analyst receive?
 - **Continuity.** What must stay true across all parts of the change?

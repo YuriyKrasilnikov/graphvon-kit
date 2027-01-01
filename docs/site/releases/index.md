@@ -1,6 +1,6 @@
 # Choose a release
 
-Choose Stable 0.6.1 for a regular installation or Alpha 0.6.2a2 for an explicit trial. For an existing project, first [identify the active installation](../guide/maintenance.md#active-provider). The launcher on your command path can be newer than the release selected for this checkout. The saved release selection is called a *pin*. For older installations, [find the matching guide](#archive).
+Choose Stable 0.6.1 for a regular installation or Alpha 0.6.2a3 for an explicit trial. For an existing project, first [identify the active installation](../guide/maintenance.md#active-provider). The launcher on your command path can be newer than the release selected for this checkout. The saved release selection is called a *pin*. For older installations, [find the matching guide](#archive).
 
 <a id="stable-061"></a>
 
@@ -16,7 +16,11 @@ Compare the archive and wheel digests with **Verified inputs** in the trusted re
 
 Use `--stable 0.6.1` for this exact target. Bare `--stable` can select a later stable release. Neither selects an Alpha.
 
-For a settled version 2 journal with the supplied Git pair, 0.6.1 supports an [ordered switch](../operate/switch.md) from stable 0.6.0 and the six previews listed below from 0.3.0 through 0.5.2. For example, starting from 0.5.0, the plan checks the intervening states in order. Intermediate kits need no download. Keep both endpoint installations for a return. Check [all selected providers](../operate/switch.md#full-upgrade) if other commands, client registrations or shared Git checks also serve the project.
+For a settled version 2 journal with the supplied Git pair, 0.6.1 supports an [ordered switch](../operate/switch.md) from stable 0.6.0 and the six previews from 0.3.0 through 0.5.2. For example, starting from 0.5.0, the plan checks the intervening states in order. Intermediate kits need no download. Keep both endpoint installations for a return. Check [all selected providers](../operate/switch.md#full-upgrade) if other commands, client registrations or shared Git checks also serve the project.
+
+## When to try Alpha 3
+
+[Try Alpha 0.6.2a3](alpha-0.6.2a3.md) to compare a check's decision with what the recipient found. Collection is off by default. Each project can [review local feedback](../work/feedback.md) offline. Before approving a [file for a reader](../work/feedback.md#share), check its individual observations, links and any separately written description. Repeated observations can be recognized across files. Choose `--preview 0.6.2a3` only with the matching published inputs. Keep a settled Stable pin for an [offline return](alpha-0.6.2a3.md#return).
 
 ## When to try Alpha 2
 
@@ -32,6 +36,7 @@ Match the exact tag to the release record you kept. Open `release/README.md` in 
 
 | Tag | Channel and starting point |
 | --- | --- |
+| `v0.6.2a2` | [Alpha 2](alpha-0.6.2a2.md). Keep its interpreter for an eligible interrupted direct transfer to Alpha 1. |
 | `v0.6.2a1` | [Alpha 1 notes](active-projects.md#graphvon-062a1-release-notes). Preserve its inputs for an interrupted transfer. |
 | `v0.6.0` | Earlier stable. Keep its pin for an offline return. |
 | `v0.5.2` | Preview. Select `--preview 0.5.2` when returning to this pin. |

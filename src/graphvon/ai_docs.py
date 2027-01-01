@@ -15,6 +15,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import time
 from typing import Literal, Mapping, Sequence
 import unicodedata
 
@@ -422,7 +423,7 @@ def assess_observation(
     return PatchObservation(call, effect)
 
 
-def _check() -> dict:
+def _check(observed: list[tuple[Path, Path]] | None = None) -> dict:
     try:
         event = parse_json(sys.stdin.read())
         if (isinstance(event, dict) and event.get("hook_event_name") == "PreToolUse"
@@ -435,6 +436,8 @@ def _check() -> dict:
     try:
         patches._directory(cwd)
         root, _ = patches._checkout(cwd)
+        if observed is not None:
+            observed.append((cwd, root))
         targets, directories = patches._endpoints(command, cwd, root)
     except (Refusal, ValueError, OSError):
         return _deny(
@@ -486,13 +489,16 @@ def _check() -> dict:
 
 
 def main() -> int:
+    observed = []
+    started = time.perf_counter_ns()
     try:
-        result = _check()
+        result = _check(observed)
     except Exception:
         # Never put an exception, a private locator or patch contents in the response.
         result = _deny("The check is unavailable. Verify the installation and project setup.")
     json.dump(result, sys.stdout)
     sys.stdout.write("\n")
+    hook._observe_patch(observed, "ai_docs", result, started)
     return 0
 
 

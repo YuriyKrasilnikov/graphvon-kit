@@ -27,7 +27,7 @@ import tarfile
 import tempfile
 import threading
 import tomllib
-from time import monotonic
+from time import monotonic, perf_counter_ns
 from urllib.parse import parse_qs, urlsplit
 from zipfile import BadZipFile, ZipFile
 
@@ -547,7 +547,7 @@ def _selection_proof(value: object) -> bool:
             and (value[1] is None or is_digest(value[1])))
 
 
-_PREPARATION_EDITIONS = ("0.6.2a1", "0.6.2a2", "0.6.2b1", "0.6.2rc1", "0.6.2")
+_PREPARATION_EDITIONS = ("0.6.2a1", "0.6.2a2", "0.6.2a3", "0.6.2b1", "0.6.2rc1", "0.6.2")
 
 
 def _live_preparation_release(origin: Release | None, release: Release, trusted: File | None) -> bool:
@@ -2059,8 +2059,12 @@ def _transition_report(command: list, descriptors: tuple[int, int], phase: str, 
         try:
             if manage_interrupt:
                 signal.signal(signal.SIGINT, interrupt)
+            child = {}
+            if command[3:5] == ["-m", "graphvon.transition"]:
+                # A switch can start several transition processes for one request.
+                child["env"] = dict(os.environ, _GRAPHVON_OBTAIN_CHILD="1")
             with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                  pass_fds=descriptors) as process:
+                                  pass_fds=descriptors, **child) as process:
                 try:
                     try:
                         # A signal during launch must wait until we can reap the child.
@@ -4487,6 +4491,7 @@ def _run(args) -> int:
         return _global_tool(args)
     checkout = Checkout.discover(Path.cwd())
     scope = _scope(checkout)
+    args._observed_root = checkout.root
     initial = Path.home() / ".local/share/graphvon/releases" / scope
     if any(home.is_relative_to(path) or path.is_relative_to(home)
            for home in (initial, initial.with_suffix(".versions"), initial.with_suffix(".switch"))
@@ -5205,6 +5210,17 @@ def _entry(args, checkout, home, descriptor, missing, choice) -> int:
         return _pre_commit(descriptor) if before_commit else 0
 
 
+def _observe_request(root: Path, operation: str, outcome: str, started: int) -> None:
+    try:
+        elapsed = (perf_counter_ns() - started) // 1_000_000
+        from graphvon.feedback_store import observe
+
+        observe(root, operation, outcome, elapsed)
+    except Exception:
+        # A standalone entry may have no optional store or writable state.
+        pass
+
+
 def _recover(argv: list[str]) -> int:
     from graphvon.recovery import recover, recover_shared
 
@@ -5233,6 +5249,7 @@ def _recover(argv: list[str]) -> int:
                          "--shared-owner on acceptance only.")
     elif args.old_device is not None or args.shared_owner:
         parser.error("Use --old-device and --shared-owner only with --shared-profile.")
+    started = perf_counter_ns()
     try:
         inputs = (Path.cwd(), args.from_bundle.absolute(), args.from_python.absolute())
         if args.shared_profile:
@@ -5252,6 +5269,8 @@ def _recover(argv: list[str]) -> int:
         reason = "Could not confirm the selected installation."
     else:
         print(canonical_json({"entry": _entry_identity(), **result}))
+        # On early refusal the recovery reader may never have verified the root.
+        _observe_request(inputs[0], "recover", "ok", started)
         return 0
     print(canonical_json({"status": "recovery unconfirmed", "reason": reason,
                           "next": "Keep files, the journal and earlier evidence. Ask the checkout owner "
@@ -5361,6 +5380,18 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--rebind requires the independently trusted --record")
     if not sys.flags.isolated or not sys.flags.dont_write_bytecode:
         parser.error("Use python -I -B with the trusted release entry.")
+    started = perf_counter_ns()
+    code = _execute(args)
+    root = getattr(args, "_observed_root", None)
+    if root is not None and not args.rebind:
+        operations = ("check_update", "check_git", "full_upgrade", "switch", "withdraw", "apply")
+        operation = next((name for name in operations if getattr(args, name)), "preview")
+        outcome = getattr(args, "_observed_failure", "held" if code else "ok")
+        _observe_request(root, operation, outcome, started)
+    return code
+
+
+def _execute(args: argparse.Namespace) -> int:
     try:
         args.version = args.preview if args.preview is not None else args.stable
         args.preview = args.preview is not None
@@ -5385,13 +5416,16 @@ def main(argv: list[str] | None = None) -> int:
         reason = str(error)
     except (KeyboardInterrupt, EOFError):
         reason = "Interrupted. Inspect any retained installation and recovery journal before retrying."
+        args._observed_failure = "unknown"
     except OSError as error:
         reason = f"Checkout or storage operation failed ({error.strerror}). Check paths and permissions."
+        args._observed_failure = "error"
         if args.withdraw:
             reason += " Review --withdraw if a retirement record survives."
     except (ValueError, TypeError, KeyError, AttributeError, RuntimeError, BadZipFile,
             tarfile.TarError, subprocess.SubprocessError):
         reason = "Unavailable. Check release inputs, private storage, uv dependencies and adoption state."
+        args._observed_failure = "error"
     if args.full_upgrade:
         print(canonical_json({"status": "full upgrade unconfirmed", "reason": reason,
                               "next": "Keep supplies, policies and journals. Confirm the previous writer stopped, "

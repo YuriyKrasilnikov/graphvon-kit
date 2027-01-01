@@ -101,6 +101,7 @@ def _event_fields(event: Any) -> tuple[Path, str]:
 
 def _check_assignment(
     cwd: Path, session_id: str | None, deadline: float, command: str | None = None,
+    *, observed: list[tuple[Path, Path]] | None = None,
 ) -> Installation:
     dedicated = COORDINATOR_ADMISSION in os.environ
     if command is None and not dedicated:
@@ -116,6 +117,8 @@ def _check_assignment(
 
         phase = "checkout"
         check_checkout(context, cwd, deadline)
+        if observed is not None:
+            observed.append((cwd, context.root))
         _within_deadline(deadline)
 
         if command is not None:
@@ -193,7 +196,24 @@ def check_edit(cwd: Path, root: Path, command: str) -> dict:
     return result
 
 
-def _check_hook() -> dict[str, Any]:
+def _observe_patch(observed: list[tuple[Path, Path]], operation: str, decision: dict, started: int) -> None:
+    """Record only a completed native check on the checkout it established."""
+    try:
+        if not observed:
+            return
+        (cwd, root), = observed
+        if Path.cwd() != cwd:
+            return
+        elapsed = (time.perf_counter_ns() - started) // 1_000_000
+        from .feedback_store import observe
+
+        observe(root, operation, "denied" if decision else "neutral", elapsed)
+    except Exception:
+        # Collection is optional even when the installation predates this module.
+        pass
+
+
+def _check_hook(observed: list[tuple[Path, Path]] | None = None) -> dict[str, Any]:
     try:
         deadline = _read_deadline()
     except (ValueError, OverflowError):
@@ -206,7 +226,7 @@ def _check_hook() -> dict[str, Any]:
         _within_deadline(deadline)
         dedicated = COORDINATOR_ADMISSION in os.environ
         try:
-            installation = _check_assignment(cwd, event.get("session_id"), deadline, command)
+            installation = _check_assignment(cwd, event.get("session_id"), deadline, command, observed=observed)
         except Refusal as error:
             # _check_assignment has already replaced private details.
             return _deny(str(error))
@@ -334,8 +354,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         sys.stdout.write("\n")
         return 0
 
-    json.dump(_check_hook(), sys.stdout, ensure_ascii=False)
+    observed = []
+    started = time.perf_counter_ns()
+    result = _check_hook(observed)
+    json.dump(result, sys.stdout, ensure_ascii=False)
     sys.stdout.write("\n")
+    _observe_patch(observed, "preflight", result, started)
     return 0
 
 

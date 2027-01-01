@@ -14,26 +14,26 @@ import test_obtain as entry
 
 
 FIRST = "0.6.2a1"
-NEXT = "0.6.2a2"
-FIRST_ARCHIVE = "5bd6c11bb43e38470e3d2a6fc75aa7c52329cebf3a014993940fc70b4c74c5af"
-FIRST_MANIFEST = "2977a517b42146124a033483da6926b29d6e7bbf1dd7f4711a3aaa39f717c763"
+RECOVERY = "0.6.2a2"
+CANDIDATE = "0.6.2a3"
+STABLE_INPUT = os.environ.get("GRAPHVON_TEST_060_ARCHIVE")
 FIRST_INPUT = os.environ.get("GRAPHVON_TEST_062A1_ARCHIVE")
+RECOVERY_INPUT = os.environ.get("GRAPHVON_TEST_062A2_ARCHIVE")
 
 
 @cache
 def kit(version):
-    if version == NEXT:
+    if version == CANDIDATE:
         return entry.fixture(version, True)
-    if version == FIRST:
-        original = entry.original_fixture(version)
-        if (entry.build.sha256(original[2]) != FIRST_ARCHIVE
-                or entry.build.sha256(original[1]["manifest.json"]) != FIRST_MANIFEST):
-            raise ValueError("Supply the original first Alpha archive and manifest.")
-        return original
-    return entry.original_fixture(version)
+    metadata, files, archive = entry.original_fixture(version)
+    if version in (FIRST, RECOVERY):
+        actual = json.loads(entry.original_record(version).read_bytes())
+        if entry.obtain.Release.select(actual, version, True) != entry.obtain.Release.select(metadata, version, True):
+            raise ValueError("The saved preview record and verified archive disagree.")
+        metadata = actual
+    return metadata, files, archive
 
 
-@unittest.skipUnless(os.environ.get("GRAPHVON_TEST_060_ARCHIVE"), "Supply the original stable 0.6.0 archive")
 class ClientTransitionTests(unittest.TestCase):
     git = entry.ObtainTests.git
     install_preview = entry.EarlierObtainTests.install_preview
@@ -77,15 +77,17 @@ class ClientTransitionTests(unittest.TestCase):
         self.settings.write_text(json.dumps({"version": 1, "settings": {"user": str(client / "hooks.json")},
                                              "reviewed": []}))
         self.state = self.root / ".git/graphvon/adoption/state.json"
-        self.source = self.install("0.6.0")
-        self.reader = self.install(NEXT)
+
+    def start(self, version):
+        self.source = self.install(version)
         plan = self.invoke(self.source, "adopt", "plan")
         result = self.invoke(self.source, "adopt", "apply", "--plan", plan["plan_id"], "--coordinated")
         self.assertEqual(result["status"], "done")
         self.assertEqual(self.invoke(self.source, "adopt", "verify")["status"], "prepared")
         self.original = self.journal()["items"]
         self.assertEqual(len(self.original), 15)
-        self.assertEqual({row["version"] for row in self.original.values()}, {"0.6.0"})
+        self.assertEqual({row["version"] for row in self.original.values()}, {version})
+        self.assertEqual({row["release"] for row in self.original.values()}, {self.source[0].sha})
 
     def registrations(self):
         return self.git(self.root, "worktree", "list", "--porcelain", "-z").stdout
@@ -146,17 +148,35 @@ class ClientTransitionTests(unittest.TestCase):
     def move(self, source, target):
         plan = self.invoke(target, "transition", "preview", source=source)
         self.assertEqual((plan["status"], plan["operation"]), ("ready", "apply"))
+        self.assertNotIn("recovery_client", plan)
+        self.assertIsNone(plan["previous_plan"])
+        self.assertEqual(plan["from"]["manifest"], source[0].sha)
         self.assertEqual(plan["to"]["manifest"], target[0].sha)
+        if source[0].version in (FIRST, RECOVERY):
+            self.assertEqual(plan["migration_path"], ["0.6.2"])
         result = self.invoke(target, "transition", "apply", "--plan", plan["plan_id"], "--coordinated",
                              source=source)
         self.assertEqual(result["status"], "done")
         self.settled(source, target)
 
+    @unittest.skipUnless(STABLE_INPUT, "Supply the original stable 0.6.0 archive")
     def test_current_client_commits_the_direct_transfer(self):
-        self.move(self.source, self.reader)
+        self.start("0.6.0")
+        self.move(self.source, self.install(CANDIDATE))
 
-    @unittest.skipUnless(FIRST_INPUT, "Supply the published 0.6.2a1 archive")
+    @unittest.skipUnless(RECOVERY_INPUT, "Supply the published second Alpha")
+    def test_published_second_alpha_uses_a_fresh_plan_to_reach_the_third_alpha(self):
+        self.start(RECOVERY)
+        candidate = self.install(CANDIDATE)
+        self.assertEqual(self.source[0].sha, entry.ALPHA2_MANIFEST)
+        self.assertEqual(candidate[0].version, CANDIDATE)
+        self.move(self.source, candidate)
+
+    @unittest.skipUnless(STABLE_INPUT and FIRST_INPUT and RECOVERY_INPUT,
+                         "Supply stable 0.6.0 and both published Alphas")
     def test_confirm_prior_publications_once_then_upgrade_the_client(self):
+        self.start("0.6.0")
+        self.reader = self.install(RECOVERY)
         target = self.install(FIRST)
         pending = self.invoke(target, "transition", "preview", source=self.source)
         self.assertEqual((pending["status"], pending["operation"]), ("ready", "apply"))
@@ -179,7 +199,13 @@ class ClientTransitionTests(unittest.TestCase):
         request = {"source": self.source, "recover": True}
         new = self.invoke(target, "transition", "preview", **request)
         self.assertEqual((new["status"], new["operation"]), ("ready", "resume"))
-        self.assertEqual(new["recovery_client"]["manifest"], self.reader[0].sha)
+        self.assertEqual(new["recovery_client"]["version"], RECOVERY)
+        self.assertEqual(new["recovery_client"]["manifest"], entry.ALPHA2_MANIFEST)
+        self.assertEqual(Path(new["recovery_client"]["python"]), self.reader[1])
+        self.assertEqual((new["to"]["version"], new["to"]["manifest"]), (FIRST, entry.ALPHA_MANIFEST))
+        wrong_target = self.invoke(self.reader, "transition", "preview", status=2, **request)
+        self.assertIn("original direct client transfer", wrong_target["reason"])
+        self.assertEqual(self.files(include_journal=True), unchanged)
         self.assertEqual(new["previous_plan"], pending["plan_id"])
         self.assertNotEqual(new["plan_id"], old["plan_id"])
         for plan in (old, new):

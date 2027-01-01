@@ -6,7 +6,7 @@ Keep a useful check and find out where it stops working. A team already checks t
 
 Ask the requirement owner which readers and formats are covered. Compare both outputs by hand and check that opening the report preserves its bytes. A screenshot of the preview leaves the export unverified.
 
-In the version 1 method used by Stable 0.6.1 and Alpha 0.6.2a2, record two decisions separately.
+In the version 1 method used by Stable 0.6.1, Alpha 0.6.2a2 and Alpha 0.6.2a3, record two decisions separately.
 
 - A requirement can be `required`, `excluded`, `unknown` or in `conflict`. Record the source and reason for an exclusion. If two sources disagree, take the affected decision to their owner. Continue independent work.
 - A practice can be `proposed`, `selected` or an `alternative`. Select exactly one practice per required condition. If two checks are independently necessary, give each its own condition.

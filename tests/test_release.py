@@ -52,10 +52,12 @@ NOTICES = [
 REVIEWED_STABLE = ("0.6.1", "stable")
 FIRST_PREVIEW = ("0.6.2a1", "preview")
 SECOND_PREVIEW = ("0.6.2a2", "preview")
-REVIEWED_RELEASE = SECOND_PREVIEW
+THIRD_PREVIEW = ("0.6.2a3", "preview")
+REVIEWED_RELEASE = THIRD_PREVIEW
 STAGE_CASES = (
     (FIRST_PREVIEW[0], "0.6.2"),
     (SECOND_PREVIEW[0], FIRST_PREVIEW[0]),
+    (THIRD_PREVIEW[0], SECOND_PREVIEW[0]),
     ("0.6.2b1", "0.6.2a1"),
     ("0.6.2rc1", "0.6.2b1"),
     ("0.6.2", "0.6.2rc1"),
@@ -82,7 +84,7 @@ def check_recipient_examples(case, text, reviewed):
         case.assertRegex(commands, rf"(?<!\S)--{channel}[ \t]+{re.escape(version)}(?=\s|$)")
     # Numeric previews have their own recorded channel. An old example is
     # optional, and its presence says nothing about current availability.
-    previews = {FIRST_PREVIEW, SECOND_PREVIEW, ("0.5.1", "preview"), ("0.5.2", "preview")}
+    previews = {FIRST_PREVIEW, SECOND_PREVIEW, THIRD_PREVIEW, ("0.5.1", "preview"), ("0.5.2", "preview")}
     for version, channel in sorted(required | previews):
         other = {"stable": "preview", "preview": "stable"}[channel]
         case.assertNotRegex(examples, rf"--{other}(?:[ \t]+|=)[\"']?{re.escape(version)}[\"']?(?=\s|$)")
@@ -216,7 +218,6 @@ class DocumentationTests(unittest.TestCase):
                                    input=program("ASSEMBLE"), cwd=source, text=True,
                                    capture_output=True, timeout=20)
         self.assertEqual(assembled.returncode, 0, assembled.stderr)
-        self.assertEqual(len(list(self.pages.rglob("*.md"))), 31)
         layout = Path("_layouts/default.html")
         self.assertEqual((self.pages / layout).read_bytes(), (source / "docs/site" / layout).read_bytes())
         self.current = self.pages / "releases/active-projects.md"
@@ -228,7 +229,7 @@ class DocumentationTests(unittest.TestCase):
         self.archive_guide.write_bytes((source / "release/README.md").read_bytes())
 
     def check(self, error=None):
-        result = subprocess.run([sys.executable, "-I", "-B", "-", str(self.pages)],
+        result = subprocess.run([sys.executable, "-I", "-B", "-", str(self.pages), str(SOURCE_ROOT / "docs/site")],
                                 input=self.script, cwd=self.root, text=True,
                                 capture_output=True, timeout=20)
         if error is None:
@@ -238,8 +239,29 @@ class DocumentationTests(unittest.TestCase):
             self.assertIn(error, result.stderr)
 
     def test_candidate_and_historical_pages_need_no_unpublished_tag_link(self):
-        self.assertFalse(references_tag(self.current.read_text(), self.version), self.version)
+        for page in (self.current, self.pages / "releases/index.md",
+                     self.pages / f"releases/alpha-{THIRD_PREVIEW[0]}.md"):
+            self.assertFalse(references_tag(page.read_text(), self.version), page)
         self.check()
+
+    def test_preview_and_feedback_routes_cannot_silently_change_destination(self):
+        releases = self.pages / "releases"
+        second = f"alpha-{SECOND_PREVIEW[0]}.md"
+        third = f"alpha-{THIRD_PREVIEW[0]}.md"
+        for page, old, replacement, failure in (
+                (releases / "index.md", third, second, "Check required internal navigation"),
+                (releases / "index.md", second, third, "Check required internal navigation"),
+                (releases / third, THIRD_PREVIEW[0], SECOND_PREVIEW[0], "Alpha heading and destination"),
+                (self.pages / "_layouts/default.html", third, second, "Preview shortcut"),
+                (self.pages / "work/index.md", "feedback.md", "learning.md", "Check required internal navigation")):
+            with self.subTest(page=page.name, removed=old):
+                original = page.read_text()
+                self.assertIn(old, original)
+                try:
+                    page.write_text(original.replace(old, replacement))
+                    self.check(failure)
+                finally:
+                    page.write_text(original)
 
     def test_candidate_tag_and_older_stages_are_distinct_destinations(self):
         for version, other in (*STAGE_CASES, ("0.6.2rc1", "0.6.2rc10"), ("0.6.1", "0.6.10")):
@@ -271,6 +293,13 @@ class DocumentationTests(unittest.TestCase):
                         (second, stable, "--stable 0.6.2a1"), (second, stable, "--preview=0.6.1")):
             with self.subTest(invalid=invalid), self.assertRaises(AssertionError):
                 check_recipient_examples(self, examples(*invalid), SECOND_PREVIEW)
+
+        third = "--preview 0.6.2a3"
+        check_recipient_examples(self, examples(third, stable, second, alpha), THIRD_PREVIEW)
+        for invalid in ((second, stable), (third, second), (third, stable, "--stable=0.6.2a3"),
+                        (third, stable, "--stable 0.6.2a2"), (third, stable, "--preview=0.6.1")):
+            with self.subTest(invalid=invalid), self.assertRaises(AssertionError):
+                check_recipient_examples(self, examples(*invalid), THIRD_PREVIEW)
 
     def test_workflow_preserves_the_complete_stage_in_headings_and_release_links(self):
         config = self.root / "pyproject.toml"
@@ -354,10 +383,10 @@ class DocumentationTests(unittest.TestCase):
     def test_pages_reject_extra_files_and_missing_layout(self):
         extra = self.pages / "work/notes.txt"
         extra.write_text("Unlisted")
-        self.check("Expected 31 Markdown pages")
+        self.check("Expected the selected Markdown pages")
         extra.unlink()
         (self.pages / "_layouts/default.html").unlink()
-        self.check("Expected 31 Markdown pages")
+        self.check("Expected the selected Markdown pages")
 
     def test_menu_and_explicit_destinations_survive_assembly(self):
         path = self.pages / "_layouts/default.html"

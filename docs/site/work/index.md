@@ -1,6 +1,8 @@
 # Run and verify work
 
-Decide which work can start now and what a reviewer still needs to see. Try the exercise on Stable 0.6.1 or Alpha 0.6.2a2 with `graphvon-evidence` installed. The example uses a local task. A team using a tracker can also [prepare an Issue and check a Draft](change-request.md).
+Decide which work can start now and what a reviewer still needs to see. Try the exercise on Stable 0.6.1, Alpha 0.6.2a2 or Alpha 0.6.2a3 with `graphvon-evidence` installed. The example uses a local task. A team using a tracker can also [prepare an Issue and check a Draft](change-request.md).
+
+On Alpha 3 you can also [record a missed result and compare feedback from two projects](feedback.md). The exercise below works with collection off.
 
 ## Recover the analyst’s request
 

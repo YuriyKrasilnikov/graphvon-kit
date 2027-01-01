@@ -43,6 +43,7 @@ MODULES = (
     "obtain", "recovery", "claims", "delivery", "dispatch", "learning", "priorities",
     "draft_check", "draft_contracts", "draft_sources", "evidence_check",
     "evidence_contracts", "evidence_sources", "git_docs", "hook", "inspection", "installation",
+    "feedback_store", "feedback_report", "feedback",
     "issue_check", "issue_contracts", "issue_publish", "issue_records", "method",
     "patches", "push_check", "push_installation", "sources",
     "transition",

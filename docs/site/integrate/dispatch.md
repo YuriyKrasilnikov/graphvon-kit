@@ -4,11 +4,11 @@ An urgent export fix moves ahead of an older report task. Both would write the s
 
 ## Turn a proposal into an appointment
 
-In Stable 0.6.1 and Alpha 0.6.2a2, `graphvon-evidence coordinate` proposes a schedule from the supplied order and observations. Your application must check the original request, current permissions and actual appointment.
+In Stable 0.6.1, Alpha 0.6.2a2 and Alpha 0.6.2a3, `graphvon-evidence coordinate` proposes a schedule from the supplied order and observations. Your application must check the original request, current permissions and actual appointment.
 
 For direct dispatch, use version 2 order and state records with a verified history source, event sequence and known gaps. Bind the worker, write targets, recipient and attempt to the exact action and session. Use `graphvon.delivery.basis` for event records and `graphvon.dispatch.binding` for the claim’s intent and basis. Changing sessions alone cannot justify sending the same work again.
 
-The host supplies four read-only methods in Stable. `order()` and `state()` read the current request and execution history. `appointment(project, action)` identifies the assignment. `recipient(claim)` reads evidence from the original destination. Alpha adds [three service review methods](service-review.md). Both versions use a separate authorized `submit` callback. Only a direct appointment in a running or recovered session qualifies. A queued item waits for an eligible route.
+The host supplies four read-only methods in Stable. `order()` and `state()` read the current request and execution history. `appointment(project, action)` identifies the assignment. `recipient(claim)` reads evidence from the original destination. Alpha adds [three service review methods](service-review.md). The host also supplies a separate authorized `submit` callback in each version. Only a direct appointment in a running or recovered session qualifies. A queued item waits for an eligible route.
 
 ## Share one reservation store
 

@@ -1,4 +1,6 @@
-# Install Graphvon 0.6.2a2
+# Install Graphvon 0.6.2a3
+
+<a id="install-graphvon-062a2"></a>
 
 <a id="install-graphvon-062a1"></a>
 
@@ -12,7 +14,7 @@
 
 <a id="install-graphvon-041-preview"></a>
 
-Graphvon 0.6.2a2 is an opt-in preview. The stable release remains
+Graphvon 0.6.2a3 is an opt-in preview. The stable release remains
 0.6.1. For normal use, follow the [stable starter](#short-source-free-starter)
 with `--stable 0.6.1`. For an existing stable installation, choose
 [an ordered migration to 0.6.1](maintenance.md#ordered-migrations-to-061)
@@ -26,24 +28,28 @@ If a direct Codex-only switch to 0.6.2a1 was interrupted,
 [review recovery for the original target](maintenance.md#recover-a-direct-client-switch-to-062a1)
 before any new installation.
 
-## Try Graphvon 0.6.2a2
+<a id="try-graphvon-062a2"></a>
 
-Use these steps only after the publisher confirms `v0.6.2a2` and all
+For the earlier edition, keep the [original Alpha 2 instructions](../releases/alpha-0.6.2a2.md) and its exact files.
+
+## Try Graphvon 0.6.2a3
+
+Use these steps only after the publisher confirms `v0.6.2a3` and all
 three release files. Keep the original stable supplies and recovery
 records separate. An older launcher may reject a new tag or lack the
 transition for it. Use the verified **Alpha wheel** for the Alpha
 commands, even if a stable command is already on your path.
 
-1. Obtain the full REST release record for `v0.6.2a2` from
+1. Obtain the full REST release record for `v0.6.2a3` from
    `YuriyKrasilnikov/graphvon-kit`. Check the repository and exact tag,
    `draft: false` and `prerelease: true`. Save the unmodified response
    as `alpha_record` outside the checkout. Stop on any mismatch or
    missing input.
-2. Obtain `graphvon-0.6.2a2.tar`, `graphvon-0.6.2a2.tar.sha256` and
-   `graphvon-0.6.2a2-py3-none-any.whl` from that release. Verify the tar
+2. Obtain `graphvon-0.6.2a3.tar`, `graphvon-0.6.2a3.tar.sha256` and
+   `graphvon-0.6.2a3-py3-none-any.whl` from that release. Verify the tar
    and companion checksum against **Archive SHA-256** in the trusted
    record before extracting into a new private directory. Check the
-   manifest's exact version `0.6.2a2` and full **Source revision**.
+   manifest's exact version `0.6.2a3` and full **Source revision**.
    Follow **Check the delivery before installation** in the extracted
    `release/README.md` to verify every file and mode. Compare both
    wheels against **Wheel SHA-256** and each other byte for byte.
@@ -64,7 +70,7 @@ one worktree, free default hook slots, Git with `git hook run` and uv.
 UV_FIND_LINKS="$alpha_supply" UV_NO_INDEX=1 \
   uv tool run --offline --no-config --no-python-downloads \
     --python "$python_executable" --from "$alpha_wheel" \
-    graphvon-obtain --preview 0.6.2a2 --git \
+    graphvon-obtain --preview 0.6.2a3 --git \
     --record "$alpha_record" --offline "$alpha_supply"
 ```
 
@@ -74,7 +80,7 @@ The `--starter` example in the archive guide also selects skills and
 templates. Keep the `--git` selection for this minimal trial.
 If approved, repeat with `--apply` and type `apply` only for the reviewed
 plan. Check the selected release, revision and digests against the Alpha
-record. Expect version `0.6.2a2` with `preview` true. If the first Git
+record. Expect version `0.6.2a3` with `preview` true. If the first Git
 check refuses unstaged inputs, inspect the staged and working copies.
 Stage only the approved method and notice, then repeat the checks.
 Follow the Git steps in [Check activation](#check-activation) and verify
@@ -90,6 +96,8 @@ release's own guide, record, wheel and supply.
 <a id="start-the-052-preview-without-a-source-checkout"></a>
 
 <a id="start-the-051-preview-without-a-source-checkout"></a>
+
+Installation leaves [project feedback](../work/feedback.md) off. The project can choose collection and review separately after setup.
 
 ## Start 0.6.1 without a source checkout
 

@@ -1,4 +1,6 @@
-# Graphvon 0.6.2a2 installation archive
+# Graphvon 0.6.2a3 installation archive
+
+<a id="graphvon-062a2-installation-archive"></a>
 
 <a id="graphvon-062a1-installation-archive"></a>
 
@@ -16,8 +18,8 @@
 
 Keep `--stable 0.6.1` for the stable release. To try the Alpha, follow
 [the explicit preview procedure](#bootstrap-an-exact-preview-with-standard-tools).
-Use a separate verified release record and a 0.6.2a2 launcher for
-`--preview 0.6.2a2`. Keep the current selection if the project has not
+Use a separate verified release record and a 0.6.2a3 launcher for
+`--preview 0.6.2a3`. Keep the current selection if the project has not
 chosen a change.
 
 `v0.6.1` is stable. The older `v0.5.1` and `v0.5.2` remain previews. Confirm the
@@ -95,7 +97,7 @@ Compare the saved JSON with the trusted publisher's record.
 
 | REST field | Required value for stable 0.6.1 or the selected Alpha |
 | --- | --- |
-| `tag_name` | Exactly `v0.6.1` for stable, `v0.6.2a2` for the current preview or `v0.6.2a1` for the earlier preview. |
+| `tag_name` | Exactly `v0.6.1` for stable, `v0.6.2a3` for the current preview or the original `v0.6.2a2` or `v0.6.2a1` for an earlier preview. |
 | `draft`, `prerelease` | Boolean `false`, `false` for stable or `false`, `true` for Alpha. |
 | `html_url` | The approved `YuriyKrasilnikov/graphvon-kit` repository and this exact release tag. |
 | `body` | One **Verified inputs** section with the full **Source revision**, **Archive SHA-256** and **Wheel SHA-256** for this release. |
@@ -869,9 +871,130 @@ preview and confirm the previous channel and version with its own inputs
 and wheel path. After either change, resolve the command in a fresh shell
 and check each project's independent pin, interpreter and active events.
 
+## Switch from a retained Alpha 2 pin and return
+
+For a settled 0.6.2a2 pin with the supplied Git pair, one worktree and
+an unchanged selection, retain the original Alpha 2 installation. Pause
+writers and use the verified 0.6.2a3 interpreter for both directions.
+Set `alpha_python` to its absolute path, `alpha_record` to the verified
+Alpha 3 REST record, `alpha_supply` to its offline supply directory and
+`message` to a reviewed message file. Use absolute paths at the Git root.
+
+```bash
+"$alpha_python" -I -B -m graphvon.obtain --switch --preview 0.6.2a3 \
+  --record "$alpha_record" --offline "$alpha_supply"
+```
+
+Check the original and proposed versions, both executors and the retained
+selection. The two packages can share the 0.6.2 installation state.
+After approval repeat with `--coordinated` and confirm `switch`. Verify
+the selected version and both Git decisions before trying the return.
+
+```bash
+"$alpha_python" -I -B -m graphvon.obtain --check-git --preview 0.6.2a3 --message "$message"
+"$alpha_python" -I -B -m graphvon.obtain --switch --preview 0.6.2a2
+```
+
+The second command previews a return to the retained Alpha 2 pin offline.
+Review this plan separately. After approval repeat the switch command with
+`--coordinated` and confirm `switch`. Verify the original pin and events.
+
+```bash
+"$alpha_python" -I -B -m graphvon.obtain --check-git --preview 0.6.2a2 --message "$message"
+```
+
+If either change is interrupted, keep both supplies and reconcile the
+existing selection before changing direction. A direct installation
+without a retained pin has a separate procedure.
+
+## Optional project feedback
+
+Collection and local review start off. Installing the preview and enabling
+its project checks leave feedback off. Ordinary work and project practice
+reviews can continue without it. Run these commands at the intended Git
+root. First set `alpha_python` to the absolute path of the verified
+0.6.2a3 environment’s `bin/python`. Only this local account should have
+access to the feedback directory under `~/.local/state/graphvon/feedback`.
+Keep the checkout available until you have cleared any unwanted records.
+
+```bash
+"$alpha_python" -I -B -m graphvon.feedback status
+```
+
+If the project chooses to participate, run `enable` in that checkout.
+After a normal supported call, inspect `report` locally. The report can
+contain private notes. A call records the executing version when known,
+the operation, its outcome and elapsed time. A neutral handler reply
+leaves the actual edit unconfirmed. Missing observations stay unknown.
+
+```bash
+"$alpha_python" -I -B -m graphvon.feedback enable
+"$alpha_python" -I -B -m graphvon.feedback report
+"$alpha_python" -I -B -m graphvon.feedback note missed --topic scope
+```
+
+Use `--event` with an ID from the local report to link a note to one
+observed call. Keep an unobserved problem separate. Each checkout must
+explicitly `grant` live review before this account can use
+`review ROOT_A ROOT_B` to see its summaries. Use `revoke` to end live
+review. These controls assume a trusted local account. Anyone with full
+access to the same account can read its private files directly.
+
+Check `summary.operations` in the local report for each operation's
+timing and decisions. Follow the note's event to see which check it
+describes. A handler duration measures one invocation. Concurrent
+handlers can overlap, so adding durations cannot measure wall time.
+
+For an offline handoff, set `out` to a new absolute filename in a directory
+owned by your account with mode 0700 outside Git and the feedback store.
+The file includes observation handles, UTC days, versions, operations,
+decisions, durations and feedback categories. Handles let a recipient
+recognize the same observation in later copies. A report contains no
+automatic copy of your private comment or of a local event ID.
+
+Preview with `share --to FILE`. To explain one problem, set `note_id` to
+its local note ID and supply a separate, reviewed line of text. Omit
+names, paths, commands, secrets and any other private details. The text
+you type will be visible to the reader. Review it before approving.
+
+```bash
+feedback=("$alpha_python" -I -B -m graphvon.feedback)
+description='The previous report format lost its currency during export.'
+printf '%s\n' "$description" |
+  "${feedback[@]}" share --to "$out" --describe "$note_id" --stdin
+```
+
+Check the whole proposed summary, explanation and destination. Stop
+here to cancel. Only after approval, set `plan` to that preview's
+`plan_id` and repeat with the same text and destination.
+
+```bash
+printf '%s\n' "$description" |
+  "${feedback[@]}" share --to "$out" --describe "$note_id" --stdin --approve "$plan"
+```
+
+A changed decision, explanation, directory or report can require a new
+preview. When writing two files to one folder, create the first before
+previewing the second. Transfer each file through an approved channel.
+Graphvon sends nothing over the network. Copies remain with their readers.
+
+Use `combine FILE_A FILE_B` on regular files owned by the reading account
+with mode 0600 and no additional hard links. An updated snapshot can add
+a note to a call already included in the earlier copy. The call counts
+once. Equal timings on independent calls still count separately. Keep
+conflicting copies for investigation. Re-export older aggregate-only
+reports from the local records before combining. The result cannot tell
+you how many projects never opted in, or which calls were unobserved.
+
+Use `disable` to stop recording and end live review. Use `clear` to
+remove the local observations and notes and turn collection off. Copies
+already delivered remain with the recipient. Recheck `status` after
+a version or installation change. Retain this client to manage local
+feedback if returning to an earlier release.
+
 ## Bootstrap an exact preview with standard tools
 
-### Try Alpha 0.6.2a2
+### Try Alpha 0.6.2a3
 
 Use a separate empty download directory. Keep stable files, settings and
 pins intact. If you need an offline return, start with the verified
@@ -879,18 +1002,18 @@ pins intact. If you need an offline return, start with the verified
 stable pin to restore.
 
 ```bash
-version=0.6.2a2
+version=0.6.2a3
 ```
 
 Follow [Save the REST release record](#save-the-rest-release-record)
 through the download step with this value. Require `tag_name` equal to
-`v0.6.2a2`, `draft` false and `prerelease` true. Read **Verified inputs**
+`v0.6.2a3`, `draft` false and `prerelease` true. Read **Verified inputs**
 for this exact tag. Stop if the record or any asset is unavailable.
-Check `graphvon-0.6.2a2.tar`, `graphvon-0.6.2a2.tar.sha256` and
-`graphvon-0.6.2a2-py3-none-any.whl` using
+Check `graphvon-0.6.2a3.tar`, `graphvon-0.6.2a3.tar.sha256` and
+`graphvon-0.6.2a3-py3-none-any.whl` using
 [the delivery checks](#check-the-delivery-before-installation). Follow
 [Install and preview](#install-and-preview) through the module and version
-check in a separate `candidate_env`. Require version `0.6.2a2`.
+check in a separate `candidate_env`. Require version `0.6.2a3`.
 
 Set `supply` to the absolute directory with the checked Alpha downloads
 and approved dependency wheels. Keep `record` and `candidate_env` as
@@ -899,7 +1022,7 @@ absolute paths for this Alpha. Choose one procedure at the receiving Git root.
 **New project.** Preview the starter plan.
 
 ```bash
-"$candidate_env/bin/python" -I -B -m graphvon.obtain --preview 0.6.2a2 --starter \
+"$candidate_env/bin/python" -I -B -m graphvon.obtain --preview 0.6.2a3 --starter \
   --record "$record" --offline "$supply"
 ```
 
@@ -908,7 +1031,7 @@ fresh plan. Follow [the first check](#review-and-run-the-first-check)
 for the selected files and Git index.
 
 ```bash
-"$candidate_env/bin/python" -I -B -m graphvon.obtain --preview 0.6.2a2 --starter \
+"$candidate_env/bin/python" -I -B -m graphvon.obtain --preview 0.6.2a3 --starter \
   --record "$record" --offline "$supply" --apply
 ```
 
@@ -921,17 +1044,17 @@ any change. See [interrupted preparation](#resume-interrupted-preparation-or-swi
 if the version store lacks directory creation times.
 
 ```bash
-"$candidate_env/bin/python" -I -B -m graphvon.obtain --switch --preview 0.6.2a2 \
+"$candidate_env/bin/python" -I -B -m graphvon.obtain --switch --preview 0.6.2a3 \
   --record "$record" --offline "$supply"
 ```
 
 Review the exact source and target, interpreters, selection and effects.
 The installation state may be labelled `0.6.2`. The target package must
-still be `0.6.2a2` on the preview channel. After approval, run the next
+still be `0.6.2a3` on the preview channel. After approval, run the next
 command and type `switch` for the reviewed plan.
 
 ```bash
-"$candidate_env/bin/python" -I -B -m graphvon.obtain --switch --preview 0.6.2a2 \
+"$candidate_env/bin/python" -I -B -m graphvon.obtain --switch --preview 0.6.2a3 \
   --record "$record" --offline "$supply" --coordinated
 ```
 
@@ -940,7 +1063,7 @@ path of an approved commit message. Check both Git events. Resolve any
 pending operation before changing direction.
 
 ```bash
-"$candidate_env/bin/python" -I -B -m graphvon.obtain --check-git --preview 0.6.2a2 --message "$message"
+"$candidate_env/bin/python" -I -B -m graphvon.obtain --check-git --preview 0.6.2a3 --message "$message"
 ```
 
 To return offline, keep using the verified Alpha launcher. Preview the
@@ -957,6 +1080,13 @@ Check the active version and both events again after the return.
 ```bash
 "$candidate_env/bin/python" -I -B -m graphvon.obtain --check-git --stable 0.6.1 --message "$message"
 ```
+
+### Try Alpha 0.6.2a2
+
+Keep the original `v0.6.2a2` release record, archive, checksum, wheel and guide.
+Use its own `--preview 0.6.2a2` instructions with those files. Preserve the
+Alpha 2 environment for recovery of an earlier direct transfer to Alpha 1.
+Alpha 3 cannot act as that recovery client.
 
 ### Try Alpha 0.6.2a1
 

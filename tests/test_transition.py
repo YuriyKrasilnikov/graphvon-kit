@@ -153,33 +153,39 @@ class MigrationTests(unittest.TestCase):
 
     def test_reviewed_editions_keep_one_state_and_change_the_exact_supply(self):
         t = self.module
-        versions = ("0.6.2a1", "0.6.2b1", "0.6.2rc1", "0.6.2")
-        # Local test records only. Released origins must have their own verified manifests.
-        origins = {name: t._Published(hashlib.sha256(name.encode()).hexdigest(), True)
-                   for name in versions[:-1]}
-        with patch.dict(t._DIRECT, origins):
-            for index, version in enumerate(versions):
-                incoming = t._migration_path("0.6.1", version)
-                self.assertEqual([c.version for c in incoming], ["0.6.1", "0.6.2"])
-                self.assertEqual(t._migration_path(version, "0.6.1"), incoming[::-1])
-                self.assertEqual(t._migration_path(version, version), ())
-                for other in versions[index + 1:]:
-                    with self.subTest(source=version, target=other):
-                        self.assertFalse(t._ordered_reverse(version, other))
-                        self.assertTrue(t._ordered_reverse(other, version))
-                        for pair in ((version, other), (other, version)):
-                            path = t._migration_path(*pair)
-                            self.assertEqual([c.version for c in path], ["0.6.2"])
-                            self.assertEqual(t._migrate(path, self.entries, self.selection), self.entries)
+        versions = ("0.6.2a1", "0.6.2a2", "0.6.2a3", "0.6.2b1", "0.6.2rc1", "0.6.2")
+        for version, manifest in (("0.6.2a1", t.DIRECT_062A1), ("0.6.2a2", t.DIRECT_062A2)):
+            self.assertEqual(t._DIRECT[version].manifest, manifest)
+            self.assertIs(t._DIRECT[version].preview, True)
+            self.assertEqual(t._PREVIEW_STATE[version], "0.6.2")
+        # Only real publications can be earlier inputs. Later fixtures
+        # derive their own identifiers from built archives in the route tests.
+        for index, version in enumerate(versions):
+            incoming = t._migration_path("0.6.1", version)
+            self.assertEqual([c.version for c in incoming], ["0.6.1", "0.6.2"])
+            self.assertEqual(t._migration_path(version, "0.6.1"), incoming[::-1])
+            self.assertEqual(t._migration_path(version, version), ())
+            for other in versions[index + 1:]:
+                with self.subTest(source=version, target=other):
+                    self.assertFalse(t._ordered_reverse(version, other))
+                    self.assertTrue(t._ordered_reverse(other, version))
+                    for pair in ((version, other), (other, version)):
+                        if version not in t._DIRECT:
+                            with self.assertRaises(t.Refusal):
+                                t._migration_path(*pair)
+                            continue
+                        path = t._migration_path(*pair)
+                        self.assertEqual([c.version for c in path], ["0.6.2"])
+                        self.assertEqual(t._migrate(path, self.entries, self.selection), self.entries)
+        with self.assertRaises(t.Refusal):
+            t._migration_path("0.6.2rc2", "0.6.2")
+        with patch.dict(t._DIRECT, {"0.6.2a2": replace(t._DIRECT["0.6.2a2"], preview=False)}):
             with self.assertRaises(t.Refusal):
-                t._migration_path("0.6.2rc2", "0.6.2")
-            with patch.dict(t._DIRECT, {"0.6.2a1": replace(origins["0.6.2a1"], preview=False)}):
-                with self.assertRaises(t.Refusal):
-                    t._migration_path("0.6.2a1", "0.6.2rc1")
+                t._migration_path("0.6.2a2", "0.6.2a3")
         with patch.dict(t._DIRECT, clear=False):
-            t._DIRECT.pop("0.6.2a1", None)
+            t._DIRECT.pop("0.6.2a2")
             with self.assertRaises(t.Refusal):
-                t._migration_path("0.6.2a1", "0.6.2")
+                t._migration_path("0.6.2a2", "0.6.2a3")
 
     def test_missing_late_step_prevents_even_the_first_conversion(self):
         t = self.module

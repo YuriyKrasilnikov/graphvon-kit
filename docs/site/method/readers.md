@@ -6,7 +6,7 @@ An analyst follows advice to save an old report before exporting it. The new rea
 
 Start with the project’s accepted decision about saved formats. In this example, the store reads either `subtitle` or `caption` and supplies one caption to preview and export. Opening alone must preserve the original file. Record which application release implements this behavior and who decides when older formats leave support.
 
-Trace that fact to each reader. Use the project’s existing documents and [selected forms](../integrate/index.md#roles) in Stable 0.6.1 or Alpha 0.6.2a2. A form supplies a starting point. Check which instructions people actually use.
+Trace that fact to each reader. Use the project’s existing documents and [selected forms](../integrate/index.md#roles) in Stable 0.6.1, Alpha 0.6.2a2 or Alpha 0.6.2a3. A form supplies a starting point. Check which instructions people actually use.
 
 - **Analyst.** In the guide, ask the reader to open an earlier cost report, check EUR in preview and export it without saving. Show where to report a blank currency. Ask them to retain the original file.
 - **Maintainer.** Identify the store’s reading contract, both consumers and the samples that expose a lost caption. Explain when to reconsider the translation rule.

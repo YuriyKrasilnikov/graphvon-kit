@@ -1,6 +1,6 @@
 # Orders, reports and holds
 
-A schedule can show when someone can test an older export. For delivery, check the analyst’s result against the original order. Stable 0.6.1 and Alpha 0.6.2a2 use the same interfaces here.
+A schedule can show when someone can test an older export. For delivery, check the analyst’s result against the original order. Stable 0.6.1, Alpha 0.6.2a2 and Alpha 0.6.2a3 use the same interfaces here.
 
 ## Orders and history
 
