@@ -4,9 +4,10 @@ Use the original archived wheels and synthetic release records. These
 checks do not establish publication or recipient acceptance.
 """
 
-from contextlib import chdir
-from dataclasses import replace
+from contextlib import chdir, redirect_stdout
+from dataclasses import asdict, replace
 from functools import cache
+from io import StringIO
 import json
 import os
 from pathlib import Path
@@ -26,7 +27,7 @@ from graphvon import transition
 
 PRIOR = "0.5.1"
 DESTINATION = "0.6.0"
-ORDERED = "0.6.1"
+ORDERED = "0.6.2"
 SHARED = "0.5.0"
 
 
@@ -149,6 +150,35 @@ class _ObtainFixtures(unittest.TestCase):
         initial, = self.storage.iterdir()
         return initial, ("--stable", self.destination, "--record", self.supply_release(self.stable),
                          "--offline", self.supply)
+
+    def _omit_storage_birth(self, folder):
+        birth = entry.adoption_state._birth
+
+        def no_directory_birth(fd, info):
+            # Only the preparation volume lacks directory birth times. Keep
+            # the original checkout and pin identities and real file stamps.
+            if stat.S_ISDIR(info.st_mode):
+                path = Path(os.readlink(f"/proc/self/fd/{fd}"))
+                if path in (self.storage, self.base / "prior-empty-directory") or path.is_relative_to(folder):
+                    return None
+            return birth(fd, info)
+
+        self.enterContext(chdir(self.root))
+        self.enterContext(patch.dict(os.environ, self.env, clear=True))
+        self.enterContext(redirect_stdout(StringIO()))
+        self.enterContext(patch.object(entry.adoption_state, "_birth", no_directory_birth))
+        self.enterContext(patch.object(entry.obtain, "_birth", no_directory_birth))
+        self.assertIsNone(entry.obtain._directory(self.storage)[2])
+
+    def _reject_unproved_switch(self, args, reason):
+        before = entry.snapshot(self.root), entry.snapshot(self.storage)
+        with (patch.object(entry.obtain._Choice, "stage", side_effect=AssertionError("unexpected staging")),
+              patch.object(entry.obtain, "_prepare", side_effect=AssertionError("unexpected installation")),
+              patch.object(entry.obtain, "_transition", side_effect=AssertionError("unexpected transfer")),
+              patch("builtins.input", side_effect=AssertionError("unexpected approval")),
+              self.assertRaisesRegex(entry.Refusal, reason)):
+            entry.obtain._run(args)
+        self.assertEqual((entry.snapshot(self.root), entry.snapshot(self.storage)), before)
 
     def interrupt(self, boundary, *inputs, umask=-1):
         script = f"""
@@ -386,7 +416,7 @@ class FutureStableTests(_OrderedRoundTrip, _ObtainFixtures):
     """Exercise a newly published stable through the normal entry and installed clients."""
 
     previous = ORDERED
-    destination = "0.6.2"
+    destination = "0.6.3"
 
     @classmethod
     def setUpClass(cls):
@@ -432,6 +462,451 @@ _CONTRACTS += (_Contract("{cls.previous}", "{cls.destination}", _v2, _upgrade, _
         self.assertIn("Cannot publish the migrated method", refused.stderr)
         self.assertEqual((entry.snapshot(self.root), entry.snapshot(manual), pair.observed(selection)), before)
         self.assertFalse(self.storage.exists())
+
+
+@unittest.skipUnless(os.environ.get("GRAPHVON_TEST_061_ARCHIVE"), "Supply the original stable 0.6.1 archive")
+class PreviewRouteTests(_ObtainFixtures):
+    """Rehearse with isolated test kits. No synthetic record qualifies a publication."""
+
+    compare = entry.ObtainTests.compare
+    assert_active = entry.ObtainTests.assert_active
+
+    @classmethod
+    def setUpClass(cls):
+        cls.preview = entry.original_fixture("0.6.1")
+        cls.cache = subprocess.check_output(["uv", "cache", "dir", "--no-config"], text=True).strip()
+        source = (entry.ROOT / "src/graphvon/transition.py").read_text()
+        head, guard, tail = source.rpartition('\nif __name__ == "__main__":')
+        if not guard:
+            raise AssertionError("Missing transition entry point")
+        # Each later fixture knows only the exact earlier test artifacts.
+        # No stage-specific transformation or embedded intermediate wheel.
+        cls.kits = {}
+        for version in ("0.6.2a1", "0.6.2b1", "0.6.2rc1", "0.6.2"):
+            preview = version != "0.6.2"
+            module = (head + guard + tail).encode()
+            kit = entry.fixture(version, preview, transition_source=module)
+            cls.kits[version] = kit
+            if preview:
+                manifest = entry.build.sha256(kit[1]["manifest.json"])
+                archive = entry.build.sha256(kit[2])
+                head += f"\n_DIRECT[{version!r}] = _Published({manifest!r}, True, {archive!r})\n"
+        cls.entry_client = module
+
+    def setUp(self):
+        super().setUp()
+        self.entry.with_name("transition.py").write_bytes(self.entry_client)
+
+    def _start_without_birth(self):
+        self.call("--stable", "0.6.1", "--git", "--record", self.metadata, "--offline", self.supply,
+                  "--apply", reply="apply\n", status=1)
+        self.git(self.root, "add", "--", ".graphvon")
+        initial, = self.storage.iterdir()
+        self.assertEqual(entry.build.sha256((initial / "bundle/manifest.json").read_bytes()), transition.DIRECT_061)
+        self._omit_storage_birth(initial.with_suffix(".versions"))
+        # The in-process entry needs the same test publications as the
+        # separate entry script. Real publications remain untouched.
+        origins = {version: transition._Published(entry.build.sha256(files["manifest.json"]), True,
+                                                  entry.build.sha256(archive))
+                   for version, (_, files, archive) in self.kits.items() if version != ORDERED}
+        self.enterContext(patch.dict(transition._DIRECT, origins))
+        return initial
+
+    def _offer_without_birth(self, version):
+        return SimpleNamespace(switch=True, coordinated=True, version=version, preview=version != ORDERED,
+                               offline=self.supply, record=self.supply_release(self.kits[version]),
+                               git=False, profile=None)
+
+    def _switch_without_birth(self, initial, args, previous, executor):
+        folder = initial.with_suffix(".versions")
+        target = folder / args.version
+        with (redirect_stdout(StringIO()) as output, patch("builtins.input", return_value="switch") as decide):
+            self.assertEqual(entry.obtain._run(args), 0)
+        decide.assert_called_once()
+        self.assertIn("Type switch", decide.call_args.args[0])
+        rows = [json.loads(line) for line in output.getvalue().splitlines() if line.startswith("{")]
+        report, = [row for row in rows if "plan" in row]
+        plan = report["plan"]
+        self.assertEqual((plan["from"]["version"], plan["to"]["version"]), (previous, args.version))
+        self.assertEqual(plan["migration_path"], ["0.6.1", ORDERED] if previous == "0.6.1" else [ORDERED])
+        self.assertEqual(report["executors"]["transition"], str(folder / executor / "venv/bin/python"))
+        self.assertEqual(rows[-1]["status"], "switched")
+        self.assertIs(rows[-1]["release"]["preview"], args.preview)
+        self.assertEqual(rows[-1]["release"]["version"], args.version)
+        self.assertIsNone(entry.obtain._directory(target)[2])
+        choice = entry.obtain._Choice.load(initial)
+        self.assertEqual(choice.active, args.version)
+        self.assertIsNone(choice.staging)
+        self.assertIsNone(choice.pending)
+        self.assertIsNone(choice.preparing)
+        self.assertEqual(choice.pins[args.version], entry.obtain._pin_identity(target))
+        self.assertEqual((target / "selection.json").read_bytes(), (initial / "selection.json").read_bytes())
+        manifest = entry.build.sha256(self.kits[args.version][1]["manifest.json"])
+        journal = json.loads((self.root / ".git/graphvon/adoption/state.json").read_bytes())
+        self.assertNotIn("release_change", journal)
+        self.assertEqual(set(journal["items"]), {"license", "method", "profile", *entry.obtain.EVENTS})
+        for item in journal["items"].values():
+            self.assertEqual((item["release"], item["version"], item["phase"]), (manifest, args.version, "installed"))
+        for event in entry.obtain.EVENTS:
+            self.assertIn(str(target / "venv/bin/python"), (self.root / ".git/hooks" / event).read_text())
+
+    def test_missing_birth_requires_an_explicit_record_and_the_selected_channel(self):
+        initial = self._start_without_birth()
+        final = self._offer_without_birth(ORDERED)
+        # A valid catalogue response alone is not the independently retained record.
+        with patch.object(entry.obtain, "_lookup", return_value=(self.kits[ORDERED][0], None)):
+            self._reject_unproved_switch(SimpleNamespace(**{**vars(final), "record": None}),
+                                         "Preparation recovery requires")
+        wrong = self.base / "wrong-channel.json"
+        wrong.write_text(json.dumps(dict(self.kits[ORDERED][0], prerelease=True)))
+        self._reject_unproved_switch(SimpleNamespace(**{**vars(final), "record": wrong, "preview": True}),
+                                     "channel")
+        unknown = "0.6.2rc2"
+        wrong.write_text(json.dumps(entry.record(unknown, True)))
+        self._reject_unproved_switch(SimpleNamespace(**{**vars(final), "record": wrong,
+                                                       "version": unknown, "preview": True}), "Missing migration")
+        self._switch_without_birth(initial, final, "0.6.1", ORDERED)
+        self.assertEqual(set(self.storage.rglob("venv")), {initial / "venv",
+                                                           initial.with_suffix(".versions") / ORDERED / "venv"})
+
+    def test_missing_birth_checks_each_origin_and_resumes_the_exact_final_pin(self):
+        initial = self._start_without_birth()
+        folder = initial.with_suffix(".versions")
+        original = entry.snapshot(initial)
+        alpha, rc = "0.6.2a1", "0.6.2rc1"
+        first = self._offer_without_birth(alpha)
+        # Keep the registered target, stage, revision and wheel fixed. Only
+        # the proposed archive digest disagrees with the known publication.
+        row = json.loads(first.record.read_bytes())
+        expected = transition._DIRECT[alpha].archive
+        self.assertEqual(entry.obtain.Release.select(row, alpha, True).archive_sha256, expected)
+        other = entry.build.sha256(self.kits[rc][2])
+        self.assertNotEqual(expected, other)
+        row["body"] = row["body"].replace(expected, other)
+        altered = self.base / "changed-target.json"
+        altered.write_text(json.dumps(row))
+        wrong = SimpleNamespace(**{**vars(first), "record": altered})
+        self.assertFalse(os.path.lexists(folder))
+        with patch.object(Path, "mkdir", side_effect=AssertionError("unexpected preparation directory")):
+            self._reject_unproved_switch(wrong, "Target archive differs from the reviewed publication")
+        self.assertFalse(os.path.lexists(folder))
+        self._switch_without_birth(initial, first, "0.6.1", alpha)
+        old = entry.snapshot(folder / alpha)
+        next_offer = self._offer_without_birth(rc)
+        # The same version label with a missing or different publication is insufficient.
+        with patch.dict(transition._DIRECT):
+            known = transition._DIRECT.pop(alpha)
+            self._reject_unproved_switch(next_offer, "publication and channel")
+            transition._DIRECT[alpha] = replace(known, archive="0" * 64)
+            self._reject_unproved_switch(next_offer, "published")
+            transition._DIRECT[alpha] = replace(known, preview=False)
+            self._reject_unproved_switch(next_offer, "channel|published")
+        self._switch_without_birth(initial, next_offer, alpha, rc)
+        self.assertFalse((self.supply / "graphvon-0.6.2b1.tar").exists())
+        self.assertFalse((folder / "0.6.2b1").exists())
+        earlier = self.base / "unused-beta.json"
+        earlier.write_text(json.dumps(self.kits["0.6.2b1"][0]))
+        reverse = SimpleNamespace(**{**vars(next_offer), "version": "0.6.2b1", "record": earlier})
+        self._reject_unproved_switch(reverse, "Preparation recovery requires")
+        self.assertFalse((folder / "0.6.2b1").exists())
+
+        # A separate recipient already uses its own 0.6.1 selection in this store.
+        peer = self.base / "neighbor"
+        self.git(self.base, "init", "--quiet", "--template=", str(peer))
+        peer_selection = self.base / "neighbor.json"
+        peer_selection.write_text(json.dumps(entry.obtain.GIT_ONLY | {
+            "message": {"subject_required": True, "required_sections": ["Neighbor"]}}))
+        known_homes = set(self.storage.iterdir())
+        self.call("--stable", "0.6.1", "--profile", peer_selection, "--record", self.metadata,
+                  "--offline", self.supply, "--apply", root=peer, reply="apply\n", status=1)
+        self.git(peer, "add", "--", ".graphvon")
+        peer_home, = set(self.storage.iterdir()) - known_homes
+        profile = peer / ".git/graphvon/adoption/profile.json"
+        prior = entry.obtain.read(profile)
+        self.assertEqual(json.loads(prior.data)["message"]["required_sections"], ["Neighbor"])
+        retained = entry.snapshot(peer), entry.snapshot(peer_home)
+
+        def check_neighbor():
+            self.assertTrue(entry.obtain.same_file(prior, entry.obtain.read(profile)))
+            self.assertEqual((entry.snapshot(peer), entry.snapshot(peer_home)), retained)
+            self.assertEqual(entry.snapshot(folder / alpha), old)
+
+        final = self._offer_without_birth(ORDERED)
+        area = folder / ORDERED
+        before = entry.snapshot(self.root), entry.snapshot(folder / rc)
+
+        # Inspect a real registration through an independently declared
+        # settings source. A confirmed RC path must not hide a second
+        # command that would consume the proposed stable installation.
+        team = self.base / "team-hooks.json"
+        settings = self.base / "settings.json"
+        settings.write_text(json.dumps({"version": 1, "reviewed": [], "settings": {
+            "user": str(self.home / ".codex/hooks.json"), "team": str(team)}}))
+        final.codex_settings = settings
+
+        def register(*editions):
+            hooks = [{"type": "command", "command": shlex.join([
+                str(folder / name / "venv/bin/python"), "-I", "-B", "-m", "graphvon.hook", "session-start",
+            ])} for name in editions]
+            team.write_text(json.dumps({"hooks": {"SessionStart": [{"hooks": hooks}]}}))
+
+        register(rc, ORDERED)
+        inventory, mixed = entry.obtain.read(settings), entry.obtain.read(team)
+        self.assertFalse(os.path.lexists(area))
+        self.assertNotIn(entry.obtain.PREPARATION, os.listxattr(folder))
+        with patch.object(Path, "mkdir", side_effect=AssertionError("unexpected directory creation")):
+            reason = r"Another registration at .*team-hooks\.json refers to the installation"
+            self._reject_unproved_switch(final, reason)
+        self.assertTrue(entry.obtain.same_file(mixed, entry.obtain.read(team)))
+        self.assertTrue(entry.obtain.same_file(inventory, entry.obtain.read(settings)))
+        self.assertFalse(os.path.lexists(area))
+        self.assertNotIn(entry.obtain.PREPARATION, os.listxattr(folder))
+        check_neighbor()
+
+        # Remove only the fixture's reference to the target. The same
+        # inventory, RC command and both active Git hooks remain in use.
+        register(rc)
+        kept = entry.obtain.read(team)
+        saved_versions = entry.snapshot(folder)
+        receipt = entry.obtain.read(initial.with_suffix(".switch"))
+        with (redirect_stdout(StringIO()) as output, patch("builtins.input", return_value="") as decline,
+              patch.object(entry.obtain, "_save_record", side_effect=AssertionError("unexpected pin"))):
+            self.assertEqual(entry.obtain._run(final), 1)
+        decline.assert_called_once()
+        self.assertIn("Type switch", decline.call_args.args[0])
+        rows = [json.loads(line) for line in output.getvalue().splitlines() if line.startswith("{")]
+        plan, = [row["plan"] for row in rows if "plan" in row]
+        self.assertEqual((plan["status"], plan["from"]["version"], plan["to"]["version"]),
+                         ("ready", rc, ORDERED))
+        self.assertFalse(os.path.lexists(area))
+        self.assertNotIn(entry.obtain.PREPARATION, os.listxattr(folder))
+        self.assertEqual(entry.snapshot(folder), saved_versions)
+        self.assertTrue(entry.obtain.same_file(receipt, entry.obtain.read(initial.with_suffix(".switch"))))
+        self.assertEqual(entry.obtain._Choice.load(initial).active, rc)
+        self.assertEqual((entry.snapshot(self.root), entry.snapshot(folder / rc)), before)
+        self.assertTrue(entry.obtain.same_file(inventory, entry.obtain.read(settings)))
+        self.assertTrue(entry.obtain.same_file(kept, entry.obtain.read(team)))
+        check_neighbor()
+
+        save = entry.obtain._save_record
+
+        def interrupt(home, fd, name, data):
+            self.assertEqual((home, name), (area, "pin.json"))
+            save(home, fd, name, data)
+            raise KeyboardInterrupt
+
+        with (patch("builtins.input", return_value="switch"),
+              patch.object(entry.obtain, "_save_record", side_effect=interrupt),
+              self.assertRaises(KeyboardInterrupt)):
+            entry.obtain._run(final)
+        self.assertEqual((entry.snapshot(self.root), entry.snapshot(folder / rc)), before)
+        check_neighbor()
+        pin = entry.obtain.read(area / "pin.json")
+        self.assertIsNotNone(pin)
+        marker = os.getxattr(folder, entry.obtain.PREPARATION)
+        self.assertIsNone(json.loads(marker)["directory"])
+        with patch.object(entry.obtain, "_lookup", return_value=(self.kits[ORDERED][0], None)):
+            self._reject_unproved_switch(SimpleNamespace(**{**vars(final), "record": None}),
+                                         "Approved preparation differs|trusted.*record")
+        self.assertEqual(os.getxattr(folder, entry.obtain.PREPARATION), marker)
+        check_neighbor()
+
+        with (patch.object(entry.obtain, "_prepare", side_effect=AssertionError("unexpected reinstall")),
+              patch.object(entry.obtain, "_save_record", side_effect=AssertionError("unexpected second pin"))):
+            self._switch_without_birth(initial, final, rc, ORDERED)
+            check_neighbor()
+            self.assertTrue(entry.obtain.same_file(pin, entry.obtain.read(area / "pin.json")))
+            # Returning to an already verified pin requires no new preparation.
+            first.record = None
+            with patch.object(entry.obtain, "_lookup", side_effect=AssertionError("unexpected lookup")):
+                self._switch_without_birth(initial, first, ORDERED, ORDERED)
+                unchanged = entry.snapshot(self.storage), entry.snapshot(self.root)
+                with patch("builtins.input", side_effect=AssertionError("unexpected activation")):
+                    self.assertEqual(entry.obtain._run(first), 0)
+                self.assertEqual((entry.snapshot(self.storage), entry.snapshot(self.root)), unchanged)
+        self.assertEqual(entry.snapshot(initial), original)
+        check_neighbor()
+
+    def test_missing_birth_lost_preview_before_pin_cannot_be_reused(self):
+        initial = self._start_without_birth()
+        beta, rc = "0.6.2b1", "0.6.2rc1"
+        self._switch_without_birth(initial, self._offer_without_birth(beta), "0.6.1", beta)
+        folder = initial.with_suffix(".versions")
+        before = entry.snapshot(self.root), entry.snapshot(folder / beta)
+        args = self._offer_without_birth(rc)
+        with (patch("builtins.input", return_value="switch"),
+              patch.object(entry.obtain, "_save_record", side_effect=KeyboardInterrupt) as publish,
+              self.assertRaises(KeyboardInterrupt)):
+            entry.obtain._run(args)
+        publish.assert_called_once()
+        self.assertEqual((publish.call_args.args[0], publish.call_args.args[2]), (folder / rc, "pin.json"))
+        self.assertFalse(os.path.lexists(folder / rc / "pin.json"))
+        self.assertEqual(entry.obtain._Choice.load(initial).preparing, rc)
+        self._reject_unproved_switch(args, "Unconfirmed preparation directory")
+        self.assertEqual((entry.snapshot(self.root), entry.snapshot(folder / beta)), before)
+
+    def _route(self, destinations):
+        start = "0.6.1"
+        self.call("--stable", start, "--git", "--record", self.metadata, "--offline", self.supply,
+                  "--apply", reply="apply\n", status=1)
+        self.git(self.root, "add", "--", ".graphvon")
+        original, = self.storage.iterdir()
+        records = {start: self.metadata}
+        homes = {start: original}
+        selected = start
+        previous = entry.snapshot(original)
+        for target, executor in destinations:
+            with self.subTest(source=selected, target=target):
+                channel = "--stable" if target in (start, "0.6.2") else "--preview"
+                cached = target in records
+                if not cached:
+                    records[target] = self.supply_release(self.kits[target])
+                    homes[target] = original.with_suffix(".versions") / target
+                request = (channel, target, "--record", records[target])
+                result = (self.switch(channel, target, repeat=True) if cached else
+                          self.switch(*request, "--offline", self.supply))
+                rows = [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
+                report, = [row for row in rows if "plan" in row]
+                plan = report["plan"]
+                self.assertEqual((plan["from"]["version"], plan["to"]["version"]), (selected, target))
+                states = ["0.6.2"]
+                if selected == start:
+                    states.insert(0, start)
+                if target == start:
+                    states.append(start)
+                self.assertEqual(plan["migration_path"], states)
+                self.assertEqual(report["executors"]["transition"], str(homes[executor] / "venv/bin/python"))
+                self.assertEqual(rows[-1]["status"], "switched")
+                self.assertEqual(rows[-1]["release"]["version"], target)
+                self.assertIs(rows[-1]["release"]["preview"], channel == "--preview")
+                self.assertEqual(set(self.storage.rglob("venv")), {home / "venv" for home in homes.values()})
+                self.assert_active(homes[target], request)
+                self.assertEqual(entry.snapshot(original), previous)
+                before = entry.snapshot(self.base)
+                same = self.switch(channel, target, repeat=True)
+                self.assertEqual(json.loads(same.stdout.splitlines()[-1])["status"], "current")
+                self.assertEqual(entry.snapshot(self.base), before)
+                selected = target
+
+    def test_all_editions_use_their_own_executables_without_extra_state_steps(self):
+        self._route((("0.6.2a1", "0.6.2a1"), ("0.6.2b1", "0.6.2b1"),
+                     ("0.6.2rc1", "0.6.2rc1"), ("0.6.2", "0.6.2")))
+
+    def test_skip_beta_then_move_rc_to_final_and_return_offline_to_alpha(self):
+        self._route((("0.6.2a1", "0.6.2a1"), ("0.6.2rc1", "0.6.2rc1"),
+                     ("0.6.2", "0.6.2"), ("0.6.2a1", "0.6.2")))
+        self.assertFalse((self.supply / "graphvon-0.6.2b1.tar").exists())
+
+    def test_enter_beta_directly_then_return_offline_from_rc_to_the_original_stable(self):
+        self._route((("0.6.2b1", "0.6.2b1"), ("0.6.2rc1", "0.6.2rc1"), ("0.6.1", "0.6.2rc1")))
+
+
+@unittest.skipUnless(os.environ.get("GRAPHVON_TEST_061_ARCHIVE"), "Supply the original stable 0.6.1 archive")
+class Ordered061Tests(_OrderedRoundTrip, _ObtainFixtures):
+    previous = "0.6.1"
+    manifest = transition.DIRECT_061
+
+    def _live_method_entry(self):
+        # Reuse only the method fixture, with this class's genuine 0.6.1 archive.
+        case = Ordered060Tests._method_only_installation(self)
+        target = case.initial.with_suffix(".versions") / self.destination
+        python = case.full[0].with_name("python")
+        # Keep the actual installed reader, plans, writer and receipts. Hide only
+        # directory birth times for the version store in the isolated process.
+        launch = """
+import builtins, os, stat, sys
+from pathlib import Path
+from graphvon import adoption_state, obtain
+target = Path(sys.argv.pop(1))
+fault = sys.argv.pop(1)
+birth = adoption_state._birth
+seen = set()
+def missing(fd, info):
+    if stat.S_ISDIR(info.st_mode):
+        path = Path(os.readlink(f'/proc/self/fd/{fd}'))
+        if path == target.parent.parent or path.is_relative_to(target.parent):
+            seen.add(path)
+            return None
+    return birth(fd, info)
+adoption_state._birth = obtain._birth = missing
+if fault == 'replace':
+    ask = builtins.input
+    def change(prompt):
+        answer = ask(prompt)
+        if answer == 'upgrade':
+            path = target / 'selection.json'
+            original = path.stat()
+            other = target / 'replacement'
+            other.write_bytes(path.read_bytes())
+            other.chmod(stat.S_IMODE(original.st_mode))
+            other.replace(path)
+            assert not os.path.samestat(original, path.stat())
+        return answer
+    builtins.input = change
+status = obtain.main()
+assert target in seen and target.parent in seen
+sys.exit(status)
+"""
+        return case, target, [python, "-I", "-B", "-c", launch, target]
+
+    def test_live_method_preview_and_approved_transfer_without_directory_birth(self):
+        case, target, launcher = self._live_method_entry()
+        command = [*launcher, "keep", *case.full[1:], *case.handoff]
+        before = case.snapshot()
+        rows = case.run(command)
+        reviewed, = [row for row in rows if "effects" in row.get("plan", {})]
+        plan = reviewed["plan"]
+        self.assertEqual((plan["status"], plan["operation"]), ("ready", "apply"))
+        self.assertEqual(plan["migration_path"], [self.previous, self.destination])
+        self.assertEqual((plan["from"]["manifest"], plan["to"]["manifest"]), (self.manifest, case.target.sha))
+        self.assertEqual(Path(reviewed["executors"]["transition"]), launcher[0])
+        effect, = plan["effects"]
+        self.assertEqual((effect["item"], effect["action"]), ("method", "retain project"))
+        self.assertEqual(case.snapshot(), before)
+        self.assertFalse(self.storage.exists())
+        case.check_state(case.source)
+
+        result = case.run([*command, "--coordinated"], reply="upgrade\n", status=1)[-1]
+        self.assertEqual(result["status"], "upgrade pending")
+        self.assertFalse(result["complete"])
+        self.assertEqual(set(result["pending"]), {"method"})
+        self.assertEqual(result["notice"]["state"], "not selected")
+        self.assertTrue(result["notice"]["target_checked"])
+        self.assertEqual(Path(result["python"]), target / "venv/bin/python")
+        case.check_state(case.target)
+        choice = json.loads((target.parent / "choice.json").read_bytes())
+        self.assertEqual((choice["active"], choice["pending"]), (self.destination, None))
+        self.assertEqual(set(choice["pins"]), {"initial", self.destination})
+        for home in (case.initial, target):
+            self.assertTrue((home / "pin.json").is_file())
+            self.assertEqual((home / "selection.json").read_bytes(), case.selection.read_bytes())
+        self.assertNotIn(entry.obtain.PREPARATION, os.listxattr(target.parent))
+
+    def test_live_method_rejects_replaced_selection_and_lost_handle_before_pin(self):
+        case, target, launcher = self._live_method_entry()
+        request = [*case.full[1:], *case.handoff]
+        before = pair.observed(case.journal)
+        result = case.run([*launcher, "replace", *request, "--coordinated"], reply="upgrade\n", status=2)[-1]
+        self.assertEqual(result["status"], "full upgrade unconfirmed")
+        self.assertIn("Private preparation changed", result["reason"])
+        self.assertEqual((target / "selection.json").read_bytes(), case.selection.read_bytes())
+        self.assertFalse(os.path.lexists(target / "pin.json"))
+        self.assertFalse(os.path.lexists(target.parent / "choice.json"))
+        marker = os.getxattr(target.parent, entry.obtain.PREPARATION)
+        staged = json.loads(marker)
+        self.assertIsNone(staged["directory"])
+        self.assertIsNone(staged["seal"])
+        self.assertEqual(pair.observed(case.journal), before)
+        case.check_state(case.source)
+
+        # A new process cannot inherit the prior open directory from a null marker.
+        preserved = case.snapshot()
+        retry = case.run([*launcher, "keep", *request], status=2)[-1]
+        self.assertIn("Unconfirmed preparation directory", retry["reason"])
+        self.assertEqual(os.getxattr(target.parent, entry.obtain.PREPARATION), marker)
+        self.assertEqual(case.snapshot(), preserved)
+        self.assertEqual(pair.observed(case.journal), before)
+        case.check_state(case.source)
 
 
 @unittest.skipUnless(os.environ.get("GRAPHVON_TEST_060_ARCHIVE"), "Supply the original stable 0.6.0 archive")
@@ -550,7 +1025,7 @@ class Ordered060Tests(_OrderedRoundTrip, _ObtainFixtures):
 
     def _check_method_plan(self, plan, status):
         self.assertEqual(plan["status"], status)
-        self.assertEqual(plan["migration_path"], [self.previous, self.destination])
+        self.assertEqual(plan["migration_path"], ["0.6.0", "0.6.1", "0.6.2"])
         self.assertFalse(plan["git_pair"])
         self.assertNotIn("Graphvon notice", plan["retained"])
         self.assertEqual(plan["from"]["manifest"], self.manifest)
@@ -702,7 +1177,7 @@ sys.exit(obtain.main())
         self.assertEqual(intent["plan"], plan["plan_id"])
         self.assertEqual(intent["order"], ["method"])
         self.assertEqual(intent["files"], {})
-        self.assertEqual(intent["basis"]["migration_path"], [self.previous, self.destination])
+        self.assertEqual(intent["basis"]["migration_path"], ["0.6.0", "0.6.1", "0.6.2"])
         self.assertEqual(intent["basis"]["from"]["manifest"], case.source.sha)
         self.assertEqual(intent["basis"]["to"]["manifest"], case.target.sha)
         pending = entry.obtain._Choice.load(case.initial)
@@ -906,7 +1381,7 @@ PY
             rows = [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
             plan, = [row["plan"] for row in rows if "effects" in row.get("plan", {})]
             before, = [row["before"] for row in rows if "before" in row and "held" in row]
-            self.assertEqual(plan["migration_path"], ["0.6.0", "0.6.1"])
+            self.assertEqual(plan["migration_path"], ["0.6.0", "0.6.1", "0.6.2"])
             self.assertEqual(plan["to"]["manifest"], target_manifest)
             self.assertEqual(before["notice"]["state"], "required" if retained or damage else "not selected")
             self.assertIs(before["notice"]["recorded"], bool(retained or damage))
@@ -1161,6 +1636,243 @@ PY
         self.events()
 
 
+@unittest.skipUnless(os.environ.get("GRAPHVON_TEST_060_ARCHIVE") and os.environ.get("GRAPHVON_TEST_061_ARCHIVE"),
+                     "Supply the original stable 0.6.0 and 0.6.1 archives")
+class MissingBirthRecoveryTests(_ObtainFixtures):
+    previous = "0.6.0"
+    destination = "0.6.1"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.preview = entry.original_fixture(cls.previous)
+        cls.stable = entry.original_fixture(cls.destination)
+        cls.cache = subprocess.check_output(["uv", "cache", "dir", "--no-config"], text=True).strip()
+
+    def _switch_with_missing_birth(self, *, stranded):
+        initial, target = self.pinned_inputs(previous=self.previous)
+        folder = initial.with_suffix(".versions")
+        destination = folder / target[1]
+        args = SimpleNamespace(switch=True, coordinated=True, version=target[1], preview=False,
+                               offline=self.supply, record=target[3], git=False, profile=None)
+        self._omit_storage_birth(folder)
+        if stranded:
+            # State left after the earlier entry recorded the intent and
+            # created the empty directory, before it could identify it.
+            choice = entry.obtain._Choice.load(initial)
+            release = entry.obtain.Release.select(json.loads(args.record.read_bytes()), args.version, False)
+            folder.mkdir(mode=0o700)
+            choice.stage({"source": entry.obtain._pin_identity(initial), "release": asdict(release),
+                          "directory": None, "seal": None})
+            destination.mkdir(mode=0o700)
+            self.assertIsNone(entry.obtain._directory(destination)[2])
+        return initial, destination, args
+
+    def test_missing_birth_prior_route_still_requires_its_original_channel_record_and_target(self):
+        _, _, args = self._switch_with_missing_birth(stranded=False)
+        # The published source is 0.6.0. Its existing 0.6.1 path does not
+        # permit a new directory for a later release on this storage.
+        with patch.object(entry.obtain, "_lookup", return_value=(self.stable[0], None)):
+            self._reject_unproved_switch(SimpleNamespace(**{**vars(args), "record": None}),
+                                         "Preparation recovery requires")
+        self._reject_unproved_switch(SimpleNamespace(**{**vars(args), "preview": True}), "channel")
+        offer = self.base / "ordered.json"
+        offer.write_text(json.dumps(entry.record(ORDERED, False)))
+        self._reject_unproved_switch(SimpleNamespace(**{**vars(args), "record": offer, "version": ORDERED}),
+                                     "Preparation recovery requires")
+
+    def test_missing_birth_corrupt_archive_leaves_empty_directory_available_for_retry(self):
+        initial, destination, args = self._switch_with_missing_birth(stranded=True)
+        original = destination.lstat()
+        marker = os.getxattr(destination.parent, entry.obtain.PREPARATION)
+        before = entry.snapshot(self.root), entry.snapshot(initial)
+        release = entry.obtain.Release.select(json.loads(args.record.read_bytes()), args.version, args.preview)
+        archive = args.offline / release.archive
+        authentic = archive.read_bytes()
+        self.assertEqual(archive.with_suffix(".tar.sha256").read_bytes(),
+                         entry.build.checksum_bytes(archive, release.archive_sha256))
+
+        def assert_preserved():
+            self.assertTrue(os.path.samestat(original, destination.lstat()))
+            self.assertEqual(list(destination.iterdir()), [])
+            self.assertEqual(os.getxattr(destination.parent, entry.obtain.PREPARATION), marker)
+            self.assertFalse(os.path.lexists(initial.with_suffix(".switch")))
+            self.assertEqual((entry.snapshot(self.root), entry.snapshot(initial)), before)
+
+        archive.write_bytes(b"corrupt archive")
+        with (patch("builtins.input", return_value="use empty preparation") as decide,
+              self.assertRaisesRegex(entry.Refusal, "Archive SHA-256 mismatch")):
+            entry.obtain._run(args)
+        decide.assert_called_once()
+        self.assertIn("use empty preparation", decide.call_args.args[0])
+        self.assertEqual(destination.lstat().st_ctime_ns, original.st_ctime_ns)
+        assert_preserved()
+
+        archive.write_bytes(authentic)
+        with patch("builtins.input", side_effect=["use empty preparation", ""]) as decline:
+            self.assertEqual(entry.obtain._run(args), 1)
+        self.assertEqual(decline.call_count, 2)
+        self.assertIn("use empty preparation", decline.call_args_list[0].args[0])
+        self.assertIn("Type switch", decline.call_args_list[1].args[0])
+        assert_preserved()
+
+    def test_missing_birth_never_claims_an_occupied_or_replaced_directory(self):
+        initial, destination, args = self._switch_with_missing_birth(stranded=True)
+        marker = os.getxattr(destination.parent, entry.obtain.PREPARATION)
+        self.assertIsNone(json.loads(marker)["directory"])
+        before = entry.snapshot(self.root), entry.snapshot(initial)
+        original = destination.lstat()
+        parked = self.base / "prior-empty-directory"
+
+        def replace_during_review(prompt):
+            self.assertIn("use empty preparation", prompt)
+            destination.rename(parked)
+            destination.mkdir(mode=0o700)
+            return "use empty preparation"
+
+        with (patch.object(entry.obtain, "_prepare", side_effect=AssertionError("unexpected installation")),
+              patch.object(entry.obtain, "_transition", side_effect=AssertionError("unexpected transition"))):
+            # Normal switch approval is not a decision about an existing directory.
+            saved = entry.snapshot(self.storage)
+            with (patch("builtins.input", return_value="switch") as decide,
+                  self.assertRaisesRegex(entry.Refusal, "Unconfirmed preparation directory")):
+                entry.obtain._run(args)
+            decide.assert_called_once()
+            self.assertIn("use empty preparation", decide.call_args.args[0])
+            self.assertEqual(entry.snapshot(self.storage), saved)
+
+            owner_file = destination / "owner.txt"
+            owner_file.write_text("Keep this independent file.\n")
+            occupied = entry.snapshot(self.storage)
+            with (patch("builtins.input", return_value="use empty preparation"),
+                  self.assertRaisesRegex(entry.Refusal, "Unconfirmed preparation directory")):
+                entry.obtain._run(args)
+            self.assertEqual(entry.snapshot(self.storage), occupied)
+            self.assertEqual(os.getxattr(destination.parent, entry.obtain.PREPARATION), marker)
+            owner_file.unlink()
+
+            with (patch("builtins.input", side_effect=replace_during_review) as decide,
+                  self.assertRaisesRegex(entry.Refusal, "Unconfirmed preparation directory")):
+                entry.obtain._run(args)
+            decide.assert_called_once()
+        self.assertTrue(os.path.samestat(original, parked.lstat()))
+        self.assertFalse(os.path.samestat(original, destination.lstat()))
+        self.assertEqual(list(parked.iterdir()), [])
+        self.assertEqual(list(destination.iterdir()), [])
+        self.assertEqual(list(destination.parent.iterdir()), [destination])
+        self.assertEqual(os.getxattr(destination.parent, entry.obtain.PREPARATION), marker)
+        self.assertFalse(os.path.lexists(initial.with_suffix(".switch")))
+        self.assertEqual((entry.snapshot(self.root), entry.snapshot(initial)), before)
+
+    def test_missing_birth_lost_handle_before_target_pin_cannot_authorize_reuse(self):
+        initial, destination, args = self._switch_with_missing_birth(stranded=False)
+        before = entry.snapshot(self.root), entry.snapshot(initial)
+        self.assertIsNone(entry.obtain._directory(self.storage)[2])
+        with (patch.object(shutil.rmtree, "avoids_symlink_attacks", False),
+              patch.object(entry.obtain, "_prepare", side_effect=AssertionError("unsupported storage")),
+              self.assertRaisesRegex(entry.Refusal, "Preparation recovery requires")):
+            entry.obtain._run(args)
+        self.assertFalse(os.path.lexists(destination.parent))
+        self.assertFalse(os.path.lexists(initial.with_suffix(".switch")))
+        self.assertEqual((entry.snapshot(self.root), entry.snapshot(initial)), before)
+
+        with (patch("builtins.input", return_value="switch") as decide,
+              patch.object(entry.obtain, "_save_record", side_effect=KeyboardInterrupt) as publish,
+              self.assertRaises(KeyboardInterrupt)):
+            entry.obtain._run(args)
+        decide.assert_called_once()
+        self.assertIn("Type switch", decide.call_args.args[0])
+        publish.assert_called_once()
+        self.assertEqual(publish.call_args.args[0], destination)
+        self.assertEqual(publish.call_args.args[2], "pin.json")
+        self.assertIsNone(entry.obtain._directory(destination)[2])
+        self.assertEqual(entry.obtain._Choice.load(initial).preparing, args.version)
+        self.assertFalse(os.path.lexists(destination / "pin.json"))
+        self.assertEqual((entry.snapshot(self.root), entry.snapshot(initial)), before)
+        retained = entry.snapshot(self.storage)
+        with (patch("builtins.input", side_effect=AssertionError("lost directory handle")),
+              patch.object(entry.obtain, "_prepare", side_effect=AssertionError("unexpected installation")),
+              patch.object(entry.obtain, "_transition", side_effect=AssertionError("unexpected transition")),
+              self.assertRaisesRegex(entry.Refusal, "Unconfirmed preparation directory")):
+            entry.obtain._run(args)
+        self.assertEqual(entry.snapshot(self.storage), retained)
+        self.assertEqual((entry.snapshot(self.root), entry.snapshot(initial)), before)
+
+    def test_missing_birth_approved_old_empty_directory_resumes_from_verified_pin(self):
+        initial, destination, args = self._switch_with_missing_birth(stranded=True)
+        original = destination.lstat()
+        marker = os.getxattr(destination.parent, entry.obtain.PREPARATION)
+        note = self.root / "recipient-note.txt"
+        note.write_text("Keep this local edit.\n")
+        retained = {p: entry.obtain.read(p) for p in (note, self.root / ".git/index", initial / "selection.json")}
+        before = entry.snapshot(self.root), entry.snapshot(initial)
+        # Permission to use an existing empty directory does not authorize activation.
+        with patch("builtins.input", side_effect=["use empty preparation", ""]) as decline:
+            self.assertEqual(entry.obtain._run(args), 1)
+        self.assertEqual(decline.call_count, 2)
+        self.assertTrue(os.path.samestat(original, destination.lstat()))
+        self.assertEqual(list(destination.iterdir()), [])
+        self.assertEqual(os.getxattr(destination.parent, entry.obtain.PREPARATION), marker)
+        self.assertFalse(os.path.lexists(initial.with_suffix(".switch")))
+        self.assertEqual((entry.snapshot(self.root), entry.snapshot(initial)), before)
+
+        publish = entry.obtain._save_record
+
+        def stop_after_pin(home, fd, name, data):
+            self.assertEqual((home, name), (destination, "pin.json"))
+            publish(home, fd, name, data)
+            raise KeyboardInterrupt
+
+        with (patch("builtins.input", side_effect=["use empty preparation", "switch"]) as decide,
+              patch.object(entry.obtain, "_save_record", side_effect=stop_after_pin) as save,
+              self.assertRaises(KeyboardInterrupt)):
+            entry.obtain._run(args)
+        save.assert_called_once()
+        self.assertEqual(decide.call_count, 2)
+        self.assertIn("use empty preparation", decide.call_args_list[0].args[0])
+        self.assertIn("Type switch", decide.call_args_list[1].args[0])
+        self.assertTrue(os.path.samestat(original, destination.lstat()))
+        self.assertEqual((entry.snapshot(self.root), entry.snapshot(initial)), before)
+        self.assertEqual(entry.obtain._Choice.load(initial).preparing, args.version)
+        self.assertEqual(os.getxattr(destination.parent, entry.obtain.PREPARATION), marker)
+        pin = entry.obtain.read(destination / "pin.json")
+        self.assertIsNotNone(pin)
+        self.assertEqual(entry.obtain._record(destination, "pin.json")["release"]["version"], args.version)
+
+        with (patch("builtins.input", return_value="switch") as decide,
+              patch.object(entry.obtain, "_prepare", side_effect=AssertionError("unexpected reinstallation")),
+              patch.object(entry.obtain, "_save_record", side_effect=AssertionError("unexpected second pin"))):
+            self.assertEqual(entry.obtain._run(args), 0)
+        decide.assert_called_once()
+        self.assertIn("Type switch", decide.call_args.args[0])
+        active = entry.obtain._Choice.load(initial)
+        self.assertEqual(active.active, args.version)
+        self.assertTrue(os.path.samestat(original, destination.lstat()))
+        self.assertEqual(active.pins, {"initial": entry.obtain._pin_identity(initial),
+                                      args.version: entry.obtain._pin_identity(destination)})
+        self.assertIsNone(active.staging)
+        self.assertIsNone(active.pending)
+        self.assertIsNone(active.preparing)
+        self.assertTrue(entry.obtain.same_file(pin, entry.obtain.read(destination / "pin.json")))
+        self.assertEqual(entry.snapshot(initial), before[1])
+        for path, saved in retained.items():
+            self.assertTrue(entry.obtain.same_file(saved, entry.obtain.read(path)))
+        self.assertEqual((initial / "selection.json").read_bytes(), (destination / "selection.json").read_bytes())
+        journal = json.loads((self.root / ".git/graphvon/adoption/state.json").read_bytes())
+        self.assertNotIn("release_change", journal)
+        self.assertEqual(set(journal["items"]), {"license", "method", "profile", *entry.obtain.EVENTS})
+        manifest = entry.build.sha256((destination / "bundle/manifest.json").read_bytes())
+        for row in journal["items"].values():
+            self.assertEqual(row["release"], manifest)
+            self.assertEqual(row["version"], args.version)
+            self.assertEqual(row["phase"], "installed")
+        for event in entry.obtain.EVENTS:
+            self.assertIn(str(destination / "venv/bin/python"), (self.root / ".git/hooks" / event).read_text())
+        self.assertIn("pre-commit: passed", self.git(self.root, "hook", "run", "pre-commit").stderr)
+        message = self.base / "message"
+        message.write_text("Check both roles after activation\n")
+        self.assertIn("commit-msg: passed", self.git(self.root, "hook", "run", "commit-msg", "--", message).stderr)
+
+
 @unittest.skipUnless(os.environ.get("GRAPHVON_TEST_052_ARCHIVE"), "Supply the original 0.5.2 archive")
 class Ordered052Tests(_OrderedRoundTrip, _ObtainFixtures):
     previous = "0.5.2"
@@ -1188,13 +1900,13 @@ class Ordered050Tests(_OrderedRoundTrip, _ObtainFixtures):
         result = self.switch(*target, *takeover)
         reports = [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
         plan, = [report["plan"] for report in reports if "plan" in report]
-        self.assertEqual(plan["migration_path"], ["0.5.0", "0.5.1", "0.5.2", "0.6.0", "0.6.1"])
+        self.assertEqual(plan["migration_path"], ["0.5.0", "0.5.1", "0.5.2", "0.6.0", "0.6.1", "0.6.2"])
         current = json.loads(original_profile.read_bytes())
         self.assertEqual({key: current[key] for key in fields}, expected)
         self.assertEqual(set(current["handlers"]), {"pre-commit", "commit-msg"})
         self.assertEqual(kept, (method.read_bytes(), selection.read_bytes(), entry.snapshot(manual)))
         target_python = Path(reports[-1]["python"])
-        self.assertEqual(reports[-1]["release"]["version"], "0.6.1")
+        self.assertEqual(reports[-1]["release"]["version"], "0.6.2")
         self.assertEqual(set(self.storage.rglob("venv")), {target_python.parent.parent})
         for name in ("pre-commit", "commit-msg"):
             hook = self.root / ".git/hooks" / name

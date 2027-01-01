@@ -124,7 +124,7 @@ def observed(path):
 
 
 class MigrationTests(unittest.TestCase):
-    versions = ("0.3.0", "0.4.0", "0.4.1", "0.5.0", "0.5.1", "0.5.2", "0.6.0", "0.6.1")
+    versions = ("0.3.0", "0.4.0", "0.4.1", "0.5.0", "0.5.1", "0.5.2", "0.6.0", "0.6.1", "0.6.2")
 
     def setUp(self):
         from graphvon import transition
@@ -151,13 +151,43 @@ class MigrationTests(unittest.TestCase):
         with self.assertRaisesRegex(t.Refusal, "Unknown"):
             t._migration_path("0.2.0", "0.6.1")
 
+    def test_reviewed_editions_keep_one_state_and_change_the_exact_supply(self):
+        t = self.module
+        versions = ("0.6.2a1", "0.6.2b1", "0.6.2rc1", "0.6.2")
+        # Local test records only. Released origins must have their own verified manifests.
+        origins = {name: t._Published(hashlib.sha256(name.encode()).hexdigest(), True)
+                   for name in versions[:-1]}
+        with patch.dict(t._DIRECT, origins):
+            for index, version in enumerate(versions):
+                incoming = t._migration_path("0.6.1", version)
+                self.assertEqual([c.version for c in incoming], ["0.6.1", "0.6.2"])
+                self.assertEqual(t._migration_path(version, "0.6.1"), incoming[::-1])
+                self.assertEqual(t._migration_path(version, version), ())
+                for other in versions[index + 1:]:
+                    with self.subTest(source=version, target=other):
+                        self.assertFalse(t._ordered_reverse(version, other))
+                        self.assertTrue(t._ordered_reverse(other, version))
+                        for pair in ((version, other), (other, version)):
+                            path = t._migration_path(*pair)
+                            self.assertEqual([c.version for c in path], ["0.6.2"])
+                            self.assertEqual(t._migrate(path, self.entries, self.selection), self.entries)
+            with self.assertRaises(t.Refusal):
+                t._migration_path("0.6.2rc2", "0.6.2")
+            with patch.dict(t._DIRECT, {"0.6.2a1": replace(origins["0.6.2a1"], preview=False)}):
+                with self.assertRaises(t.Refusal):
+                    t._migration_path("0.6.2a1", "0.6.2rc1")
+        with patch.dict(t._DIRECT, clear=False):
+            t._DIRECT.pop("0.6.2a1", None)
+            with self.assertRaises(t.Refusal):
+                t._migration_path("0.6.2a1", "0.6.2")
+
     def test_missing_late_step_prevents_even_the_first_conversion(self):
         t = self.module
         steps = list(t._CONTRACTS)
         steps[1] = replace(steps[1], forward=lambda state: self.fail("ran first step"))
         steps[-1] = replace(steps[-1], forward=None)
         with patch.object(t, "_CONTRACTS", tuple(steps)):
-            for start, end in (("0.3.0", "0.6.1"), ("0.6.1", "0.3.0")):
+            for start, end in (("0.3.0", "0.6.2"), ("0.6.2", "0.3.0")):
                 with self.assertRaisesRegex(t.Refusal, "Missing migration"):
                     t._migrate(t._migration_path(start, end), self.entries, self.selection)
 
@@ -195,10 +225,10 @@ class MigrationTests(unittest.TestCase):
             if method.dependencies != {"method_source": method.supplied["sha256"]}:
                 raise t.Refusal("Missing method source binding.")
 
-        step = t._Contract("0.6.1", "0.6.2", require_source, upgrade, restore)
+        step = t._Contract("0.6.2", "0.6.3", require_source, upgrade, restore)
         with (patch.object(t, "_CONTRACTS", (*t._CONTRACTS, step)),
-              patch.dict(t._DIRECT, {"0.6.1": t._Published("d" * 64, False)})):
-            path = t._migration_path("0.3.0", "0.6.2")
+              patch.dict(t._DIRECT, {"0.6.2": t._Published("d" * 64, False)})):
+            path = t._migration_path("0.3.0", "0.6.3")
             result = t._migrate(path, self.entries, self.selection)
             self.assertEqual(result["method"].dependencies, {"method_source": "a" * 64})
             self.assertEqual(self.entries["method"].dependencies, {})

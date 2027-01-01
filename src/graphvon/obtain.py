@@ -50,11 +50,11 @@ from graphvon.transition import (
     DIRECT_050, DIRECT_051, Installation as TransitionInstallation, Transition, _DIRECT,
     _PREVIEWS_FOR_060, _MATERIAL_MANIFEST, _SharedTransfer, _check_monitor, _confirmed,
     _migrate, _migration_path, _ordered_clients, _reader_access, _reverse_transition,
+    VERSION as VERSION, _ordered_channel, _ordered_reverse, _version, _version_key,
 )
 
 
 REPOSITORY = "YuriyKrasilnikov/graphvon-kit"
-VERSION = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
 GIT_ONLY = {"version": 1, "templates": {}, "skills": {}, "codex": False}
 SUPPLY = {"venv", "bundle", "selection.json"}
 RETIREMENT = "user.graphvon.retirement"
@@ -97,20 +97,6 @@ def _github(resource: str, *options: str) -> bytes:
         raise Refusal("Release service unavailable. Check gh access or use verified offline inputs.") from error
 
 
-def _version(tag: object, preview: bool) -> str:
-    suffix = r"(?:(?:a|b|rc)(?:0|[1-9][0-9]*))?" if preview else ""
-    if not isinstance(tag, str) or not re.fullmatch("v" + VERSION + suffix, tag):
-        raise Refusal("Unknown release tag or incompatible channel.")
-    return tag[1:]
-
-
-def _version_key(version: str) -> tuple[int, ...]:
-    """Order validated tags numerically, with a, b and rc before the plain version."""
-    base, *suffix = re.split("(a|b|rc)", version)
-    stage, number = suffix or ("", "0")
-    return (*map(int, base.split(".")), ("a", "b", "rc", "").index(stage), int(number))
-
-
 def _identity(record: dict) -> tuple[str, bool]:
     if (not isinstance(record, dict) or record.get("draft") is not False
             or type(record.get("prerelease")) is not bool or not isinstance(record.get("html_url"), str)):
@@ -121,7 +107,17 @@ def _identity(record: dict) -> tuple[str, bool]:
     if (url.scheme != "https" or url.netloc != "github.com" or url.query or url.fragment
             or url.path.lower() != f"/{REPOSITORY.lower()}/releases/tag/v{version}"):
         raise Refusal("Unknown release repository or tag.")
+    _check_channel(version, preview)
     return version, preview
+
+
+def _check_channel(version: str, preview: bool) -> None:
+    """Match the reviewed channel even for older releases with numeric preview tags."""
+    published = _DIRECT.get(version)
+    if published is not None and preview is not published.preview:
+        raise Refusal("Release channel differs from the reviewed publication.")
+    if version in _ordered_clients() and not _ordered_channel(version, preview):
+        raise Refusal("Release channel differs from the reviewed ordered client.")
 
 
 class EmptyChannel(Refusal):
@@ -201,7 +197,14 @@ class Release:
     def wheel(self) -> str:
         return f"graphvon-{self.version}-py3-none-any.whl"
 
+    def check_channel(self) -> None:
+        # Numeric historical previews remain readable. Do not infer their
+        # channel from the absence of a suffix in a stored choice key.
+        _version("v" + self.version, self.preview)
+        _check_channel(self.version, self.preview)
+
     def obtain(self, assets: list, offline: Path | None) -> bytes:
+        self.check_channel()
         def asset(name: str) -> bytes:
             if offline:
                 return _bytes(offline / name)
@@ -215,7 +218,9 @@ class Release:
         return asset(self.archive)
 
     def unpack(self, data: bytes, folder: Path, reuse: bool = False, *,
+               before_write: Callable[[], None] | None = None,
                prepared: Callable[[], None] | None = None) -> Bundle:
+        self.check_channel()
         if digest(data) != self.archive_sha256:
             raise Refusal("Archive SHA-256 mismatch.")
         expected = {}
@@ -229,6 +234,8 @@ class Release:
                 expected[name] = File(archive.extractfile(member).read(), mode)
         missing_parents(folder / "manifest.json")
         if not reuse or not folder.exists():
+            if before_write is not None:
+                before_write()
             for name, file in expected.items():
                 path = folder / name
                 path.parent.mkdir(parents=True, exist_ok=True)
@@ -346,7 +353,11 @@ def _install(home: Path, bundle: Bundle, offline: Path | None, cache: Path,
         common = ["--no-config", "--no-python-downloads"]
         if offline:
             common.append("--offline")
+        if pending.live:
+            pending.live.check()
         subprocess.run(["uv", *args, *common], cwd=home, env=env, check=True, timeout=180)
+        if pending.live:
+            pending.live.check()
 
     venv = home / "venv"
     if venv.exists() or venv.is_symlink():
@@ -536,6 +547,113 @@ def _selection_proof(value: object) -> bool:
             and (value[1] is None or is_digest(value[1])))
 
 
+_PREPARATION_EDITIONS = ("0.6.2a1", "0.6.2b1", "0.6.2rc1", "0.6.2")
+
+
+def _live_preparation_release(origin: Release | None, release: Release, trusted: File | None) -> bool:
+    """A newly prepared directory without birth time needs a separately trusted target."""
+    if trusted is None:
+        return False
+    if release.version == "0.6.1":
+        return release.preview is False
+    # Only a forward migration verified against the actual published source
+    # can extend the first stable route. A shared data format is insufficient.
+    return (origin is not None and origin.version in _DIRECT
+            and origin.version in ("0.6.1", *_PREPARATION_EDITIONS) and release.version in _PREPARATION_EDITIONS
+            and _version_key(origin.version) < _version_key(release.version)
+            and _ordered_channel(origin.version, origin.preview)
+            and _ordered_channel(release.version, release.preview)
+            and Release.select(parse_json(trusted.data.decode()), release.version, release.preview) == release)
+
+
+def _preparation_storage(destination: Path, *, live_release: bool) -> None:
+    """Inspect the nearest actual storage before creating a reference or staging anything."""
+    missing = missing_parents(destination / "pin.json")
+    folder = missing[0].parent if missing else destination
+    if _directory_birth(folder) is not None:
+        return
+    if (not live_release
+            or not shutil.rmtree.avoids_symlink_attacks
+            or not {os.open, os.mkdir, os.rmdir, os.unlink} <= os.supports_dir_fd):
+        raise Refusal("Preparation recovery requires directory creation identity on this filesystem. "
+                      "Use descriptor-capable storage and a trusted --record for stable 0.6.1 "
+                      "or a reviewed forward upgrade from 0.6.1 or a published 0.6.2 preview.")
+    fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        if not os.path.samestat(os.fstat(fd), folder.lstat()):
+            raise Refusal("Preparation storage changed. Restore the original installation.")
+        os.listdir(fd)
+        os.listxattr(fd)
+        try:
+            os.getxattr(fd, PREPARATION)
+        except OSError as error:
+            if error.errno != errno.ENODATA:
+                raise Refusal("Preparation storage needs descriptor-bound user attributes.") from error
+        if not os.path.samestat(os.fstat(fd), folder.lstat()):
+            raise Refusal("Preparation storage changed during inspection.")
+    finally:
+        os.close(fd)
+
+
+@dataclass(frozen=True)
+class _LivePreparation:
+    """Directories held by this operation only. No claim survives a closed descriptor."""
+
+    path: Path
+    parent: int
+    child: int
+    outer: os.stat_result
+    initial: os.stat_result
+    marker: bytes
+    borrowed: bool
+
+    def check(self, *, empty: bool = False) -> None:
+        for fd, path, original in ((self.parent, self.path.parent, self.outer),
+                                   (self.child, self.path, self.initial)):
+            current = os.fstat(fd)
+            if (not os.path.samestat(current, original) or not os.path.samestat(current, path.lstat())
+                    or current.st_uid != os.geteuid() or current.st_gid != original.st_gid
+                    or current.st_mode != original.st_mode or not stat.S_ISDIR(current.st_mode)
+                    or stat.S_IMODE(current.st_mode) != 0o700
+                    or empty and current.st_ctime_ns != original.st_ctime_ns):
+                raise Refusal("Unconfirmed preparation directory. Preserve both original directories.")
+        if (os.getxattr(self.parent, PREPARATION) != self.marker or os.listxattr(self.child)
+                or empty and os.listdir(self.child)):
+            raise Refusal("Unconfirmed preparation directory. Preserve the marker and any existing contents.")
+
+    def clear(self, pending: Preparation) -> None:
+        """Use the verified in-process inventory only. Never remove a borrowed directory."""
+        self.check()
+        pending.check()
+        names = set(os.listdir(self.child))
+        if names:
+            entries = _inventory(self.child)
+            expected = pending.seal or pending.cleanup_seal
+            if (not expected or names - SUPPLY or not shutil.rmtree.avoids_symlink_attacks
+                    or _seal(self.path, partial=pending.seal is None) != expected):
+                raise Refusal("Unconfirmed preparation contents retained. Review the original installation.")
+            # Unlink only previously verified entries, relative to the held
+            # directory. Never recursively remove the preparation root.
+            for name in sorted(names):
+                self.check()
+                if _inventory(self.child) != entries:
+                    raise Refusal("The preparation changed during cleanup. Keep its remaining contents.")
+                if name == "selection.json":
+                    if pending.selection is None or not same_file(pending.selection, read(self.path / name)):
+                        raise Refusal("Prepared selection changed. Preserve the remaining files.")
+                    os.unlink(name, dir_fd=self.child)
+                else:
+                    shutil.rmtree(name, dir_fd=self.child)
+                entries = {key: row for key, row in entries.items() if key != name and not key.startswith(name + "/")}
+        self.check()
+        if os.listdir(self.child):
+            raise Refusal("The preparation has additional files. Keep them for their owner.")
+        os.fsync(self.child)
+        if not self.borrowed:
+            os.rmdir(self.path.name, dir_fd=self.parent)
+            os.fsync(self.parent)
+
+
 @dataclass
 class Preparation:
     """Hold the new directory open across the operator's decision."""
@@ -545,8 +663,11 @@ class Preparation:
     seal: str | None = None
     cleanup_seal: str | None = None
     selection: File | None = None
+    live: _LivePreparation | None = None
 
     def check(self) -> None:
+        if self.live:
+            self.live.check()
         try:
             _private(self.home)
             if (not os.path.samestat(os.fstat(self.descriptor), self.home.lstat())
@@ -559,6 +680,8 @@ class Preparation:
             raise Refusal("Private preparation changed. Preserve all names and reconcile ownership.") from error
 
     def discard(self) -> None:
+        if self.live:
+            raise Refusal("Keep a descriptor-bound preparation with its original switch.")
         self.check()
         if self.seal is None:
             if any(self.home.iterdir()):
@@ -863,7 +986,15 @@ def _prepare(args, pending: Preparation, record: dict | None, selection: bytes,
             raise Refusal("Preparation changed before validation. Preserve its contents before retrying.")
         pending.cleanup_seal = _seal(home, partial=True)
 
-    bundle = release.unpack(data, home / "bundle", resume, prepared=prepared)
+    def before_write() -> None:
+        if pending.live:
+            # Leave the directory untouched until the archive passes validation.
+            # Any new occupant during retrieval or validation invalidates the attempt.
+            pending.live.check(empty=True)
+            os.mkdir("bundle", mode=0o700, dir_fd=pending.descriptor)
+            pending.live.check()
+
+    bundle = release.unpack(data, home / "bundle", resume, before_write=before_write, prepared=prepared)
     if profile is None:
         pending.selection = _change(path, None, File(selection, 0o600), location="Prepared selection",
                                     record=record_selection)
@@ -1222,9 +1353,29 @@ def _installation_scope(home: Path) -> str:
     return home.name if is_digest(home.name) else home.parent.name.removesuffix(".versions")
 
 
-def _unused(checkout: Checkout | None, home: Path, codex_settings: Path | None = None) -> None:
+def _consumer_reference(data: bytes, home: Path, preparing_from: Path | None, *, literal: bool = False) -> bool:
+    """Only a proven active sibling can disambiguate a new target from its longer name."""
+    name = os.fsencode(home)
+    if name not in data:
+        return False
+    if (preparing_from is None or preparing_from == home or preparing_from.parent != home.parent
+            or b"/.." in data or b"/./" in data):
+        return True
+    # Inspect every occurrence. Never discard a whole line, argument list
+    # or registration just because one of its paths is the current supply.
+    sibling = re.escape(os.fsencode(preparing_from))
+    if literal:
+        # A single argv item, cwd or exe. Unknown spellings stay in use.
+        return data.count(name) != 1 or not re.fullmatch(sibling + rb"(?:/[A-Za-z0-9_@+.,-]+)*", data)
+    # Recognize complete, unambiguous absolute paths in JSON and launchers.
+    token = re.compile(rb"""(?<![^\t\r\n "'=])""" + sibling
+                       + rb"""(?:/[A-Za-z0-9_@+.,-]+)*(?=[\t\r\n "']|\Z)""")
+    return any(not token.match(data, hit.start()) for hit in re.finditer(re.escape(name), data))
+
+
+def _unused(checkout: Checkout | None, home: Path, codex_settings: Path | None = None, *,
+            preparing_from: Path | None = None) -> None:
     """Disprove retirement on observed consumers; approval still covers quiescence."""
-    names = [os.fsencode(home)]
     paths = {Path(os.environ.get("CODEX_HOME", Path.home() / ".codex")) / "hooks.json"}
     if checkout is None:
         from graphvon.installation import _configuration
@@ -1254,7 +1405,7 @@ def _unused(checkout: Checkout | None, home: Path, codex_settings: Path | None =
             paths.update(path for path in hooks.iterdir() if os.access(path, os.X_OK))
     for path in paths:
         file = read(path)
-        if file and any(name in file.data for name in names):
+        if file and _consumer_reference(file.data, home, preparing_from):
             raise Refusal(f"Another registration at {path} refers to the installation. Transfer it first.")
     proc = Path("/proc")
     if not proc.is_dir():
@@ -1267,7 +1418,8 @@ def _unused(checkout: Checkout | None, home: Path, codex_settings: Path | None =
                 continue
             command = (process / "cmdline").read_bytes()
             locations = [os.fsencode(os.readlink(process / key)) for key in ("cwd", "exe")]
-            if any(name in command or any(name in location for location in locations) for name in names):
+            if any(_consumer_reference(value, home, preparing_from, literal=True)
+                   for value in (*command.split(b"\0"), *locations)):
                 raise Refusal("A running consumer still uses this installation. Keep it and retry after it exits.")
         except (FileNotFoundError, ProcessLookupError):
             continue
@@ -1485,7 +1637,7 @@ def _supply(home: Path, fd: int, *, switching: bool = False) -> tuple[Installati
     if (type(release.preview) is not bool or not isinstance(release.version, str)
             or not is_digest(release.archive_sha256) or not is_digest(release.wheel_sha256)):
         raise Refusal("Invalid release identity. Inspect the original pin and trusted release record.")
-    _version("v" + release.version, release.preview)
+    release.check_channel()
     if switching and installed.manual is None:
         package, = (installed.python.parent.parent / "lib").glob("python*/site-packages/graphvon")
         _reader_access(package, release.version)
@@ -1638,7 +1790,7 @@ class _Choice:
                     or not is_digest(data["directory"][2])))):
             raise Refusal("Unconfirmed preparation identity. Preserve its directory and resolve ownership.")
         release = Release(**data["release"])
-        _version("v" + release.version, release.preview)
+        release.check_channel()
         return data
 
     def stage(self, data: dict | None) -> _Choice:
@@ -1960,7 +2112,7 @@ class _MaterialSwitch:
     requirements: Path
     settings: Path | None
     exclusion: str
-    check_supplies: Callable[[], None]
+    check_supplies: Callable[[], Preparation | None]
 
     def check(self, checkout: Checkout, source: TransitionInstallation, target: TransitionInstallation,
               profile: Path, *, writing: bool = False) -> str:
@@ -1968,7 +2120,7 @@ class _MaterialSwitch:
         # would mistake the current writer's own staged file for a conflict.
         # Transition owns that check. Obtain owns the exact supply locks,
         # preparation, pins, user inputs and the unclaimed notice location.
-        self.check_supplies()
+        held = self.check_supplies()
         initial = Path.home() / ".local/share/graphvon/releases" / _scope(checkout)
         choice = _Choice.load(initial)
         if (checkout != self.checkout or checkout.configured or checkout.shared
@@ -2024,6 +2176,21 @@ class _MaterialSwitch:
                     raise Refusal("Complete the approved switch receipt before writing the method journal.")
         elif writing:
             raise Refusal("The approved pending source and target pins are required before a journal change.")
+        elif held is not None:
+            # Only this preview has the original open directories. The null
+            # fields on disk cannot resume a preparation or admit a writer.
+            live = held.live
+            if (choice.preparing or self.key == "initial" or self.key in choice.pins or target_pin
+                    or staged != {"scope": choice.scope, "source": origin, "release": asdict(self.target.release),
+                                  "directory": None, "seal": None}
+                    or live is None or live.path != held.home or held.home != self.target.home
+                    or live.child != held.descriptor or held.descriptor != self.target.descriptor
+                    or held.seal != self.target.seal or held.selection is None
+                    or not same_file(held.selection, read(self.target.home / "selection.json"))):
+                raise Refusal("The live preparation does not match the reviewed method transfer.")
+            # check_supplies already checked the sealed inventory and both
+            # providers. Recheck the held directories and their original marker.
+            live.check()
         elif staged:
             if (choice.preparing or self.key == "initial" or self.key in choice.pins or target_pin
                     or "discard" in staged or staged["source"] != origin
@@ -2109,11 +2276,12 @@ def _transition(source: Installation, target: Installation, plan: dict | None = 
     previous, client = (target, source) if reverse else (source, target)
     prior = destination if reverse else original
     if path:
-        if (reverse != (path[0].previous == path[1].version) or client.release.preview
+        if (reverse != _ordered_reverse(source.release.version, target.release.version)
+                or not _ordered_channel(client.release.version, client.release.preview)
                 or not _published_supply(previous.release, Bundle(previous.bundle))
                 or (client.release.version in _DIRECT
                     and not _published_supply(client.release, Bundle(client.bundle)))):
-            raise Refusal("Use the verified original release and the selected stable migration client.")
+            raise Refusal("Use the verified original release and the selected ordered migration client.")
     elif prior in _PREVIEWS_FOR_060 and client.release.version != "0.6.0":
         raise Refusal(f"Use the verified 0.6.0 client for the published {_PREVIEWS_FOR_060[prior]} installation.")
     if material_switch is not None:
@@ -2899,16 +3067,21 @@ def _switch_target(args, choice: _Choice, active: Release) -> tuple[Release, dic
 
 
 def _check_migration(checkout: Checkout, source: Installation, target: Release, selection: Selection,
-                     *, pending: bool = False) -> None:
-    """Check the entire path before preparing a manual reference or target."""
+                     *, pending: bool = False) -> Release | None:
+    """Check the entire path and identify the published origin of a forward migration."""
     path = _migration_path(source.release.version, target.version)
     if not path:
-        return
-    reverse = path[0].previous == path[1].version
+        return None
+    published = _DIRECT.get(target.version)
+    if (target.version in _PREPARATION_EDITIONS and published is not None
+            and published.archive is not None and published.archive != target.archive_sha256):
+        raise Refusal("Target archive differs from the reviewed publication. Restore the trusted target record.")
+    reverse = _ordered_reverse(source.release.version, target.version)
     prior, client = (target, source.release) if reverse else (source.release, target)
-    if (client.preview or prior.preview is not _DIRECT[prior.version].preview
+    if (not _ordered_channel(client.version, client.preview)
+            or prior.preview is not _DIRECT[prior.version].preview
             or (source.release.version in _DIRECT and not _published_supply(source.release, Bundle(source.bundle)))):
-        raise Refusal("Restore the published original kit and select the stable migration client.")
+        raise Refusal("Restore the published original kit and select the ordered migration client.")
     journal = Journal(checkout.root, checkout.git_dir, recover_release=True)
     if journal.legacy:
         raise Refusal("Recover the original version 2 installation before migration.")
@@ -2921,6 +3094,7 @@ def _check_migration(checkout: Checkout, source: Installation, target: Release, 
     else:
         _migrate(path, journal.entries, selection)
     journal.check_current()
+    return None if reverse else source.release
 
 
 def _handler_requirements(args, checkout: Checkout, selected: Selection) -> Path | None:
@@ -3037,7 +3211,18 @@ def _switch(args, checkout: Checkout, choice: _Choice, initial_fd: int, *,
             raise Refusal("Finish the pending --switch with its original target and record before returning.")
         if recovering and not choice.pending and key != active:
             raise Refusal("Finish the recorded project upgrade with the same target before switching again.")
-        _check_migration(checkout, retained, release, selected, pending=choice.pending is not None)
+        origin = _check_migration(checkout, retained, release, selected, pending=choice.pending is not None)
+        live_release = key != "initial" and _live_preparation_release(origin, release, trusted)
+        preparing_from = None
+        if (live_release and origin is not None and origin.preview and not release.preview
+                and active == origin.version and active in choice.pins
+                and active in _PREPARATION_EDITIONS and key in _PREPARATION_EDITIONS
+                and current.parent == choice.folder and retained.manual is None
+                and key not in choice.pins and not choice.preparing and choice.staging is None):
+            # The actual source is locked, published and checked against the
+            # active pin. Detect real users before creating even a null marker.
+            preparing_from = current
+            _unused(checkout, choice.home(key), settings_path, preparing_from=preparing_from)
         if key == active:
             if requirements and selected.handlers and release == retained.release:
                 _verify_project_handlers(checkout, selected, requirements, retained)
@@ -3107,6 +3292,8 @@ def _switch(args, checkout: Checkout, choice: _Choice, initial_fd: int, *,
             return 0
 
     destination = choice.home(key)
+    prior_stage = choice.staging
+    live = None
 
     def discard(pending: Preparation) -> None:
         nonlocal choice
@@ -3117,11 +3304,20 @@ def _switch(args, checkout: Checkout, choice: _Choice, initial_fd: int, *,
             return
         choice.check()
         controls()
-        if list(_directory(destination)) != choice.staging["directory"]:
+        if pending.live:
+            pending.live.check()
+        elif list(_directory(destination)) != choice.staging["directory"]:
             raise Refusal("Preparation directory was replaced. Preserve it and consult its owner.")
-        _unused(checkout, destination, settings_path)
+        if preparing_from is not None:
+            # Only discard this attempt's fresh preparation while the same
+            # active sibling is still locked. Retirement never gets this exception.
+            choice.check_pin(active)
+            if (_supply(current, source.descriptor)[0] != source
+                    or not same_file(source_pin, read(current / "pin.json"))):
+                raise Refusal("Active installation changed. Preserve the preparation and check both releases.")
+        _unused(checkout, destination, settings_path, preparing_from=preparing_from)
         if (_marker(pending.descriptor) is not None
-                or any((file := read(path)) and os.fsencode(destination) in file.data
+                or any((file := read(path)) and _consumer_reference(file.data, destination, preparing_from)
                        for path in checkout.slots.values())):
             raise Refusal("The preparation may be in use. Keep it and reconcile its consumers.")
         pending.check()
@@ -3135,6 +3331,21 @@ def _switch(args, checkout: Checkout, choice: _Choice, initial_fd: int, *,
         if pending.seal is None and (pending.cleanup_seal != evidence
                                      and (pending.cleanup_seal is not None or any(destination.iterdir()))):
             raise Refusal("Unconfirmed preparation contents retained. Preserve the changed inventory.")
+        if pending.live:
+            pending.live.clear(pending)
+            if pending.live.borrowed or prior_stage is not None:
+                # Preserve the original null/null marker and manual reference.
+                choice.check()
+                return
+            if choice.saved or choice.receipt:
+                choice = choice.stage(None)
+            else:
+                choice.check()
+                _prune(choice.folder, pending.live.outer)
+                if choice.folder.exists() or choice.folder.is_symlink():
+                    raise Refusal("Unconfirmed contents after live preparation. Preserve the original directory.")
+                choice = replace(choice, staging=None)
+            return
         if "discard" not in choice.staging:
             choice = choice.stage({**choice.staging, "discard": evidence})
         elif choice.staging["discard"] != evidence:
@@ -3158,6 +3369,8 @@ def _switch(args, checkout: Checkout, choice: _Choice, initial_fd: int, *,
             choice = choice.discarded()
 
     if key != "initial" and key not in choice.pins:
+        if not choice.preparing:
+            _preparation_storage(destination, live_release=live_release)
         print(canonical_json({"preparation": {
             "owner_uid": os.geteuid(), "directory": str(destination),
             "lifetime": "Temporary until approved. Keep interrupted work for the same --switch. "
@@ -3169,6 +3382,11 @@ def _switch(args, checkout: Checkout, choice: _Choice, initial_fd: int, *,
             cleanup.callback(_prune, choice.folder, choice.folder.lstat())
         folder = _directory(choice.folder)
         fresh = key != "initial" and key not in choice.pins and not choice.preparing
+        observed = None
+        borrowed = False
+        # A null creation proof never authorizes re-entry by itself.
+        untouched = {"scope": choice.scope, "source": pin, "release": asdict(release),
+                     "directory": None, "seal": None}
         if fresh:
             if choice.staging is None:
                 choice = choice.stage({"source": pin, "release": asdict(release),
@@ -3178,13 +3396,25 @@ def _switch(args, checkout: Checkout, choice: _Choice, initial_fd: int, *,
             elif (choice.staging["source"] != pin or choice.staging["release"] != asdict(release)):
                 raise Refusal("Conflicting unfinished preparation. Repeat the original release request.")
             if choice.staging["directory"] is None:
-                if destination.exists() or destination.is_symlink():
-                    raise Refusal("Unconfirmed preparation directory. Preserve the unknown contents with their owner.")
-                destination.mkdir(mode=0o700)
+                borrowed = destination.exists() or destination.is_symlink()
+                if borrowed:
+                    if (not live_release or prior_stage != untouched or destination.is_symlink()
+                            or choice.pending or choice.preparing or choice.saved or choice.receipt
+                            or choice.active != "initial" or choice.pins or read(original.with_suffix(".upgrade"))
+                            or not destination.is_dir() or _directory(destination)[2] is not None):
+                        raise Refusal("Unconfirmed preparation directory. Preserve the unknown contents with their owner.")
+                else:
+                    destination.mkdir(mode=0o700)
+                observed = destination.lstat()
                 directory = _directory(destination)
                 if directory[2] is None:
-                    raise Refusal("Preparation recovery requires directory creation identity on this filesystem.")
-                choice = choice.stage({**choice.staging, "directory": list(directory)})
+                    if not live_release or choice.staging != untouched:
+                        raise Refusal("Preparation recovery requires directory creation identity on this filesystem.")
+                else:
+                    if borrowed:
+                        raise Refusal("Unconfirmed preparation directory. Preserve the existing directory.")
+                    choice = choice.stage({**choice.staging, "directory": list(directory)})
+                    observed = None
             elif not destination.exists() and not destination.is_symlink():
                 raise Refusal("Preparation directory missing without cleanup evidence. Restore the original directory.")
             elif list(_directory(destination)) != choice.staging["directory"]:
@@ -3193,11 +3423,73 @@ def _switch(args, checkout: Checkout, choice: _Choice, initial_fd: int, *,
         for name in sorted({active, key} - {"initial"}):
             descriptors[name] = _hold(choice.home(name), handles, exclusive=True)
         source = replace(retained, descriptor=descriptors[active])
+        if observed is not None:
+            parent = _hold(choice.folder, handles, exclusive=True)
+            child = descriptors[key]
+            if (_directory(choice.folder) != folder or _directory(destination)[2] is not None
+                    or _directory(choice.folder)[2] is not None or observed.st_dev != os.fstat(parent).st_dev
+                    or choice.staging != untouched):
+                raise Refusal("Unconfirmed preparation directory. Restore the exact original storage.")
+            live = _LivePreparation(destination, parent, child, os.fstat(parent), observed,
+                                    os.getxattr(parent, PREPARATION), borrowed)
+
+            direct_record = _required_file(args.from_record) if reference is not None else None
+
+            def verify_empty() -> None:
+                controls()
+                choice.check()
+                live.check(empty=True)
+                if (_pin_identity(current) != pin or _supply(current, source.descriptor)[0] != source
+                        or not same_file(source_pin, read(current / "pin.json"))
+                        or borrowed and source.manual and reference is None
+                        or direct_record and (not same_file(direct_record, read(args.from_record))
+                                              or Release.select(parse_json(direct_record.data.decode()),
+                                                                source.release.version,
+                                                                source.release.preview) != source.release)
+                        or not same_file(trusted, read(args.record))
+                        or _bytes(current / "selection.json") != selection
+                        or (profile and not same_file(profile, read(args.profile)))
+                        or (settings and not same_file(settings, read(settings_path)))
+                        or (requirement_file and not same_file(requirement_file, read(requirements)))
+                        or _preserved_slots(checkout, selected) != kept
+                        or (borrowed and (os.listdir(parent) != [key]
+                                          or os.listxattr(parent) != [PREPARATION]))):
+                    raise Refusal("Unconfirmed preparation directory. Reconcile the original selection and release.")
+                _unused(checkout, destination, settings_path, preparing_from=preparing_from)
+                choice.check()
+                live.check(empty=True)
+
+            verify_empty()
+            if borrowed:
+                print(canonical_json({"action": "review existing empty preparation", "project": str(checkout.root),
+                                      "scope": choice.scope, "path": str(destination), "source": pin,
+                                      "selection": digest(selection), "release": asdict(release),
+                                      "marker": digest(live.marker), "owner_uid": observed.st_uid,
+                                      "owner_gid": observed.st_gid, "mode": stat.S_IMODE(observed.st_mode),
+                                      "device": observed.st_dev, "inode": observed.st_ino,
+                                      "ctime_ns": observed.st_ctime_ns,
+                                      "condition": "Keep other writers and consumers paused. Permit use of this "
+                                                   "open empty directory only for this attempt. A declined plan "
+                                                   "keeps the directory. Approving the subsequent installation "
+                                                   "accepts its normal lifecycle including separate retirement."}),
+                      flush=True)
+                try:
+                    accepted = input("Confirm the owner's decision. Type use empty preparation to continue: ")
+                except EOFError:
+                    accepted = ""
+                print(flush=True)
+                if accepted != "use empty preparation":
+                    raise Refusal("Unconfirmed preparation directory. Leave it untouched for its owner.")
+                verify_empty()
         if fresh:
-            pending = Preparation(destination, descriptors[key], choice.staging["seal"])
+            pending = Preparation(destination, descriptors[key], choice.staging["seal"], live=live)
             cleanup.callback(discard, pending)
             pending.check()
-            if pending.seal is None:
+            if live:
+                # No resumable claim can be derived from an inode or a
+                # mutable timestamp. Never load an earlier unsealed tree.
+                target = _prepare(args, pending, record, selection, _cache(checkout, original.parent))
+            elif pending.seal is None:
                 controls()
 
                 def checkpoint(seal: str) -> None:
@@ -3219,6 +3511,9 @@ def _switch(args, checkout: Checkout, choice: _Choice, initial_fd: int, *,
                 target = Installation(destination, release, pending.seal, pending.descriptor)
             target_pin = None
         elif choice.preparing and not choice.pending and read(destination / "pin.json") is None:
+            if _directory(destination)[2] is None:
+                raise Refusal("Unconfirmed preparation directory. No target pin survived. "
+                              "Preserve all contents for an independent owner review.")
             # The approved preparation survived, but pin creation never started.
             # Never discard a directory inherited from an earlier process.
             pending = Preparation(destination, descriptors[key], _seal(destination))
@@ -3233,13 +3528,21 @@ def _switch(args, checkout: Checkout, choice: _Choice, initial_fd: int, *,
         if choice.preparing and choice.supply != supply:
             raise Refusal("Preparation changed. Restore the approved release, selection and installation.")
         if choice.preparing and choice.staging:
-            if (choice.staging["source"] != pin or choice.staging["release"] != asdict(release)
+            if (live_release and choice.staging == untouched and target_pin is not None
+                    and _directory(destination)[2] is None):
+                # The response can be lost after publishing the complete
+                # pin but before releasing the null preparation marker.
+                _pin_identity(destination)
+                _providers(target, selection)
+                if not same_file(trusted, read(args.record)):
+                    raise Refusal("Release record changed. Keep the approved pin and restore its trusted record.")
+            elif (choice.staging["source"] != pin or choice.staging["release"] != asdict(release)
                     or choice.staging["seal"] != target.seal
                     or choice.staging["directory"] != list(_directory(destination))):
                 raise Refusal("Approved preparation differs from its creation record. Preserve both records.")
             choice = choice.stage(None)
 
-        def check_supplies() -> None:
+        def check_supplies() -> Preparation | None:
             if _preserved_slots(checkout, selected) != kept:
                 raise Refusal("Independent Git slots changed. Review this exact switch again.")
             if requirements and not same_file(requirement_file, read(requirements)):
@@ -3264,6 +3567,11 @@ def _switch(args, checkout: Checkout, choice: _Choice, initial_fd: int, *,
                     if _supply(installation.home, installation.descriptor)[0] != installation:
                         raise Refusal("Installation changed. Restore the approved release and review again.")
                 _providers(installation, selection)
+            if live is not None and target_pin is None:
+                if pending.live is not live:
+                    raise Refusal("The original open preparation is no longer held.")
+                return pending
+            return None
 
         def check() -> None:
             check_supplies()
@@ -3324,11 +3632,19 @@ def _switch(args, checkout: Checkout, choice: _Choice, initial_fd: int, *,
                     # Neither pin alone proves that a choice was ever published.
                     choice = choice.record(preparing=key, supply=supply)
                     cleanup.pop_all()
-                    choice = choice.stage(None)
+                    if not live:
+                        choice = choice.stage(None)
                 if target_pin is None:
+                    if live:
+                        check()
                     _save_record(destination, target.descriptor, "pin.json",
                                  {"release": asdict(release), "seal": target.seal})
                     target_pin = _required_file(destination / "pin.json")
+                if live:
+                    live.check()
+                    check()
+                    _pin_identity(destination)
+                    choice = choice.stage(None)
                 pins = {**choice.pins, active: pin, key: _pin_identity(destination)}
                 choice = choice.save(active, key, pins)
             else:
@@ -4473,7 +4789,10 @@ def _takeover(args, checkout: Checkout, choice: _Choice, missing: list[Path], *,
     binding = _settled(checkout, source, args.profile, codex_settings=args.codex_settings, requirements=requirements)
     offer = _switch_target(args, choice, release)
     _check_selection_reader(selected, offer[0].version)
-    _check_migration(checkout, source, offer[0], selected)
+    origin = _check_migration(checkout, source, offer[0], selected)
+    if release.version != offer[0].version and not (choice.pending or choice.preparing):
+        _preparation_storage(choice.home(offer[0].version),
+                             live_release=_live_preparation_release(origin, offer[0], offer[2]))
     print(canonical_json({"preparation": {
         "owner_uid": os.geteuid(), "directory": str(choice.initial),
         "lifetime": "Temporary reference until approval, retained for return after switching. "

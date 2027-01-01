@@ -1,5 +1,6 @@
 """Exercise direct handoff with isolated recipients and a shared claim store."""
 
+from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -8,9 +9,80 @@ import unittest
 from graphvon.claims import Claim, ClaimStore
 from graphvon.contracts import Refusal
 from graphvon.delivery import basis
-from graphvon.dispatch import Appointment, Receipt, Recovery, advance, binding, observe
+from graphvon.dispatch import (Appointment, PracticeRequirement, PracticeReview, PracticeUse,
+                               Receipt, Recovery, advance, binding, observe, practice_subject)
 from graphvon.evidence_check import completion
+from graphvon.method import Assessment, Evidence, Facts, parse_method, resolve
 from test_delivery import current, point, record
+
+
+SERVICE_RULES = """
+version = 1
+[sources.policy]
+revision = "r1"
+owner = "Project lead"
+
+[requirements.improve]
+source = "policy"
+condition = "Review the current service practice and its observed cost."
+scopes = ["*"]
+operations = ["reconsider"]
+applies = "required"
+reason = "Avoid unneeded work."
+acceptor = "Service lead"
+revisit = "Inputs change."
+
+[requirements.action]
+source = "policy"
+condition = "Check the service operation."
+scopes = ["*"]
+operations = ["deliver"]
+applies = "required"
+reason = "Preserve independent verification."
+acceptor = "Service lead"
+revisit = "Action changes."
+"""
+
+
+def rule_for(project, action, *, linked=True):
+    rules = SERVICE_RULES + ('requires = ["improve"]\n' if linked else '')
+    return PracticeRequirement(project, action, project, project, "deliver", "improve",
+                               "reviewed workloads R1", parse_method(rules))
+
+
+def reviewed(rule, *, linked=True, assessor="assessor", decision="pass", mechanism="observed-cost"):
+    """Prepare a synthetic owner-approved example outside the read-only callbacks."""
+    rules = SERVICE_RULES + ('requires = ["improve"]\n' if linked else '')
+    subject = practice_subject(rule)
+    methods = {"improve": mechanism, "action": "recipient-check"}
+    for name, check in methods.items():
+        rules += f"""
+[practices.check-{name}]
+requirement = "{name}"
+source = "policy"
+decision = "selected"
+view = "Project register"
+consumer = "Operator"
+owner = "Service lead"
+mechanism = "{check}"
+version = "1"
+mode = "manual"
+check = "Compare the observation against the current decision."
+"""
+    method = parse_method(rules)
+    facts = Facts({"policy": "r1"}, {k: "1" for k in methods.values()},
+                  {name: subject for name in methods}, {})
+    assessments = {}
+    for name in methods:
+        row = resolve(method, rule.scope, facts, expected=rule.expected,
+                      assessments=assessments).results[name]
+        if row.basis is None:
+            continue
+        item = Evidence(row.basis, "pass", "operator", "Observed the selected route.", "One case")
+        facts = replace(facts, evidence={**facts.evidence, name: item})
+        outcome = decision if name == "improve" else "pass"
+        assessments[name] = Assessment(subject, item, outcome, assessor, "Reviewed the observed result.")
+    return PracticeReview(subject, method, facts, assessments)
 
 
 class Client:
@@ -22,6 +94,10 @@ class Client:
         self.plan["actions"].clear()
         self.plan["workers"] = [dict(id="worker", skills=["edit"], free=0),
                                 dict(id="reader", skills=["check"], free=0)]
+        self.rules = {}
+        self.reviews = {}
+        self.sender_records = {}
+        self.effect_records = {}
         self.add("export", "reports")
         self.mode = "running"
         self.blocked = {}
@@ -32,6 +108,11 @@ class Client:
         self.sent = []
 
     def add(self, key, project, after=()):
+        for name in (key, "check-" + key):
+            rule = rule_for(project, name)
+            self.rules[project, name] = rule
+            mechanism = "cost" if project == "reports" else "conversion"
+            self.reviews[project, name] = reviewed(rule, mechanism=mechanism)
         self.request["goals"].append(dict(
             id=key, project=project, subject="selection", recipient=project + "-reader",
             owner=project + "-owner", required=[key], accept="check-" + key, deadline=None))
@@ -58,6 +139,19 @@ class Client:
                           True, False)
         return replace(app, **self.blocked.get(action, {}))
 
+    def practice_requirement(self, project, action):
+        return self.rules.get((project, action))
+
+    def practice(self, project, action, subject):
+        return self.reviews.get((project, action))
+
+    def practice_use(self, claim):
+        send = self.sender_records.get(claim.attempt)
+        effect = self.effect_records.get(claim.attempt)
+        if send is None or effect is None:
+            return None
+        return PracticeUse(*send, *effect)
+
     def recipient(self, claim):
         if claim.attempt in self.facts:
             return self.facts[claim.attempt]
@@ -72,7 +166,10 @@ class Client:
     def send(self, app):
         claim = app.claim
         self.sent.append(claim.action)
-        self.event(claim, "start", source="submission-" + claim.attempt)
+        source = "submission-" + claim.attempt
+        if app.practice_decision is not None:
+            self.sender_records[claim.attempt] = (claim, app.session, source, app.practice_decision)
+        self.event(claim, "start", source=source)
         accepted = None
         if claim.worker != "reader":
             self.delivered[claim.recipient, claim.action] = "EUR"
@@ -86,6 +183,10 @@ class Client:
         self.facts[claim.attempt] = Receipt(
             claim, app.session, "inspection-" + claim.attempt, "present", self.plan["at"],
             when, "submission-" + claim.attempt, True, True, True, True, accepted)
+        if app.practice_decision is not None:
+            fact = self.facts[claim.attempt]
+            self.effect_records[claim.attempt] = (fact.submission, fact.effect_at, app.practice_decision,
+                                                  fact.evidence, fact.evidence)
 
 
 class DispatchTests(unittest.TestCase):
@@ -99,6 +200,296 @@ class DispatchTests(unittest.TestCase):
     def restart(self):
         self.client.mode = "recovered"
         return ClaimStore(self.path, self.store.source)
+
+    def test_legacy_host_cannot_dispatch_on_controls_text_alone(self):
+        c = self.client
+        c.practice = None
+        self.assertIsNone(observe(c, self.store)["ready"])
+        result = advance(c, self.store, c.send)
+        self.assertEqual(c.sent, [])
+        self.assertEqual(self.store.inspect(), [])
+        self.assertEqual(result["holds"]["export"]["owner"], "reports-owner")
+        self.assertTrue(result["holds"]["export"]["retry"])
+
+    def test_missing_use_reader_holds_new_work_but_preserves_a_present_effect(self):
+        c = self.client
+        original = c.practice_use
+        c.practice_use = None
+        self.assertIsNone(observe(c, self.store)["ready"])
+        blocked = advance(c, self.store, c.send)
+        self.assertEqual(blocked["goals"]["export"], "pending")
+        self.assertTrue(blocked["holds"]["export"]["retry"])
+        self.assertEqual(blocked["attempts"], [])
+        self.assertEqual(self.store.inspect(), [])
+        self.assertEqual(c.sent, [])
+        self.assertEqual(c.delivered, {})
+        reads = []
+
+        def read(claim):
+            reads.append((claim.attempt, claim.attempt in c.facts))
+            return original(claim)
+
+        def lose_reply(app):
+            c.send(app)
+            raise KeyboardInterrupt
+
+        c.practice_use = read
+        self.assertIsNotNone(observe(c, self.store)["ready"])
+        with self.assertRaises(KeyboardInterrupt):
+            advance(c, self.store, lose_reply)
+        self.assertEqual(reads, [])
+        self.assertEqual(c.sent, ["export"])
+        c.practice_use = None
+        recovered = advance(c, self.restart(), c.send)
+        self.assertEqual(recovered["releases"]["export-1"]["outcome"], "present")
+        self.assertEqual(recovered["goals"]["export"], "pending")
+        self.assertEqual(recovered["attempts"], [])
+        self.assertEqual(c.sent, ["export"])
+        c.practice_use = read
+        result = advance(c, self.restart(), c.send)
+        self.assertEqual(result["goals"]["export"], "accepted")
+        self.assertEqual(c.sent, ["export", "check-export"])
+        self.assertTrue(reads)
+        self.assertTrue(all(present for _, present in reads))
+
+    def test_use_reader_lost_after_reservation_stops_before_submit(self):
+        c = self.client
+        original = c.recipient
+        claim = c.appointment("reports", "export").claim
+
+        def read(current):
+            if current == claim and self.store.inspect():
+                c.practice_use = None
+            return original(current)
+
+        c.recipient = read
+        result = advance(c, self.store, c.send)
+        self.assertIsNone(c.practice_use)
+        self.assertEqual(result["active"], [claim.record()])
+        self.assertEqual(result["attempts"], [])
+        self.assertEqual(c.sent, [])
+        self.assertEqual(c.delivered, {})
+
+    def test_missing_service_remains_in_the_independent_order(self):
+        c = self.client
+        c.plan["actions"].clear()
+        c.add("convert", "billing")
+        result = advance(c, self.store, c.send)
+        self.assertEqual(result["goals"], {"export": "pending", "convert": "accepted"})
+        self.assertEqual(c.sent, ["convert", "check-convert"])
+        self.assertIn("export", result["holds"])
+        self.assertIn("missing_action", {s["code"] for s in result["analysis"]["signals"]})
+
+    def test_review_cannot_select_an_easier_obligation_or_scope(self):
+        c = self.client
+        slot = ("reports", "export")
+        rule = c.rules[slot]
+        approved = c.reviews[slot]
+        # A reviewed but unrelated action must not choose its own condition.
+        unrelated = reviewed(replace(rule, requirement="action"))
+        unlinked = rule_for(*slot, linked=False)
+        shortcut = reviewed(unlinked, linked=False)
+        self.assertIn("deliver", resolve(shortcut.method, rule.scope, shortcut.facts,
+                                        expected=unlinked.expected, assessments=shortcut.assessments).available)
+        waiver = dict(rule.expected.requirements)
+        waiver["improve"] = replace(waiver["improve"], applies="excluded")
+        cases = {
+            "missing owner source": (None, approved),
+            "other action": (replace(rule, action="check-export"), approved),
+            "different service": (replace(rule, service="billing"), approved),
+            "other condition": (rule, unrelated),
+            "relabeled observation": (rule, replace(unrelated, subject=approved.subject)),
+            "one omission": (rule, shortcut),
+            "both omissions": (unlinked, shortcut),
+            "excluded review": (replace(rule, expected=replace(rule.expected, requirements=waiver)), approved),
+            "changed applicability": (replace(rule, applicability="new workload"), approved),
+            "missing": (rule, None),
+            "empty evidence": (rule, replace(approved, facts=replace(approved.facts, evidence={}))),
+            "no judgment": (rule, replace(approved, assessments={})),
+            "own exception": (rule, reviewed(rule, assessor="worker")),
+            "withdrawn": (rule, reviewed(rule, decision="fail")),
+            "insufficient": (rule, reviewed(rule, decision="insufficient")),
+        }
+        for name, (mapping, review) in cases.items():
+            with self.subTest(name=name):
+                c.rules[slot], c.reviews[slot] = mapping, review
+                self.assertEqual(advance(c, self.store, c.send)["attempts"], [])
+                self.assertEqual(c.sent, [])
+                self.assertEqual(self.store.inspect(), [])
+        c.rules[slot], c.reviews[slot] = rule, approved
+        c.blocked["export"] = {"practice_decision": "operator supplied"}
+        self.assertEqual(advance(c, self.store, c.send)["attempts"], [])
+        self.assertEqual(self.store.inspect(), [])
+        c.blocked.clear()
+        self.assertEqual(advance(c, self.store, c.send)["goals"]["export"], "accepted")
+
+    def test_review_revoked_after_reservation_keeps_the_neighbor_and_allows_a_fenced_retry(self):
+        c = self.client
+        c.add("convert", "billing")
+        c.plan["workers"].append(dict(id="other", skills=["convert-only"], free=0))
+        next(row for row in c.plan["actions"] if row["id"] == "convert")["skill"] = "convert-only"
+        c.actors["convert"] = "other"
+        slot = ("reports", "export")
+        approved = c.reviews[slot]
+        original = c.practice
+        first = c.appointment(*slot).claim
+        interruptions = []
+
+        def current(project, action, subject):
+            if (project, action) == slot and any(row["attempt"] == first.attempt and row["release"] is None
+                                                 for row in self.store.inspect()):
+                interruptions.append((subject, tuple(c.sent)))
+                return None
+            return original(project, action, subject)
+
+        c.practice = current
+        result = advance(c, self.store, c.send)
+        self.assertIn((approved.subject, ()), interruptions)
+        self.assertEqual(result["active"], [first.record()])
+        self.assertEqual(c.delivered, {("billing-reader", "convert"): "EUR"})
+        self.assertEqual(c.sent, ["convert", "check-convert"])
+        self.assertEqual(result["goals"], {"export": "pending", "convert": "accepted"})
+        self.assertEqual(result["holds"]["export"]["owner"], "reports-owner")
+        self.assertTrue(result["holds"]["export"]["retry"])
+
+        # A restored assessment alone does not release the first attempt.
+        c.practice = original
+        c.previous["export"] = first.attempt
+        absent = replace(c.recipient(first), sender_stopped=True, release_permitted=True)
+        c.facts[first.attempt] = replace(absent, outcome="unknown")
+        pending = advance(c, self.restart(), c.send)
+        self.assertEqual(pending["active"], [first.record()])
+        self.assertNotIn(first.attempt, pending["releases"])
+        self.assertEqual(pending["attempts"], [])
+        c.facts[first.attempt] = absent
+        resumed = advance(c, self.restart(), c.send)
+        self.assertEqual(resumed["releases"][first.attempt]["outcome"], "absent")
+        new = resumed["attempts"][0]["appointment"]
+        self.assertEqual(new["claim"]["retry_of"], first.attempt)
+        self.assertNotEqual(new["claim"]["attempt"], first.attempt)
+        self.assertIs(c.reviews[slot], approved)
+        self.assertEqual(resumed["goals"], {"export": "accepted", "convert": "accepted"})
+        self.assertEqual(advance(c, self.restart(), c.send)["attempts"], [])
+        self.assertEqual(c.sent, ["convert", "check-convert", "export", "check-export"])
+
+    def test_changed_positive_decision_cannot_be_substituted_after_reservation(self):
+        c = self.client
+        original = c.practice
+        changed = reviewed(c.rules["reports", "export"], mechanism="replacement")
+
+        def current(project, action, subject):
+            if action == "export" and self.store.inspect():
+                return changed
+            return original(project, action, subject)
+
+        c.practice = current
+        result = advance(c, self.store, c.send)
+        self.assertEqual(result["attempts"], [])
+        self.assertEqual(c.sent, [])
+        self.assertEqual(result["goals"]["export"], "pending")
+        self.assertEqual(len(result["active"]), 1)
+
+    def test_new_review_cannot_rewrite_an_effect_after_lost_reply(self):
+        c = self.client
+        slot = ("reports", "export")
+        prior = c.reviews[slot]
+
+        def crash(app):
+            c.send(app)
+            raise KeyboardInterrupt
+
+        with self.assertRaises(KeyboardInterrupt):
+            advance(c, self.store, crash)
+        self.assertIsNone(self.store.inspect()[0]["release"])
+        # A fresh host reads its persisted work, recipient and separate usage records.
+        # It cannot rely on the earlier dispatcher's in-memory decision.
+        old = c
+        self.client = c = Client()
+        c.plan = deepcopy(old.plan)
+        c.request = deepcopy(old.request)
+        c.facts = old.facts.copy()
+        c.delivered = old.delivered.copy()
+        c.sender_records = old.sender_records.copy()
+        c.effect_records = old.effect_records.copy()
+        c.reviews[slot] = reviewed(c.rules[slot], mechanism="later-positive")
+        pending = advance(c, self.restart(), c.send)
+        self.assertEqual(pending["releases"]["export-1"]["outcome"], "present")
+        self.assertEqual(pending["goals"]["export"], "pending")
+        self.assertEqual(c.sent, [])
+        self.assertEqual(old.sent, ["export"])
+        c.reviews[slot] = prior
+        self.assertEqual(advance(c, self.restart(), c.send)["goals"]["export"], "accepted")
+        self.assertEqual(c.sent, ["check-export"])
+
+    def test_acceptance_rechecks_both_historical_records_without_replaying(self):
+        c = self.client
+        first = advance(c, self.store, c.send)
+        self.assertEqual(first["goals"]["export"], "accepted")
+        claim = c.facts["export-1"].claim
+        use = c.practice_use(claim)
+        self.assertEqual(use.sent_decision, first["attempts"][0]["appointment"]["practice_decision"])
+        self.assertEqual(use.source, c.plan["events"][0]["source"])
+        self.assertEqual(use.submission, c.facts["export-1"].submission)
+        self.assertEqual(use.release_evidence, first["releases"]["export-1"]["evidence"])
+        original = c.practice_use
+        for bad in (None, replace(use, sent_decision="another"),
+                    replace(use, effect_decision="later"), replace(use, source="wrong"),
+                    replace(use, submission="other"), replace(use, session="different"),
+                    replace(use, claim=replace(claim, attempt="different")),
+                    replace(use, effect_at=use.effect_at + 1), replace(use, evidence="different"),
+                    replace(use, release_evidence="different")):
+            with self.subTest(bad=bad):
+                c.practice_use = lambda item, value=bad: value if item == claim else original(item)
+                report = advance(c, self.restart(), c.send)
+                self.assertEqual(report["goals"]["export"], "pending")
+                self.assertEqual(report["attempts"], [])
+        c.practice_use = original
+        # A new read must identify its own evidence as well as the original release.
+        c.facts[claim.attempt] = replace(c.facts[claim.attempt], evidence="fresh inspection")
+        self.assertEqual(observe(c, self.restart())["goals"]["export"], "pending")
+        recorded = c.effect_records[claim.attempt]
+        c.effect_records[claim.attempt] = (*recorded[:3], "fresh inspection", recorded[4])
+        verified = observe(c, self.restart())
+        self.assertEqual(verified["goals"]["export"], "accepted")
+        self.assertEqual(verified["receipts"][claim.attempt]["evidence"], "fresh inspection")
+        self.assertEqual(verified["releases"][claim.attempt]["evidence"], use.release_evidence)
+        self.assertEqual(c.sent, ["export", "check-export"])
+
+    def test_legacy_effect_is_preserved_without_retroactive_acceptance(self):
+        c = self.client
+        app = c.appointment("reports", "export")
+        self.store.claim(app.claim)
+        c.send(app)
+        self.assertIsNone(c.practice_use(app.claim))
+        current = c.practice
+        c.practice = None
+        result = advance(c, self.restart(), c.send)
+        self.assertEqual(result["releases"][app.claim.attempt]["outcome"], "present")
+        self.assertEqual(result["goals"]["export"], "pending")
+        c.practice = current
+        renewed = advance(c, self.restart(), c.send)
+        self.assertEqual(renewed["goals"]["export"], "pending")
+        self.assertEqual(renewed["attempts"], [])
+        self.assertEqual(c.sent, ["export"])
+
+    def test_loss_after_acceptance_reopens_only_the_affected_service(self):
+        c = self.client
+        c.add("convert", "billing")
+        slot = ("reports", "export")
+        confirmed = advance(c, self.store, c.send)
+        self.assertEqual(confirmed["goals"], {"export": "accepted", "convert": "accepted"})
+        prior = c.reviews[slot]
+        neighbor = c.reviews["billing", "convert"]
+        effects = c.sent[:]
+        for review in (None, reviewed(c.rules[slot], mechanism="changed")):
+            c.reviews[slot] = review
+            resumed = advance(c, self.restart(), c.send)
+            self.assertEqual(resumed["goals"], {"export": "pending", "convert": "accepted"})
+            self.assertEqual(resumed["attempts"], [])
+            self.assertIs(c.reviews["billing", "convert"], neighbor)
+        c.reviews[slot] = prior
+        self.assertEqual(observe(c, self.restart())["goals"], confirmed["goals"])
+        self.assertEqual(c.sent, effects)
 
     def test_read_only_then_direct_continuation_and_duplicate_turn(self):
         c = self.client
@@ -169,6 +560,69 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual(c.sent, [])
         self.assertEqual(report["attempts"], [])
         self.assertIsNone(self.store.inspect()[0]["release"])
+
+    def test_export_revocation_after_reservation_keeps_the_other_service_runnable(self):
+        c = self.client
+        c.add("convert", "billing")
+        c.plan["workers"].append(dict(id="other", skills=["convert-only"], free=0))
+        convert = next(row for row in c.plan["actions"] if row["id"] == "convert")
+        convert["skill"] = "convert-only"
+        c.actors["convert"] = "other"
+        original = c.appointment
+        first = original("reports", "export").claim
+        revoked = []
+
+        def withdraw_export(project, key):
+            app = original(project, key)
+            if ((project, key) == ("reports", "export") and app.claim == first
+                    and any(row["attempt"] == first.attempt and row["release"] is None
+                            for row in self.store.inspect())):
+                revoked.append((first.attempt, tuple(c.sent)))
+                c.blocked["export"] = {"permitted": False}
+                return replace(app, permitted=False)
+            return app
+
+        c.appointment = withdraw_export
+        ready = observe(c, self.store)
+        self.assertEqual(ready["ready"]["claim"]["attempt"], first.attempt)
+        self.assertEqual(self.store.inspect(), [])
+        result = advance(c, self.store, c.send)
+        self.assertIn((first.attempt, ()), revoked)
+        self.assertEqual(result["goals"], {"export": "pending", "convert": "accepted"})
+        self.assertEqual(result["holds"]["export"]["owner"], "reports-owner")
+        self.assertTrue(result["holds"]["export"]["retry"])
+        self.assertEqual([row["attempt"] for row in result["active"]], [first.attempt])
+        self.assertEqual(c.sent, ["convert", "check-convert"])
+        self.assertEqual(c.delivered, {("billing-reader", "convert"): "EUR"})
+
+        # A new permission cannot settle a previous attempt with unknown effect.
+        c.previous["export"] = first.attempt
+        absent = replace(c.recipient(first), sender_stopped=True, release_permitted=True)
+        c.facts[first.attempt] = replace(absent, outcome="unknown")
+        del c.blocked["export"]
+        unknown = advance(c, self.restart(), c.send)
+        self.assertEqual(unknown["attempts"], [])
+        self.assertNotIn(first.attempt, unknown["releases"])
+        self.assertEqual(unknown["active"], [first.record()])
+
+        # Conversely, a receipt proving absence cannot restore permission.
+        c.blocked["export"] = {"permitted": False}
+        c.facts[first.attempt] = absent
+        settled = advance(c, self.restart(), c.send)
+        self.assertEqual(settled["releases"][first.attempt]["outcome"], "absent")
+        self.assertEqual(settled["attempts"], [])
+        self.assertEqual(c.sent, ["convert", "check-convert"])
+
+        del c.blocked["export"]
+        final = advance(c, self.restart(), c.send)
+        retry = final["attempts"][0]["appointment"]["claim"]
+        self.assertNotEqual(retry["attempt"], first.attempt)
+        self.assertEqual(retry["retry_of"], first.attempt)
+        self.assertEqual(final["goals"], {"export": "accepted", "convert": "accepted"})
+        self.assertEqual(advance(c, self.restart(), c.send)["attempts"], [])
+        self.assertEqual(c.sent, ["convert", "check-convert", "export", "check-export"])
+        self.assertEqual(c.delivered, {("billing-reader", "convert"): "EUR",
+                                       ("reports-reader", "export"): "EUR"})
 
     def test_interrupted_sender_absence_requires_fencing_then_new_appointment(self):
         c = self.client

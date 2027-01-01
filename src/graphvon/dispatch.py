@@ -8,9 +8,9 @@ while a previous submitter can resume. Every participant uses the same
 ClaimStore. This module starts no processes, queues or background listeners.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from copy import deepcopy
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from graphlib import TopologicalSorter
 import re
 from typing import Literal, Protocol
@@ -19,6 +19,7 @@ from .claims import Claim, ClaimStore
 from .contracts import Refusal, canonical_json, parse_json
 from .delivery import _coordinate, coordinate
 from .evidence_contracts import fields, identity
+from .method import Assessment, Facts, Method, _coverage, resolve
 
 
 @dataclass(frozen=True)
@@ -38,6 +39,8 @@ class Appointment:
     controls: str
     permitted: bool
     stopped: bool
+    # Only dispatch fills this field on the copy handed to submit.
+    practice_decision: str | None = None
 
 
 @dataclass(frozen=True)
@@ -75,6 +78,56 @@ class Recovery:
     recipient: Callable[[Claim], Receipt | None]
 
 
+@dataclass(frozen=True)
+class PracticeRequirement:
+    """The owner's current service mapping, independent of the operator's review."""
+
+    project: str
+    action: str
+    service: str
+    scope: str
+    operation: str
+    requirement: str
+    applicability: str
+    expected: Method
+
+
+@dataclass(frozen=True)
+class PracticeReview:
+    """A reusable assessment for the owner's declared applicability."""
+
+    subject: str
+    method: Method
+    facts: Facts
+    assessments: Mapping[str, Assessment]
+
+
+@dataclass(frozen=True)
+class PracticeUse:
+    """Read the retained send and recipient records for one actual operation.
+
+    The host joins the original observations. Neither decision may be
+    reconstructed from the current practice on restart.
+    """
+
+    claim: Claim
+    session: str
+    source: str
+    sent_decision: str
+    submission: str
+    effect_at: int
+    effect_decision: str
+    evidence: str
+    release_evidence: str
+
+
+def practice_subject(rule: PracticeRequirement) -> str:
+    """Keep a review reusable while the owner confirms the same applicability."""
+    return identity("graphvon.dispatch.practice.v1", [
+        rule.project, rule.service, rule.scope, rule.operation, rule.requirement, rule.applicability,
+    ])
+
+
 class Client(Protocol):
     """Use independent current inputs, including every original obligation."""
 
@@ -82,6 +135,9 @@ class Client(Protocol):
     def state(self) -> dict: ...
     def appointment(self, project: str, action: str) -> Appointment | None: ...
     def recipient(self, claim: Claim) -> Receipt | None: ...
+    def practice_requirement(self, project: str, action: str) -> PracticeRequirement | None: ...
+    def practice(self, project: str, action: str, subject: str) -> PracticeReview | None: ...
+    def practice_use(self, claim: Claim) -> PracticeUse | None: ...
 
 
 def _parents(order, state):
@@ -222,6 +278,7 @@ class _Snapshot:
                 self.receipts[claim.attempt] = _receipt(
                     client.recipient, claim, self.now, self.events)
         self.verified = set()
+        self.decisions: dict[str, str] = {}
         for key in TopologicalSorter(self.parents).static_order():
             if key in self.completed:
                 self._verify(key, self.completed[key])
@@ -270,6 +327,74 @@ class _Snapshot:
                 return fact
         return None
 
+    def _practice(self, claim: Claim) -> bool:
+        """Resolve the obligation before consulting evidence for that operation."""
+        key = claim.action
+        retry = "Confirm the service mapping with its owner and obtain the applicable independent review."
+        try:
+            rule = self.client.practice_requirement(claim.project, key)
+            if (type(rule) is not PracticeRequirement or (rule.project, rule.action) != (claim.project, key)
+                    or not all(_text(v) for v in (rule.service, rule.scope, rule.operation,
+                                                  rule.requirement, rule.applicability))):
+                self.hold(key, "Missing or misdirected service requirement.", retry)
+                return False
+            required = rule.expected.requirements.get(rule.requirement)
+            if (required is None or required.applies != "required"
+                    or rule.operation not in _coverage(rule.expected, rule.scope)[rule.requirement]):
+                self.hold(key, "The owner's scope does not require this review for the action.", retry)
+                return False
+            subject = practice_subject(rule)
+            review = self.client.practice(claim.project, key, subject)
+            if type(review) is not PracticeReview or review.subject != subject:
+                self.hold(key, "Missing or stale service practice review.", retry)
+                return False
+            result = resolve(review.method, rule.scope, review.facts, expected=rule.expected,
+                             assessments=review.assessments)
+            assessed = result.results[rule.requirement]
+            if (rule.operation not in result.available or assessed.status != "satisfied"
+                    or assessed.assessment is None or assessed.assessment.subject != subject
+                    or assessed.assessment.assessor == claim.worker):
+                self.hold(key, "Required service review is absent, stale, negative or not independent.", retry)
+                return False
+            # The capability must survive the last check before submit.
+            # Its record can only be read after a confirmed effect.
+            if not callable(getattr(self.client, "practice_use", None)):
+                self.hold(key, "The service cannot read its original practice evidence.",
+                          "Connect the client's practice_use reader and reconcile any existing attempt.")
+                return False
+            # The decision applies to one attempt, even when its supporting
+            # assessment also applies to other work. Include only dependencies.
+            inputs = {name: (row.basis, asdict(row.assessment) if row.assessment else None)
+                      for name, row in result.results.items() if rule.operation in row.operations}
+            self.decisions[key] = identity("graphvon.dispatch.practice-use.v1", [
+                claim.record(), subject, inputs,
+                {parent: self.decisions[parent] for parent in self.parents[key]},
+            ])
+        except Exception:
+            self.hold(key, "Cannot verify this service's practice before proceeding.", retry)
+            return False
+        return True
+
+    def _witnessed(self, fact: Receipt) -> bool:
+        claim = fact.claim
+        try:
+            use = self.client.practice_use(claim)
+        except Exception:
+            use = None
+        # _receipt matched the native start source to the actual submission.
+        # A fresh observation can have another reference. Retain both.
+        decision = self.decisions[claim.action]
+        release = self.history[claim.attempt][1]
+        if (type(use) is not PracticeUse or use.claim != claim or use.session != fact.session
+                or use.source != fact.submission or use.submission != fact.submission
+                or type(use.effect_at) is not int or use.effect_at != fact.effect_at
+                or use.evidence != fact.evidence or use.release_evidence != release["evidence"]
+                or use.sent_decision != decision or use.effect_decision != decision):
+            self.hold(claim.action, "The original send and effect do not confirm the current service review.",
+                      "Reconcile the original sender and recipient records without repeating the effect.")
+            return False
+        return True
+
     def _verify(self, key, event):
         attempt = event.get("attempt")
         fact = self._settled(attempt)
@@ -283,7 +408,7 @@ class _Snapshot:
         elif self.actions[key]["review"] and fact.accepted is not True:
             self.hold(key, "Independent acceptance is missing or negative.",
                       "Obtain the independent decision on the exact reviewed attempts.")
-        else:
+        elif self._practice(fact.claim) and self._witnessed(fact):
             self.verified.add(key)
 
     def check(self, key, worker, *, owned=None):
@@ -298,6 +423,9 @@ class _Snapshot:
                 or not _text(app.session) or not self._matches(key, app.claim, app.session, worker)):
             self.hold(key, "Missing or changed appointment, scope or input.",
                       "Verify the actual worker, original order and completed inputs.")
+        elif app.practice_decision is not None:
+            self.hold(key, "The appointment cannot supply its own practice decision.",
+                      "Read the current service requirement and review independently.")
         elif app.route != "direct":
             self.hold(key, "Queued or unknown routes cannot submit directly.",
                       "Select a qualified direct path before the first operation.")
@@ -310,7 +438,10 @@ class _Snapshot:
               or self.actions[key]["permission"] != "granted"):
             self.hold(key, "Permission, controls or stop state prevent submission.",
                       "Confirm current scope, authority, controls and withdrawal of any stop.")
-        elif owned is not None or self._available(app.claim, None):
+        elif owned is not None:
+            # The final review follows the store read in advance.
+            return app
+        elif self._available(app.claim, None) and self._practice(app.claim):
             return app
         return None
 
@@ -427,7 +558,8 @@ def advance(client: Client, store: ClaimStore, submit: Callable[[Appointment], N
     """Try each originally scoped operation at most once. Reread after every effect.
 
     The host maps an appointment to one fixed, authorized direct operation.
-    Its return value cannot establish receipt. Loss of the reply leaves the
+    Serialize review changes and revocation with the actual send.
+    A reply cannot establish receipt. Loss of the reply leaves the
     original claim recoverable from the same store on the next pass.
     To reconcile a removed operation, pass its prior claim and authorized
     recipient reader. Its owner verifies the release in the original store.
@@ -461,10 +593,13 @@ def advance(client: Client, store: ClaimStore, submit: Callable[[Appointment], N
             fresh = _Snapshot(client, store, owned=claim)
             other = (changed | failures.keys() | current.holds.keys()) - {key}
             if (fresh.select(other, owned=claim) != app
-                    or not any(row == dict(claim.record(), release=None) for row in store.inspect())):
+                    or not any(row == dict(claim.record(), release=None) for row in store.inspect())
+                    or not fresh._practice(claim)
+                    or fresh.decisions[key] != current.decisions[key]):
                 failures[key] = fresh.holds.get(key, {}).get(
-                    "reason", "Assignment changed before submission. Reconcile the claim.")
+                    "reason", "Assignment or service review changed before submission. Reconcile the claim.")
             else:
+                app = replace(app, practice_decision=fresh.decisions[key])
                 attempts.append({"appointment": asdict(app), "reply": "unknown"})
                 try:
                     submit(app)

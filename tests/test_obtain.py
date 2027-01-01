@@ -39,6 +39,10 @@ finally:
     del sys.path[:2]
 
 
+# This local target must not claim a published numeric preview as stable.
+SYNTHETIC_STABLE = "0.4.2"
+
+
 PUBLISHED_ARCHIVES = {
     "0.3.0": "7ef9caccc9c3114a0ead64c335ccd43cf8c1ef5d5baa5169008c2aa6d2752876",
     "0.4.0": "fe63c529b7d90540cfe1713ec066c09be4e6cc8299ca3d090e4288a4b7bf4c6f",
@@ -674,6 +678,75 @@ class SelectionTests(unittest.TestCase):
             with self.assertRaisesRegex(Refusal, "unexpected shape"):
                 obtain._stable()
 
+    def test_known_numeric_channels_are_checked_before_receiving_assets(self):
+        for label, preview in (("0.3.0", True), ("0.4.0", True), ("0.4.1", True),
+                               ("0.5.0", True), ("0.5.1", True), ("0.5.2", True),
+                               ("0.6.0", False), ("0.6.1", False)):
+            with self.subTest(version=label, preview=preview):
+                metadata = record(label, preview)
+                selected = obtain.Release.select(metadata, label, preview)
+                selected.check_channel()
+                self.assertEqual(obtain._version("v" + label, True), label)
+                # A conflicting catalogue row and an already loaded object must both stop.
+                wrong = {**metadata, "prerelease": not preview}
+                with self.assertRaisesRegex(Refusal, "channel"):
+                    obtain.Release.select(wrong, label, not preview)
+                with patch.object(obtain, "_github", return_value=json.dumps([wrong]).encode()):
+                    with self.assertRaisesRegex(Refusal, "channel"):
+                        obtain._stable(label)
+                changed = replace(selected, preview=not preview)
+                with self.assertRaisesRegex(Refusal, "channel"):
+                    changed.check_channel()
+                with patch.object(obtain, "_github") as download, patch.object(obtain, "_bytes") as local:
+                    for supply in (None, Path("/unused")):
+                        with self.assertRaisesRegex(Refusal, "channel"):
+                            changed.obtain(metadata["assets"], supply)
+                    download.assert_not_called()
+                    local.assert_not_called()
+        # Channel recognition is independent of authenticating the actual artifact.
+        obtain.Release.select(record(SYNTHETIC_STABLE, False), SYNTHETIC_STABLE, False).check_channel()
+
+
+    def test_stable_ignores_each_preview_and_keeps_the_pinned_observation(self):
+        prior = record("0.6.1", False, 1)
+        alpha = record("0.6.2a1", True, 2)
+        beta = record("0.6.2b1", True, 3)
+        rc = record("0.6.2rc1", True, 4)
+        final = record("0.6.2", False, 5)
+        old = record("0.5.2", True, 6)
+        for offer, expected in (([], prior), ([{**final, "draft": True}], prior), ([final], final)):
+            for pages in (([prior, alpha], [beta, rc, old, *offer]), ([old, rc, beta, *offer], [alpha, prior])):
+                response = "\n".join(map(json.dumps, pages)).encode()
+                with patch.object(obtain, "_github", return_value=response):
+                    self.assertEqual(obtain._stable("0.6.1"), (expected, prior))
+                    self.assertEqual(obtain._stable("0.5.2"), (expected, old))
+        for metadata in (alpha, beta, rc, old):
+            version = metadata["tag_name"][1:]
+            self.assertEqual(obtain.Release.select(metadata, version, True).version, version)
+            with self.assertRaises(Refusal):
+                obtain.Release.select(metadata, version, False)
+        for metadata in (alpha, beta, rc):
+            with self.assertRaises(Refusal):
+                obtain._identity({**metadata, "prerelease": False})
+        for label in ("0.6.1", "0.6.2"):
+            with self.assertRaises(Refusal):
+                obtain.Release.select(record(label, True), label, True).check_channel()
+
+    def test_preview_order_does_not_conflate_a_final_with_its_rc(self):
+        def release(label):
+            preview = label != "0.6.2"
+            return obtain.Release.select(record(label, preview), label, preview)
+
+        labels = ("0.6.2a1", "0.6.2a10", "0.6.2b1", "0.6.2rc1", "0.6.2")
+        for left, right in zip(labels, labels[1:]):
+            offered = obtain._comparison(release(left), release(right))
+            self.assertEqual(offered["direction"], "newer")
+            self.assertEqual(offered["status"], "channel change" if right == labels[-1] else "newer")
+            self.assertEqual(obtain._comparison(release(right), release(left))["direction"], "older")
+        retained = release("0.6.2rc1")
+        changed = replace(retained, wheel_sha256="d" * 64)
+        self.assertEqual(obtain._comparison(retained, changed)["status"], "identity conflict")
+
     def test_stable_search_refuses_one_published_tag_on_both_channels(self):
         stable = record("1.0.0", False, 1)
         preview = record("1.0.0", True, 2)
@@ -770,11 +843,11 @@ class SelectionTests(unittest.TestCase):
                       ("--codex-settings", "clients.json"), ("--global-tool",)):
             with (self.subTest(flags=flags), redirect_stderr(io.StringIO()),
                   patch.object(obtain, "_run") as run, self.assertRaises(SystemExit) as result):
-                obtain.main(["--stable", "0.4.0", "--starter", *flags])
+                obtain.main(["--stable", SYNTHETIC_STABLE, "--starter", *flags])
             self.assertEqual(result.exception.code, 2)
             run.assert_not_called()
         with patch.object(obtain, "_run", return_value=0) as run:
-            self.assertEqual(obtain.main(["--stable", "0.4.0", "--starter", "--apply"]), 0)
+            self.assertEqual(obtain.main(["--stable", SYNTHETIC_STABLE, "--starter", "--apply"]), 0)
         self.assertEqual(json.loads(obtain._requested_selection(run.call_args.args[0])),
                          {"version": 1, "codex": False})
 
@@ -784,7 +857,7 @@ class SelectionTests(unittest.TestCase):
                       ["--global-tool", "--offline", "supply", "--tool-wheel", "input.whl"]):
             with (self.subTest(flags=flags), redirect_stderr(io.StringIO()),
                   patch.object(obtain, "_run") as run, self.assertRaises(SystemExit) as result):
-                obtain.main(["--stable", "0.4.0", *flags])
+                obtain.main(["--stable", SYNTHETIC_STABLE, *flags])
             self.assertEqual(result.exception.code, 2)
             run.assert_not_called()
 
@@ -892,8 +965,9 @@ def fixture(version, preview, *, materials=None, transition_source=None):
         f'version = "{original}"'.encode(), f'version = "{version}"'.encode(), 1
     )
     # One target predates the entry. It still owns its adoption preview.
-    inputs = tuple(p for p in build.WHEEL_INPUTS if not preview or not p.endswith("/obtain.py"))
-    if preview:
+    before_entry = preview and version == "0.2.0"
+    inputs = tuple(p for p in build.WHEEL_INPUTS if not before_entry or not p.endswith("/obtain.py"))
+    if before_entry:
         files["pyproject.toml"] = files["pyproject.toml"].replace(
             b'graphvon-obtain = "graphvon.obtain:console"\n', b""
         )
@@ -910,17 +984,27 @@ def fixture(version, preview, *, materials=None, transition_source=None):
 def original_fixture(version="0.3.0"):
     variable = "GRAPHVON_TEST_" + version.replace(".", "") + "_ARCHIVE"
     data = Path(os.environ[variable]).read_bytes()
-    stable = version == "0.6.0"
+    stable = version in ("0.6.0", "0.6.1")
+    if version == "0.6.1" and build.sha256(data) != (
+            "21aa16804bbe5daf8ceaba5b15a9fa9823b74df3dfd0b30e41a6808b9077657f"):
+        raise ValueError("Expected the original 0.6.1 stable archive.")
     if not stable and build.sha256(data) != PUBLISHED_ARCHIVES[version]:
         raise ValueError(f"Expected the published {version} tar.")
     with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as archive:
         files = {p.name: archive.extractfile(p).read() for p in archive if p.isfile()}
     manifest = json.loads(files["manifest.json"])
-    if stable and (build.sha256(files["manifest.json"]) !=
-                   "0b0cc67a0e2b4e322386b9a6c69eab3ac7a88f028a5c78565d2ef419af2d58bc"
+    if version == "0.6.1" and (manifest["revision"] != "79023e784bc078d16c66469a6795821167e77d8f"
+                              or build.sha256(files[manifest["wheel"]]) !=
+                              "8fbc650770a145962879113127424405c81d15b8075d764bd371f33764d2694c"):
+        raise ValueError("Expected the published 0.6.1 revision and wheel.")
+    verified_stable = {
+        "0.6.0": "0b0cc67a0e2b4e322386b9a6c69eab3ac7a88f028a5c78565d2ef419af2d58bc",
+        "0.6.1": "6f198c9f23ab9fa9c71430368e0109ecd2042adca45af36693dd3565d7f9925e",
+    }
+    if stable and (build.sha256(files["manifest.json"]) != verified_stable[version]
                    or build.pack(files) != data
                    or any(build.sha256(files[row["path"]]) != row["sha256"] for row in manifest["files"])):
-        raise ValueError("Expected the original stable 0.6.0 archive and manifest.")
+        raise ValueError(f"Expected the original stable {version} archive and manifest.")
     metadata = record(version, not stable)
     metadata["body"] = (metadata["body"].replace("a" * 40, manifest["revision"])
                         .replace("b" * 64, build.sha256(data))
@@ -3763,7 +3847,7 @@ class EarlierObtainTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.preview = original_fixture()
-        cls.stable = fixture("0.4.0", False)
+        cls.stable = fixture(SYNTHETIC_STABLE, False)
         cls.cache = subprocess.check_output(["uv", "cache", "dir", "--no-config"], text=True).strip()
 
     def switch_inputs(self, *, documents=False, action="block"):
@@ -3780,7 +3864,7 @@ class EarlierObtainTests(unittest.TestCase):
         self.git(self.root, "add", "--", ".graphvon", *(["note.md"] if documents else []))
         original, = self.storage.iterdir()
         trusted = self.supply_release(self.stable)
-        return original, ("--stable", "0.4.0", "--record", trusted, "--offline", self.supply)
+        return original, ("--stable", SYNTHETIC_STABLE, "--record", trusted, "--offline", self.supply)
 
     def install_preview(self, manual, previous, *, umask=-1):
         manual.mkdir()
@@ -3798,7 +3882,7 @@ class EarlierObtainTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
         return bundle, python
 
-    def manual_inputs(self, *, codex=False, full=False, previous="0.3.0", destination="0.4.0", umask=-1,
+    def manual_inputs(self, *, codex=False, full=False, previous="0.3.0", destination=SYNTHETIC_STABLE, umask=-1,
                       handlers=None):
         """Install and adopt with the published wheel, without invoking obtain."""
         manual = self.base / "manual"
@@ -3855,7 +3939,7 @@ class EarlierObtainTests(unittest.TestCase):
         original = snapshot(manual), selection.read_bytes()
         shared = self.base / "common-executor"
         shared.mkdir()
-        release = obtain.Release.select(self.stable[0], "0.4.0", False)
+        release = obtain.Release.select(self.stable[0], SYNTHETIC_STABLE, False)
         bundle = release.unpack(self.stable[2], shared / "bundle")
         python = shared / "venv/bin/python"
         for command in (
@@ -3870,7 +3954,7 @@ class EarlierObtainTests(unittest.TestCase):
         self.switch(*target, *takeover, "--shared-python", python)
         shutil.rmtree(self.supply)
         self.metadata.unlink()
-        for channel, version in (("--stable", "0.4.0"), ("--preview", "0.3.0"), ("--stable", "0.4.0")):
+        for channel, version in (("--stable", SYNTHETIC_STABLE), ("--preview", "0.3.0"), ("--stable", SYNTHETIC_STABLE)):
             self.switch(channel, version, *settings, repeat=True)
             self.git(self.root, "add", "--", ".graphvon", ".agents")
             before = snapshot(self.base)
@@ -3886,19 +3970,19 @@ class EarlierObtainTests(unittest.TestCase):
         before = snapshot(manual)
         self.switch(*target, *takeover)
         initial = next(path for path in self.storage.iterdir() if len(path.name) == 64)
-        newer = initial.with_suffix(".versions") / "0.4.0"
+        newer = initial.with_suffix(".versions") / SYNTHETIC_STABLE
         settings = ("--codex-settings", self.base / "client-inventory.json")
         shutil.rmtree(self.supply)
         returned = json.loads(self.switch("--preview", "0.3.0", *settings, repeat=True).stdout.splitlines()[-1])
         self.assertEqual(returned["status"], "switched")
         journal = json.loads((self.root / ".git/graphvon/adoption/state.json").read_text())
-        self.assertEqual(journal["items"]["codex"]["version"], "0.4.0")
+        self.assertEqual(journal["items"]["codex"]["version"], SYNTHETIC_STABLE)
         self.assertIn(str(newer / "venv/bin/python"), (self.root / obtain.CODEX).read_text())
         unchanged = snapshot(self.base)
         result = self.call("--preview", "0.3.0", "--apply", *settings, repeat=True)
         self.assertIn("graphvon pre-commit: passed", result.stderr)
         self.assertEqual(snapshot(self.base), unchanged)
-        self.switch("--stable", "0.4.0", *settings, repeat=True)
+        self.switch("--stable", SYNTHETIC_STABLE, *settings, repeat=True)
         self.assertEqual(snapshot(manual), before)
 
     def test_manual_takeover_preserves_original_supply_and_offline_return(self):
@@ -3917,7 +4001,7 @@ class EarlierObtainTests(unittest.TestCase):
         self.assertEqual(snapshot(manual), before)
         shutil.rmtree(self.supply)
         self.metadata.unlink()
-        for version, channel in (("0.3.0", "--preview"), ("0.4.0", "--stable"), ("0.3.0", "--preview")):
+        for version, channel in (("0.3.0", "--preview"), (SYNTHETIC_STABLE, "--stable"), ("0.3.0", "--preview")):
             result = json.loads(self.switch(channel, version, repeat=True).stdout.splitlines()[-1])
             self.assertEqual(result["status"], "switched")
             if version == "0.3.0":
@@ -4011,7 +4095,7 @@ class EarlierObtainTests(unittest.TestCase):
                 self.interrupt_switch(request, boundary, operation=operation)
                 self.switch(*(target if returning else previous), status=2, repeat=True)
             self.assertIn("confirm the already published", self.switch(*request, repeat=True).stdout)
-            selected = original if returning else original.with_suffix(".versions") / "0.4.0"
+            selected = original if returning else original.with_suffix(".versions") / SYNTHETIC_STABLE
             self.assert_active(selected, request)
         self.switch(*target, repeat=True)
 

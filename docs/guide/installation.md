@@ -1,4 +1,6 @@
-# Install Graphvon 0.6.1
+# Install Graphvon 0.6.2a1
+
+<a id="install-graphvon-061"></a>
 
 <a id="install-graphvon-052-preview"></a>
 
@@ -8,7 +10,67 @@
 
 <a id="install-graphvon-041-preview"></a>
 
-For a new checkout, follow the [short starter](#short-source-free-starter) after verifying the archive below. For an existing installation, choose [an ordered migration](maintenance.md#ordered-migrations-to-061) or [a review of all selected providers](maintenance.md#upgrade-all-selected-project-providers). Keep the original guide, bundle, selection and interpreter. Read the [0.6.1 release notes](../releases/active-projects.md) for scope and limits.
+Graphvon 0.6.2a1 is an opt-in preview. The stable release remains
+0.6.1. For normal use, follow the [stable starter](#short-source-free-starter)
+with `--stable 0.6.1`. For an existing stable installation, choose
+[an ordered migration to 0.6.1](maintenance.md#ordered-migrations-to-061)
+or [a review of all selected providers](maintenance.md#upgrade-all-selected-project-providers).
+Read the [release notes](../releases/active-projects.md) for scope and limits.
+
+## Try Graphvon 0.6.2a1
+
+Use these steps only after the publisher confirms `v0.6.2a1` and all
+three release files. Keep the original stable supplies and recovery
+records separate. An older launcher may reject a new tag or lack the
+transition for it. Use the verified **Alpha wheel** for the Alpha
+commands, even if a stable command is already on your path.
+
+1. Obtain the full REST release record for `v0.6.2a1` from
+   `YuriyKrasilnikov/graphvon-kit`. Check the repository and exact tag,
+   `draft: false` and `prerelease: true`. Save the unmodified response
+   as `alpha_record` outside the checkout. Stop on any mismatch or
+   missing input.
+2. Obtain `graphvon-0.6.2a1.tar`, `graphvon-0.6.2a1.tar.sha256` and
+   `graphvon-0.6.2a1-py3-none-any.whl` from that release. Verify the tar
+   and companion checksum against **Archive SHA-256** in the trusted
+   record before extracting into a new private directory. Check the
+   manifest's exact version `0.6.2a1` and full **Source revision**.
+   Follow **Check the delivery before installation** in the extracted
+   `release/README.md` to verify every file and mode. Compare both
+   wheels against **Wheel SHA-256** and each other byte for byte.
+3. Set `alpha_wheel` to the verified Alpha wheel, `alpha_supply` to
+   the directory holding its tar, checksum and compatible dependency wheels,
+   and `python_executable` to the chosen Python 3.11 or later. Use
+   absolute paths for these inputs and `alpha_record`. Keep the uv
+   cache and installation storage on suitable Linux storage outside the
+   project and Git directory. Retain the original notices.
+
+To try Alpha on a project already pinned to stable 0.6.1, go directly
+to [Try Alpha and return to stable](maintenance.md#try-alpha-and-return-to-stable).
+The following first-install example creates no earlier stable pin to
+return to. Use Bash at the root of a new local Linux Git project with
+one worktree, free default hook slots, Git with `git hook run` and uv.
+
+```bash
+UV_FIND_LINKS="$alpha_supply" UV_NO_INDEX=1 \
+  uv tool run --offline --no-config --no-python-downloads \
+    --python "$python_executable" --from "$alpha_wheel" \
+    graphvon-obtain --preview 0.6.2a1 --git \
+    --record "$alpha_record" --offline "$alpha_supply"
+```
+
+Review the preview and the minimal `--git` selection. It includes the
+method and supplied Git pair without skills, templates or Codex setup.
+If approved, repeat with `--apply` and type `apply` only for the reviewed
+plan. Check the selected release, revision and digests against the Alpha
+record. Expect version `0.6.2a1` with `preview` true. If the first Git
+check refuses unstaged inputs, inspect the staged and working copies.
+Stage only the approved method and notice, then repeat the checks.
+Follow the Git steps in [Check activation](#check-activation) and verify
+both events. An installed command alone cannot confirm either event.
+
+The next procedures cover stable and historical releases. Use each
+release's own guide, record, wheel and supply.
 
 <a id="start-the-041-preview-without-a-source-checkout"></a>
 

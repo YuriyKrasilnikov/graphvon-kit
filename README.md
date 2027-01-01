@@ -2,7 +2,9 @@
 
 Graphvon helps a team turn a request into a task, choose checks and leave a result another contributor can verify. A new project can try the starter practices. An established project can fill one gap and keep its working checks.
 
-Use `--stable 0.6.1` for this release once the publisher confirms the tag and all three files. A bare `--stable` can select a later release. Version 0.6.0 remains stable. All seven previews through 0.5.2 retain their original tags and channels. Installing a new launcher leaves each project's release selection in place.
+Graphvon 0.6.1 is the stable release. Choose `--stable 0.6.1` to install that exact version. A bare `--stable` can select a later stable release. Graphvon 0.6.2a1 is an opt-in alpha preview. To test the upgrade from a pinned 0.6.1 project, follow [Try the alpha preview](#try-the-alpha-preview).
+
+Version 0.6.0 remains an earlier stable release. All seven previews through 0.5.2 retain their original tags and channels. Installing a new launcher leaves each project's release selection in place.
 
 - **New project** — [Preview the installation](#installation) and see a Git check refuse an incomplete change.
 - **Existing installation** — [Switch a pinned checkout](#switch-a-pinned-checkout) or [review all selected providers](release/README.md#upgrade-the-selected-project).
@@ -46,6 +48,30 @@ Help confirms the command loads. A `prepared` result describes setup. To check e
 For Codex, check `/hooks` in the existing and a fresh session. Confirm trust and activation for the selected handlers. Check `graphvon.ai_docs` separately from any `graphvon-preflight` assignment check. If a handler was skipped, use [checkout inspection](release/README.md#checkout-inspection) with its owner and repeat the cases after repair. For automatic `PreToolUse` checks, record the required cases before testing. Version 3 of the inspection report compares that plan with reported effects. Verify actual enforcement in the client separately. Keep local paths and diagnostics private.
 
 Use the project's requirements, decisions and working checks. The [method starter](docs/method/README.md) offers proposals. A first local task needs no remote or Issue unless the project requires one. Resolve the chosen skills and forms by role and path. Try `$graphvon-adopt Help me tell whether a check ran`. Invoke `$graphvon-documentation` to trace the answer to the instructions a teammate will follow. Verify the result against a disconnected handler.
+
+## Try the alpha preview
+
+The alpha adds a way to prepare a verified upgrade from 0.6.1 on supported Linux storage that lacks directory creation times. This example tests the switch and an offline return. Start with one worktree, a settled 0.6.1 pin and the supplied private Git pair. Keep the same project selection and base Python. For a shared executor or additional providers, first [review all selected providers](release/README.md#upgrade-the-selected-project).
+
+1. [Bootstrap an exact preview with standard tools](release/README.md#bootstrap-an-exact-preview-with-standard-tools). Require the published `v0.6.2a1` record with `draft: false` and `prerelease: true`. Verify `graphvon-0.6.2a1.tar`, `graphvon-0.6.2a1.tar.sha256` and `graphvon-0.6.2a1-py3-none-any.whl` against that release. Stop if any input is missing or differs.
+2. Set `alpha_python` to the absolute path of the Python interpreter in the verified 0.6.2a1 environment. Use this client in both directions. Keep separate absolute paths to each full REST record (`alpha_record`, `stable_record`) and each directory containing its archive, checksum and dependency wheels (`alpha_supply`, `stable_supply`). The `v0.6.1` record must have both `draft` and `prerelease` set to false.
+3. [Check storage and coordinate writers](release/README.md#check-storage-and-coordinate-writers). From the original Git root, preview the switch.
+
+```bash
+"$alpha_python" -I -B -m graphvon.obtain --switch --preview 0.6.2a1 \
+  --record "$alpha_record" --offline "$alpha_supply"
+```
+
+Review the source, target, interpreters and proposed file changes. To proceed with approval, repeat with `--coordinated` and type `switch` only for the reviewed plan. Keep both installations. Verify the active release and both Git decisions. If interrupted, [resolve the pending change](#resume-an-interrupted-change) before switching direction.
+
+After the alpha switch has finished, preview the return to the retained stable installation.
+
+```bash
+"$alpha_python" -I -B -m graphvon.obtain --switch --stable 0.6.1 \
+  --record "$stable_record" --offline "$stable_supply"
+```
+
+Review and approve the return separately. Confirm the active version is 0.6.1, both Git checks run and the project's own files and settings are intact.
 
 ## Try the priority check
 

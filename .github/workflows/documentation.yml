@@ -90,8 +90,11 @@ jobs:
 
           with open("pyproject.toml", "rb") as source:
               project = tomllib.load(source)["project"]
-          version = project["version"]
-          if not re.fullmatch(r"\d+\.\d+\.\d+", version) or project["readme"] != "README.md":
+          version = project.get("version")
+          part = r"(?:0|[1-9][0-9]*)"
+          number = rf"{part}\.{part}\.{part}(?:(?:a|b|rc){part})?"
+          if (not isinstance(version, str) or not re.fullmatch(number, version)
+                  or project["readme"] != "README.md"):
               raise SystemExit("Expected an exact package version and README.md as the wheel description.")
           release_prefix = "https://github.com/YuriyKrasilnikov/graphvon-kit/releases/tag/v"
 
@@ -115,7 +118,8 @@ jobs:
               raise SystemExit("Expected release notes for the package version.")
           entry = '"$venv/bin/python" -I -B -m graphvon.adopt '
           candidate_entry = '"$candidate_env/bin/python" -I -B -m graphvon.adopt '
-          identity = r"\bGraphvon:?[ \t]+(\d+\.\d+\.\d+)(?=[ \t]|$)"
+          identity = rf"\bGraphvon:?[ \t]+({number})(?=[ \t]|$)"
+          named = re.compile(rf"(?<![\w.+])({number})(?![\w+-]|\.[\w.])")
           archive_guide = Path("release/README.md").read_text(encoding="utf-8")
           archive_heading = re.search(identity, archive_guide.splitlines()[0])
           if not archive_heading or archive_heading[1] != version:
@@ -142,7 +146,7 @@ jobs:
 
           for path, text in pages.items():
               name = readme if path == readme else path.relative_to(root)
-              mentioned = set(re.findall(r"\b(\d+\.\d+\.\d+)\b", text))
+              mentioned = set(named.findall(text))
               if path in (readme, index, current) and version not in mentioned:
                   raise SystemExit(f"{name} must identify Graphvon {version}.")
 
@@ -157,8 +161,10 @@ jobs:
                   destination = urlsplit(link)
                   if link.startswith(release_prefix):
                       linked_version = link.removeprefix(release_prefix)
-                      labelled_versions = set(re.findall(r"\b(\d+\.\d+\.\d+)\b", label))
-                      if linked_version not in mentioned or (labelled_versions and labelled_versions != {linked_version}):
+                      labelled_versions = named.findall(re.sub(r"(?<!\w)v(?=[0-9])", "", label))
+                      if (not re.fullmatch(number, linked_version) or linked_version not in mentioned
+                              or len(labelled_versions) != len(re.findall(r"\d+\.\d+\.\d+", label))
+                              or any(item != linked_version for item in labelled_versions)):
                           raise SystemExit(f"Release link and named version disagree in {name}.")
                   elif not destination.scheme and not destination.netloc and destination.path and path != readme:
                       target = (path.parent / destination.path).resolve()

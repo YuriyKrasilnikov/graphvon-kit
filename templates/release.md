@@ -2,6 +2,12 @@
 
 Use this for an identified release when people need to know what changes, whether their current state is supported and how to recover. Prepare it against the actual artifact. Keep candidate observations separate from verified public availability.
 
+Keep the route decision in the project's release record. Tell recipients
+which changes they can use now, who is included, which limitations apply
+to them and what to do if a check fails. For a limited rollout, identify
+who can stop it and where to report an unexpected result. A successful
+pilot covers only its observed scope.
+
 ## Release starter
 
 ```markdown

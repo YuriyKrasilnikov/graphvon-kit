@@ -1,4 +1,6 @@
-# Graphvon 0.6.1 installation archive
+# Graphvon 0.6.2a1 installation archive
+
+<a id="graphvon-061-installation-archive"></a>
 
 <a id="graphvon-060-installation-archive"></a>
 
@@ -10,8 +12,11 @@
 
 <a id="graphvon-041-preview-archive"></a>
 
-Use the exact stable target `--stable 0.6.1`. The stable tag is
-`v0.6.1`. The published `v0.5.1` and `v0.5.2` remain previews. Confirm the
+Keep `--stable 0.6.1` for the stable release. To try the Alpha, follow
+[the explicit preview procedure](#bootstrap-an-exact-preview-with-standard-tools).
+It requires a separate verified release record and a 0.6.2a1 launcher.
+
+`v0.6.1` is stable. The older `v0.5.1` and `v0.5.2` remain previews. Confirm the
 channel, full source revision, archive and wheel digests against the
 trusted release record. Stop if the record or any required file is missing.
 Keep each earlier kit with its own guide. The original 0.2.0 files require
@@ -24,7 +29,7 @@ Bash, tar, sha256sum, cmp, uv and a chosen Python 3.11 or later.
 Use the Codex CLI for the client checks. Installation
 needs access to a compatible PyYAML distribution (`>=6.0.3,<7`) from your
 approved dependency source or cache. No Graphvon checkout is needed for use.
-Download `graphvon-0.6.1.tar`, `graphvon-0.6.1.tar.sha256` and
+For stable, download `graphvon-0.6.1.tar`, `graphvon-0.6.1.tar.sha256` and
 `graphvon-0.6.1-py3-none-any.whl` from the same release. The separately
 downloaded wheel must match the wheel in the tar byte for byte.
 The `guides` companion group contains `README.md` and `release/README.md`.
@@ -59,9 +64,9 @@ accepts. Save the full REST response below before the first offline use.
 
 ### Save the REST release record
 
-Stay in the initial empty download directory, in the same Bash shell with
-`version=0.6.1`. Save the complete response at a fresh absolute path without
-renaming or filtering fields.
+Stay in the same Bash shell and download directory. Keep `version=0.6.1`
+for stable or the exact value from the preview procedure for Alpha. Save
+the complete response at a fresh absolute path without filtering fields.
 
 ```bash
 download_dir=$(pwd -P)
@@ -84,13 +89,13 @@ when changing to the receiving Git root.
 
 Compare the saved JSON with the trusted publisher's record.
 
-| REST field | Required value or comparison for 0.6.1 |
+| REST field | Required value for stable 0.6.1 or Alpha 0.6.2a1 |
 | --- | --- |
-| `tag_name` | Exactly `v0.6.1`, matching the requested target. |
-| `draft`, `prerelease` | Both Boolean `false`. |
+| `tag_name` | Exactly `v0.6.1` for stable or `v0.6.2a1` for Alpha. |
+| `draft`, `prerelease` | Boolean `false`, `false` for stable or `false`, `true` for Alpha. |
 | `html_url` | The approved `YuriyKrasilnikov/graphvon-kit` repository and this exact release tag. |
 | `body` | One **Verified inputs** section with the full **Source revision**, **Archive SHA-256** and **Wheel SHA-256** for this release. |
-| `assets` | One each of `graphvon-0.6.1.tar`, `graphvon-0.6.1.tar.sha256` and `graphvon-0.6.1-py3-none-any.whl` from this release. |
+| `assets` | Exactly one tar, its checksum and the standalone wheel with the full version in each name, as listed for the selected release. |
 
 Use the archive digest to check the tar and its companion checksum. After
 extraction, compare the manifest's version and full revision and the named
@@ -862,6 +867,95 @@ and check each project's independent pin, interpreter and active events.
 
 ## Bootstrap an exact preview with standard tools
 
+### Try Alpha 0.6.2a1
+
+Use a separate empty download directory. Keep stable files, settings and
+pins intact. If you need an offline return, start with the verified
+0.6.1 pin described below. A first installation of Alpha has no previous
+stable pin to restore.
+
+```bash
+version=0.6.2a1
+```
+
+Follow [Save the REST release record](#save-the-rest-release-record)
+through the download step with this value. Require `tag_name` equal to
+`v0.6.2a1`, `draft` false and `prerelease` true. Read **Verified inputs**
+for this exact tag. Stop if the record or any asset is unavailable.
+Check `graphvon-0.6.2a1.tar`, `graphvon-0.6.2a1.tar.sha256` and
+`graphvon-0.6.2a1-py3-none-any.whl` using
+[the delivery checks](#check-the-delivery-before-installation). Follow
+[Install and preview](#install-and-preview) through the module and version
+check in a separate `candidate_env`. Require version `0.6.2a1`.
+
+Set `supply` to the absolute directory with the checked Alpha downloads
+and approved dependency wheels. Keep `record` and `candidate_env` as
+absolute paths for this Alpha. Choose one procedure at the receiving Git root.
+
+**New project.** Preview the starter plan.
+
+```bash
+"$candidate_env/bin/python" -I -B -m graphvon.obtain --preview 0.6.2a1 --starter \
+  --record "$record" --offline "$supply"
+```
+
+After approval, run the next command and type `apply` to confirm the
+fresh plan. Follow [the first check](#review-and-run-the-first-check)
+for the selected files and Git index.
+
+```bash
+"$candidate_env/bin/python" -I -B -m graphvon.obtain --preview 0.6.2a1 --starter \
+  --record "$record" --offline "$supply" --apply
+```
+
+**Switch from a stable pin and return.** This example uses a settled
+0.6.1 pin and the supplied private Git pair in a single checkout. Use the
+same base Python for both releases. Retain the stable record, supply,
+environment and project selection. Pause competing writers and Git events.
+For shared or client registrations, review all consumers separately before
+any change. See [interrupted preparation](#resume-interrupted-preparation-or-switching)
+if the version store lacks directory creation times.
+
+```bash
+"$candidate_env/bin/python" -I -B -m graphvon.obtain --switch --preview 0.6.2a1 \
+  --record "$record" --offline "$supply"
+```
+
+Review the exact source and target, interpreters, selection and effects.
+The installation state may be labelled `0.6.2`. The target package must
+still be `0.6.2a1` on the preview channel. After approval, run the next
+command and type `switch` for the reviewed plan.
+
+```bash
+"$candidate_env/bin/python" -I -B -m graphvon.obtain --switch --preview 0.6.2a1 \
+  --record "$record" --offline "$supply" --coordinated
+```
+
+After `switched`, review the actual index and set `message` to the absolute
+path of an approved commit message. Check both Git events. Resolve any
+pending operation before changing direction.
+
+```bash
+"$candidate_env/bin/python" -I -B -m graphvon.obtain --check-git --preview 0.6.2a1 --message "$message"
+```
+
+To return offline, keep using the verified Alpha launcher. Preview the
+retained stable pin. Run the second command and confirm `switch` only
+after reviewing and approving the return plan.
+
+```bash
+"$candidate_env/bin/python" -I -B -m graphvon.obtain --switch --stable 0.6.1
+"$candidate_env/bin/python" -I -B -m graphvon.obtain --switch --stable 0.6.1 --coordinated
+```
+
+Check the active version and both events again after the return.
+
+```bash
+"$candidate_env/bin/python" -I -B -m graphvon.obtain --check-git --stable 0.6.1 --message "$message"
+```
+
+### Earlier previews
+
 For the 0.5.2 preview, set `version=0.5.2` and use its own empty download
 directory. Follow the REST request and asset patterns above. Require
 `tag_name` equal to `v0.5.2`, `draft` false and `prerelease` true. Check
@@ -1209,10 +1303,35 @@ with their owners before resuming in the same direction with a fresh
 preview. A passing neighbor cannot confirm this checkout's recovery.
 Verify both events in each affected worktree before resuming commits.
 
-Before the first receipt, preparation uses the existing directory's creation
-identity and a private extended attribute. Storage must support directory
-birth identity and user extended attributes. An unsealed directory is not
-safe to clear simply because its name is expected. Retry compares every
+**Version storage without directory creation time.** Check the version
+store separately from the checkout, especially on 9p. The published 0.6.1
+launcher lacks this recovery path. Use the verified 0.6.2a1 launcher for
+`--switch` or `--full-upgrade` with a trusted target `--record`. For Alpha,
+start the forward switch from the verified 0.6.1 installation.
+To finish a pending switch to stable 0.6.1, keep its original target and
+inputs, including any pending manual reference options. Pause competing
+users throughout.
+
+An interrupted first switch can leave an empty target under `.versions`
+without a recorded directory identity or seal. Only if the initial
+records match and the installer offers a review, inspect the project,
+target, owner, path, device, inode, change time and contents. The directory
+must have mode `0700` and no extended attributes. Type `use empty preparation`
+only with the owner's approval for this open directory and this attempt.
+Press Enter to decline. Cancellation preserves the original directory.
+Repeat the review on each new attempt. Installation still requires
+`--coordinated` and separate confirmation of `switch` or `upgrade`.
+
+If the writer stopped before publishing the target pin, preserve all
+contents. A `preparing` receipt without its pin, unexpected files or a
+changed directory require owner reconciliation. Do not run an unconfirmed
+environment. If a pin was published, verify the choice, receipt, journal
+and active providers before resuming the same request.
+
+**Storage with directory creation time.** Before the first receipt,
+preparation uses the directory's creation identity and a private extended
+attribute. Keep both intact. An unsealed directory is not safe to clear
+simply because its name is expected. Retry compares every
 bundle file, mode and directory with the trusted archive. Missing, changed
 or additional contents are retained. It never repairs such a tree in place.
 
@@ -1509,11 +1628,12 @@ dependencies available for recovery.
 
 ## Check the delivery before installation
 
-In a fresh Bash shell set `archive`, `standalone_wheel`, `python_executable`,
-`bundle` and `candidate_env` to absolute paths. Use separate, unused
-directories outside the project for the last two. Set `expected_sha256`
-and `expected_wheel_sha256` to **Archive SHA-256** and **Wheel SHA-256**
-from the trusted release record. Check that the companion checksum lists
+In a fresh Bash shell restore `version` from the trusted tag without its
+leading `v`, including any preview suffix. Set `archive`, `standalone_wheel`,
+`python_executable`, `bundle` and `candidate_env` to absolute paths. Use
+separate, unused directories outside the project for the last two. Set
+`expected_sha256` and `expected_wheel_sha256` to **Archive SHA-256** and
+**Wheel SHA-256** from the trusted release record. Check that the companion checksum lists
 the exact tar name and digest. It cannot establish origin on its own.
 Stop on any failure.
 
@@ -1575,7 +1695,7 @@ PY
 )
 ```
 
-For 0.6.1 require `graphvon-0.6.1-py3-none-any.whl` at the bundle root.
+Require the exact selected wheel filename at the bundle root.
 Use the full path printed by the inventory check as `wheel`. Compare both
 copies against the trusted record and each other before launching either
 one. The entry verifies its own archive inputs. This separate check covers
@@ -1583,7 +1703,7 @@ the standalone download.
 
 ```bash
 set -eu
-test "$wheel" = "$bundle/graphvon-0.6.1-py3-none-any.whl"
+test "$wheel" = "$bundle/graphvon-$version-py3-none-any.whl"
 for file in "$wheel" "$standalone_wheel"
 do
     actual=$(sha256sum < "$file")

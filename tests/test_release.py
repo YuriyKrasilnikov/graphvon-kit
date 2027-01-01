@@ -48,6 +48,41 @@ NOTICES = [
     "guides=LICENSE", "method=LICENSE", "adopt=LICENSE",
     "documentation=LICENSE", "templates=LICENSE", "git=LICENSE", "codex=LICENSE",
 ]
+# Keep the exact target and its channel independent of the package under test.
+REVIEWED_STABLE = ("0.6.1", "stable")
+FIRST_PREVIEW = ("0.6.2a1", "preview")
+REVIEWED_RELEASE = FIRST_PREVIEW
+STAGE_CASES = (
+    (FIRST_PREVIEW[0], "0.6.2"),
+    ("0.6.2b1", "0.6.2a1"),
+    ("0.6.2rc1", "0.6.2b1"),
+    ("0.6.2", "0.6.2rc1"),
+)
+
+
+def references_tag(text, version):
+    # A final tag can prefix an already available RC. Compare the whole
+    # destination path without the query or fragment, even in bare links.
+    paths = re.findall(r"""/releases/tag/v[^\s'"`<>()\[\]]+""", text)
+    return any(unquote(urlsplit(path).path).rstrip("/.,") == f"/releases/tag/v{version}" for path in paths)
+
+
+def check_recipient_examples(case, text, reviewed):
+    blocks = re.findall(r"^```bash\n(.*?)\n```$", text, re.MULTILINE | re.DOTALL)
+    examples = "\n".join(line.split("#", 1)[0] for block in blocks for line in block.splitlines())
+    commands = "\n".join(line for line in examples.replace("\\\n", " ").splitlines()
+                         if re.search(r"(?<!\S)(?:graphvon-obtain|-m[ \t]+graphvon\.obtain)[ \t]", line))
+    required = {reviewed}
+    if reviewed[1] == "preview":
+        required.add(REVIEWED_STABLE)
+    for version, channel in sorted(required):
+        # Require an explicit request even when the other channel is also present.
+        case.assertRegex(commands, rf"(?<!\S)--{channel}[ \t]+{re.escape(version)}(?=\s|$)")
+    # Numeric previews have their own recorded channel. An old example is
+    # optional, and its presence says nothing about current availability.
+    for version, channel in sorted(required | {("0.5.1", "preview"), ("0.5.2", "preview")}):
+        other = {"stable": "preview", "preview": "stable"}[channel]
+        case.assertNotRegex(examples, rf"--{other}(?:[ \t]+|=)[\"']?{re.escape(version)}[\"']?(?=\s|$)")
 
 
 def digest(data):
@@ -118,14 +153,19 @@ class NoticeTests(unittest.TestCase):
         self.assertEqual(set(release.COMPONENTS),
                          {"guides", "method", "adopt", "documentation", "templates", "git", "codex"})
         self.assertEqual(release.COMPONENTS["guides"], ("README.md", "release/README.md"))
-        self.assertEqual(current, "0.6.1")
-        for version in ("0.2.0", "0.3.0", "0.4.0", "0.4.1", "0.5.0", "0.5.1", "0.5.2", "0.6.0"):
-            release.check_build_configuration(configuration.replace(
-                f'version = "{current}"'.encode(), f'version = "{version}"'.encode(), 1))
-        for version in ("", "0.4", "04.0.0", "0.4.0/local"):
+        self.assertEqual(current, REVIEWED_RELEASE[0])
+        original = f'version = "{current}"'.encode()
+        for version in ("0.2.0", "0.3.0", "0.4.0", "0.4.1", "0.5.0", "0.5.1", "0.5.2", "0.6.0", "0.6.1",
+                        "0.6.2a0", "0.6.2b0", "0.6.2rc0", "0.6.2rc10", *(v for v, _ in STAGE_CASES)):
+            with self.subTest(version=version):
+                release.check_build_configuration(configuration.replace(
+                    original, f'version = "{version}"'.encode(), 1))
+        for version in ("", "0.4", "04.0.0", "0.4.0/local", "0.06.2", "0.6.2-rc.1", "0.6.2a01",
+                        "0.6.2b01", "0.6.2rc01", "0.6.2a", "0.6.2b", "0.6.2rc", "0.6.2a1rc1",
+                        "0.6.2.1", "v0.6.2", "0.6.2RC1", "0.6.2a1 ", "0.6.2a1\u0662"):
             with self.subTest(version=version), self.assertRaisesRegex(ValueError, "version"):
                 release.check_build_configuration(configuration.replace(
-                    f'version = "{current}"'.encode(), f'version = "{version}"'.encode(), 1))
+                    original, f'version = "{version}"'.encode(), 1))
 
     def test_separate_applicability_for_every_component(self):
         selected = release.select_notices(NOTICES)
@@ -189,8 +229,60 @@ class DocumentationTests(unittest.TestCase):
             self.assertIn(error, result.stderr)
 
     def test_candidate_and_historical_pages_need_no_unpublished_tag_link(self):
-        self.assertNotIn(f"/releases/tag/v{self.version}", self.current.read_text())
+        self.assertFalse(references_tag(self.current.read_text(), self.version), self.version)
         self.check()
+
+    def test_candidate_tag_and_older_stages_are_distinct_destinations(self):
+        for version, other in (*STAGE_CASES, ("0.6.2rc1", "0.6.2rc10"), ("0.6.1", "0.6.10")):
+            with self.subTest(version=version, other=other):
+                self.assertFalse(references_tag(f"[Earlier](/releases/tag/v{other})", version))
+                for suffix in ("", "?view=all", "#assets"):
+                    self.assertTrue(references_tag(f"[Current](/releases/tag/v{version}{suffix})", version))
+
+    def test_recipient_selector_on_the_assembled_installation_page(self):
+        self.assertEqual(self.version, REVIEWED_RELEASE[0])
+        check_recipient_examples(self, (self.pages / "guide/installation.md").read_text(), REVIEWED_RELEASE)
+
+    def test_first_preview_keeps_the_explicit_stable_choice(self):
+        def examples(*commands):
+            return "```bash\n" + "\n".join("graphvon-obtain " + args for args in commands) + "\n```"
+
+        stable, alpha, old = "--stable 0.6.1", "--preview 0.6.2a1", "--preview 0.5.2"
+        check_recipient_examples(self, examples(stable, old), REVIEWED_STABLE)
+        check_recipient_examples(self, examples(alpha, stable, old), FIRST_PREVIEW)
+        for invalid in ((alpha, old), (stable, old), (alpha, "--stable 0.6.10"),
+                        (alpha, stable, "--stable=0.6.2a1"), (alpha, stable, "--preview 0.6.1"),
+                        (alpha, stable, "--stable 0.5.2")):
+            with self.subTest(invalid=invalid), self.assertRaises(AssertionError):
+                check_recipient_examples(self, examples(*invalid), FIRST_PREVIEW)
+
+    def test_workflow_preserves_the_complete_stage_in_headings_and_release_links(self):
+        config = self.root / "pyproject.toml"
+        pages = (self.current, self.pages / "index.md", self.pages / "guide/installation.md",
+                 self.pages / "guide/maintenance.md", self.archive_guide)
+        originals = {path: path.read_text() for path in (*pages, config, self.readme)}
+        # Use the existing historical release link as the repository reference.
+        prefix = re.search(r"\(([^()\s]+/releases/tag/v)0\.2\.0\)", originals[self.readme])[1]
+        for version, other in STAGE_CASES:
+            with self.subTest(version=version):
+                config.write_text(originals[config].replace(
+                    f'version = "{self.version}"', f'version = "{version}"', 1))
+                for path in pages:
+                    heading, body = originals[path].split("\n", 1)
+                    if path == self.archive_guide:
+                        body = body.replace(f"version={self.version}\n", f"version={version}\n", 1)
+                    path.write_text(heading.replace(self.version, version, 1) + "\n" + body)
+                # Isolated link fixtures describe syntax only, never public availability.
+                context = originals[self.readme] + f"\nGraphvon {version} and {other}.\n"
+                self.readme.write_text(context + f"[Graphvon {version}]({prefix}{version})\n")
+                self.check()
+                self.readme.write_text(context + f"[Graphvon {version}]({prefix}{other})\n")
+                self.check("Release link and named version disagree")
+                if version == "0.6.2":
+                    for label in ("0.6.2rc01", "0.6.2-rc.1", "0.6.2.1", "0.6.2RC1"):
+                        with self.subTest(label=label):
+                            self.readme.write_text(context + f"[Graphvon {label}]({prefix}{version})\n")
+                            self.check("Release link and named version disagree")
 
     def test_current_notes_and_landing_heading_must_match_metadata(self):
         original = self.current.read_text()
@@ -234,9 +326,12 @@ class DocumentationTests(unittest.TestCase):
             self.check()
         install.write_text("# Install Graphvon: 9.9.9 preview candidate\n" + body)
         self.check("heading must identify")
-        for suffix in (".1", "rc1"):
+        for suffix in (".1", "rc", "rc01"):
             install.write_text(f"# Install Graphvon: {self.version}{suffix} preview candidate\n" + body)
             self.check("versioned Graphvon heading")
+        other = "0.6.2rc1" if self.version != "0.6.2rc1" else "0.6.2"
+        install.write_text(f"# Install Graphvon: {other} preview candidate\n" + body)
+        self.check(f"guide/installation.md heading must identify Graphvon {self.version}.")
 
     def test_historical_manual_identity_cannot_follow_the_candidate_version(self):
         install = self.pages / "guide/installation.md"
@@ -509,6 +604,64 @@ class ReleaseTests(unittest.TestCase):
                 description += "\n"
             self.assertEqual(metadata.get_payload(decode=True), description.encode())
 
+    def test_wheel_name_and_metadata_keep_the_exact_stage(self):
+        current = self.source.project["version"]
+        with zipfile.ZipFile(io.BytesIO(self.wheel)) as package:
+            metadata = package.read(f"graphvon-{current}.dist-info/METADATA")
+        header = f"\nVersion: {current}".encode()
+        self.assertIn(header, metadata)
+        original = f'version = "{current}"'.encode()
+        configuration = self.source.files["pyproject.toml"]
+        for version, wrong in STAGE_CASES:
+            with self.subTest(version=version, wrong=wrong):
+                data = configuration.replace(original, f'version = "{version}"'.encode(), 1)
+                release.check_build_configuration(data)
+                source = self.source._replace(files={**self.source.files, "pyproject.toml": data})
+                self.assertEqual(source.wheel, f"graphvon-{version}-py3-none-any.whl")
+                # Only the header changes here. Actual wheel checks use the selected release.
+                exact = f"\nVersion: {version}".encode()
+                release.check_metadata(source, metadata.replace(header, exact, 1))
+                for invalid in (f"\nVersion: {wrong}".encode(), exact + exact, b""):
+                    with self.assertRaisesRegex(ValueError, "Version"):
+                        release.check_metadata(source, metadata.replace(header, invalid, 1))
+                if current != version:
+                    with self.assertRaisesRegex(ValueError, "package discovery"):
+                        release.wheel_files(source, self.wheel)
+
+    def test_beta_rejects_the_record_from_a_verified_release_candidate(self):
+        def checked_wheel(version):
+            source, wheel = self.source, self.wheel
+            current = source.project["version"]
+            if current != version:
+                data = source.files["pyproject.toml"].replace(
+                    f'version = "{current}"'.encode(), f'version = "{version}"'.encode(), 1)
+                release.check_build_configuration(data)
+                source = source._replace(files={**source.files, "pyproject.toml": data})
+                wheel = release.build_wheel(source, offline=True)
+            self.assertEqual(source.wheel, f"graphvon-{version}-py3-none-any.whl")
+            release.check_wheel(source, wheel)
+            return source, wheel
+
+        beta, beta_wheel = checked_wheel("0.6.2b1")
+        rc, rc_wheel = checked_wheel("0.6.2rc1")
+        with zipfile.ZipFile(io.BytesIO(rc_wheel)) as candidate:
+            foreign = candidate.read(f"graphvon-{rc.project['version']}.dist-info/RECORD")
+
+        prefix = "graphvon-0.6.2b1.dist-info/"
+        record = prefix + "RECORD"
+        before = release.wheel_files(beta, beta_wheel)
+        self.assertNotEqual(before[record], foreign)
+        output = io.BytesIO()
+        with zipfile.ZipFile(io.BytesIO(beta_wheel)) as original, zipfile.ZipFile(output, "w") as mixed:
+            for item in original.infolist():
+                mixed.writestr(copy(item), foreign if item.filename == record else original.read(item))
+        changed = output.getvalue()
+        after = release.wheel_files(beta, changed)
+        self.assertEqual(after, {**before, record: foreign})
+        release.check_metadata(beta, after[prefix + "METADATA"])
+        with self.assertRaisesRegex(ValueError, r"^Wheel RECORD disagrees with its contents$"):
+            release.check_wheel(beta, changed)
+
     def test_recipient_readme_links_exist_in_the_physical_two_guide_archive(self):
         notices = release.select_notices(NOTICES)
         inputs = set(release.WHEEL_INPUTS) | release.companion_paths(notices)
@@ -543,11 +696,9 @@ class ReleaseTests(unittest.TestCase):
                 heading = f"Bootstrap an exact {kind} with standard tools"
                 self.assertIn(f"## {heading}", guide.splitlines())
                 self.assertIn("release/README.md#" + heading.lower().replace(" ", "-"), links)
-            version = re.escape(manifest["version"])
+            self.assertEqual(manifest["version"], REVIEWED_RELEASE[0])
             for text in (recipient, guide):
-                examples = "\n".join(re.findall(r"^```bash\n(.*?)\n```$", text, re.MULTILINE | re.DOTALL))
-                self.assertRegex(examples, rf"--stable {version}(?:\s|$)")
-                self.assertNotRegex(examples, rf"--preview {version}(?:\s|$)")
+                check_recipient_examples(self, text, REVIEWED_RELEASE)
             reached = set()
             for link in links:
                 destination = urlsplit(link)
