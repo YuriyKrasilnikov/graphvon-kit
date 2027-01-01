@@ -1,17 +1,19 @@
-# Graphvon 0.6.0 release notes
+# Graphvon 0.6.1 release notes
 
-Use `--stable 0.6.0` for this exact version once the publisher confirms
-`v0.6.0`. If the release record or any required asset is unavailable, stop. All seven previews through 0.5.2
-keep their original identities, channels and recovery inputs.
+<a id="graphvon-060-release-notes"></a>
 
-- [Start without a source checkout](../guide/installation.md#start-060-without-a-source-checkout) with a verified installation archive.
-- [Update from 0.5.2 or 0.5.1 and return offline](../guide/maintenance.md#operate-and-return-from-060) from the same checkout.
+Use `--stable 0.6.1` for this exact version once the publisher confirms
+`v0.6.1`. If the release record or any required asset is unavailable, stop. Stable 0.6.0 and the previews through 0.5.2 keep their original channels.
+Keep the original recovery inputs for each installation.
+
+- [Start without a source checkout](../guide/installation.md#start-061-without-a-source-checkout) with a verified installation archive.
+- [Upgrade from 0.6.0 or a supported preview](../guide/maintenance.md#ordered-migrations-to-061) from the same checkout.
 - [Check which handler ran](../guide/maintenance.md#checkout-inspection) before relying on a control.
 
 ## First use and project selection
 
-Download `graphvon-0.6.0.tar`, `graphvon-0.6.0.tar.sha256` and the launcher
-wheel `graphvon-0.6.0-py3-none-any.whl`. Save the full REST release record
+Download `graphvon-0.6.1.tar`, `graphvon-0.6.1.tar.sha256` and the launcher
+wheel `graphvon-0.6.1-py3-none-any.whl`. Save the full REST release record
 for offline use. Check the tag, publisher and stable channel. Verify the tar
 and companion checksum against **Archive SHA-256** before extraction.
 Check the manifest, full **Source revision** and every listed file. Verify
@@ -20,7 +22,7 @@ Use `cmp` to confirm they are identical. Stop on any mismatch.
 
 The [source-free starter](../guide/installation.md#short-source-free-starter)
 uses `uv tool run --from "$wheel"` with the trusted launcher,
-`--stable 0.6.0`, the saved record and local supply. Preview the effects
+`--stable 0.6.1`, the saved record and local supply. Preview the effects
 before adding `--apply`. Review the notice, method and project inputs before
 staging them. The first check can refuse when the method is absent from the
 index. Stage the approved files and retry both Git events.
@@ -54,7 +56,67 @@ The method guide belongs to the `method` group. The installation and
 maintenance pages, these notes and the [first release notes](first-release.md)
 are outside the installation tar. Use the archive guide offline.
 
+## What changed in 0.6.1
+
+### Upgrade across skipped releases
+
+Choose one target. For a project on 0.5.0, the checks in
+`plan.migration_path` include 0.5.1, 0.5.2 and 0.6.0. You can reach
+0.6.1 without downloading or running any of those intermediate releases.
+
+For a settled version 2 installation with the supplied Git pair, use the
+verified 0.6.1 launcher to preview `--switch --stable 0.6.1`. Keep both
+supplies available. Review the proposed changes and the checks each
+client will use. After an interruption, wait for the writer to stop and
+inspect the active selection and journal before retrying. For this
+pair, return to an original 0.6.0 selection with the 0.6.1 launcher,
+`--switch --stable 0.6.0` and the retained inputs.
+
+For a project-owned local Git handler or a managed transfer of the
+project's method alone without a required notice, follow
+[Upgrade all selected project providers](../guide/maintenance.md#upgrade-all-selected-project-providers).
+Use `--full-upgrade` with `--requirements` in place of `--switch` in
+both directions. Keep the original selection. If a required profile
+or notice is missing, resolve that with its owner before proceeding.
+
+### Check file access and reader compatibility
+
+Installed `graphvon/*.py` files can have different permitted modes,
+such as `0600` and `0644`. Each must be a regular file owned and readable
+by the current user, with no execute or special bits and no group or
+other write access. On refusal, check the reported file, owner and mode.
+Keep the recorded permissions and [check reader compatibility](../guide/maintenance.md#switch-versions-or-return-to-a-previous-selection)
+separately. Widening access cannot make incompatible readers agree.
+
+### Recover shared checks in place
+
+After a remount, a direct 0.4.0 or 0.4.1 installation can use the 0.6.1
+launcher's [recovery procedure](../guide/maintenance.md#recover-a-shared-git-pair-after-a-remount)
+to review the supplied shared Git hooks at their original paths.
+Include every selected participant and its own profile. Keep the previous
+records. A match on file contents alone cannot identify which installation
+owns a file. If membership changes, review a fresh plan.
+
+### Verify the selected providers
+
+For a [full project upgrade](../guide/maintenance.md#upgrade-all-selected-project-providers),
+review `--full-upgrade --stable 0.6.1` with the required roles, client
+inventory and the target supply. Check the actual launchers, shared
+members, independent send policy, client registrations and project-owned
+materials with their owners. Inspect each selected participant separately.
+
+After activation, check the expected decisions and actual effects in both
+an existing process and a fresh one. A preview can exit successfully
+without applying the change. Review `held`, `pending`, `coverage_gaps`
+and any approved `exceptions` before relying on the reported result.
+Matching examples alone cannot establish a shared attempt. For each
+process, verify that the required handlers ran on the same action and
+confirm its actual effect at the recipient.
+
 ## What changed in 0.6.0
+
+The following examples describe the 0.6.0 target. For 0.6.1, follow the
+[ordered migration procedure](../guide/maintenance.md#ordered-migrations-to-061).
 
 ### Check the installation and its actual effects
 
@@ -215,15 +277,16 @@ supplies to reassess the result with the owners.
 | Original version | What to retain and check |
 | --- | --- |
 | 0.5.2 | Keep the published preview’s own archive, manifest, interpreter, profile, journal and trusted supply for `--switch --preview 0.5.2`. Verify both Git events on return and repeat the forward preview. The 0.5.1 record and files cannot substitute for 0.5.2. |
-| 0.5.1 | Keep the published preview, trusted record, exact archive, profile, interpreter and journal for `--switch --preview 0.5.1`. Keep the 0.6.0 launcher for return. |
-| 0.5.0 | Go through 0.5.1. Use the verified 0.6.0 `graphvon-obtain --switch` entry with PyYAML between 0.5.0 and 0.5.1 in both directions. The original 0.5.1 client requires matching reader modes. Keep all three installations. Verify each step before proceeding and reverse the sequence for return. |
+| 0.6.0 | Keep the original stable record, exact archive, interpreter and project selection. Confirm the selected roles before applying or resuming a change. |
+| 0.5.1 | Keep the published preview, trusted record, exact archive, profile, interpreter and journal for `--switch --preview 0.5.1`. Keep the verified launcher used for the switch for the return as well. |
+| 0.5.0 | For a 0.6.1 target use the ordered migration procedure above. Only for a 0.6.0 target, go through 0.5.1. Use the verified 0.6.0 `graphvon-obtain --switch` entry with PyYAML between 0.5.0 and 0.5.1 in both directions. The original 0.5.1 client requires matching reader modes. Keep all three installations. Verify each step before proceeding and reverse the sequence for return. |
 | 0.4.0 and 0.4.1 | Only original direct installations on the same checkout path can use [in-place recovery](../guide/maintenance.md#recover-the-original-040-installation-in-place). Preserve prior evidence. Review `--recover` separately from an approved `--accept-current PLAN --coordinated` request. |
 | 0.3.0 | Retain the original archive, selection and recovery inputs. Use a newer verified launcher for `graphvon-obtain`. The original wheel lacks that command. |
 | 0.2.0 | Follow the [original manual installation](../guide/installation.md#original-020-manual-installation) and retain its own client for removal or restoration. |
 
 ## Required completion and optional reports
 
-Before actual delivery, the caller must run `require-completion` with a current
+Before delivery, run `graphvon-evidence require-completion` with a current
 version 2 completion record, an independently selected version 2 delivery
 inventory and its approved digest. That inventory preserves the original
 outcome, intended recipient, scope revision, project root, requirement sources,
@@ -231,7 +294,7 @@ current policy, coordinator acceptance and remaining whole-delivery obligations.
 Every criterion needs current coordinator acceptance, including those of
 already closed Issues. Explicitly requested personal acceptance is separate.
 
-Set `python` to the verified 0.6.0 interpreter. Set `inventory` and
+Set `python` to the verified 0.6.1 interpreter. Set `inventory` and
 `completion_input` to the absolute paths of the private records and
 `inventory_sha256` to the approved inventory digest.
 
@@ -259,7 +322,7 @@ these formats and the project's responsibility for current independent inputs.
 ## Controls before action
 
 Select each critical action against the project's own method and authority.
-Graphvon 0.6.0 offers checks for native documentation patches, the supplied
+Graphvon 0.6.1 offers checks for native documentation patches, the supplied
 Git `pre-commit` and `commit-msg` events, selected Git sends and integration.
 Verify invocation and refusal in the intended client or Git path. Installing a definition does not activate it.
 
